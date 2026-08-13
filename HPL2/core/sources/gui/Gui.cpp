@@ -426,7 +426,15 @@ namespace hpl {
 	{
 		cGuiGfxElement *pGfxElem = hplNew( cGuiGfxElement, (this) );
 
-		if(apTexture->GetUsage() == eTextureUsage_RenderTarget) pGfxElem->SetFlipUvYAxis(true);
+		// OpenGL render-target textures have a lower-left origin and need the
+		// legacy GUI Y flip. Upper-left-origin backends such as Vulkan can be
+		// displayed directly; flipping them here turns paused screen captures
+		// upside down.
+		if(apTexture->GetUsage() == eTextureUsage_RenderTarget &&
+			mpGraphics->GetLowLevel()->GetCaps(eGraphicCaps_RenderTargetTextureYOriginTop) == 0)
+		{
+			pGfxElem->SetFlipUvYAxis(true);
+		}
 
 		pGfxElem->SetColor(aColor);
 		pGfxElem->SetMaterial(GetMaterial(aMaterial));

@@ -796,7 +796,12 @@ namespace hpl {
 				avMinUV.ToString().c_str(),
 				avMaxUV.ToString().c_str());
 		}
-		if(abInvertY)
+		// abInvertY compensates for OpenGL FBO textures being lower-left. A
+		// Vulkan render target already shares HPL's upper-left screen origin,
+		// so applying the legacy compensation flips the completed 3D frame.
+		const bool bInvertY = abInvertY &&
+			mpLowLevelGraphics->GetCaps(eGraphicCaps_RenderTargetTextureYOriginTop) == 0;
+		if(bInvertY)
 		{
 			mpLowLevelGraphics->DrawQuad(	aPos, avSize,cVector2f(avMinUV.x, avMaxUV.y),
 				cVector2f(avMaxUV.x, avMinUV.y),aColor);
@@ -821,16 +826,19 @@ namespace hpl {
 				avMinUV1.ToString().c_str(),
 				avMaxUV0.ToString().c_str());
 		}
+		const bool bTopOrigin =
+			mpLowLevelGraphics->GetCaps(eGraphicCaps_RenderTargetTextureYOriginTop) != 0;
+
 		cVector2f vFinalMinUv0 = avMinUV0;
 		cVector2f vFinalMaxUv0 = avMaxUV0;
-		if(abInvertY0){
+		if(abInvertY0 && !bTopOrigin){
 			vFinalMaxUv0.y = avMinUV0.y;
 			vFinalMinUv0.y = avMaxUV0.y;
 		}
 
 		cVector2f vFinalMinUv1 = avMinUV1;
 		cVector2f vFinalMaxUv1 = avMaxUV1;
-		if(abInvertY0){
+		if(abInvertY1 && !bTopOrigin){
 			vFinalMaxUv1.y = avMinUV1.y;
 			vFinalMinUv1.y = avMaxUV1.y;
 		}

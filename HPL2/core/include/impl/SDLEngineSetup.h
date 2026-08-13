@@ -21,6 +21,7 @@
 #define HPL_SDL_ENGINESETUP_H
 
 #include "system/SystemTypes.h"
+#include "engine/EngineTypes.h"
 #include "engine/LowLevelEngineSetup.h"
 
 namespace hpl {
@@ -36,7 +37,7 @@ namespace hpl {
 	class cSDLEngineSetup : public iLowLevelEngineSetup
 	{
 	public:
-		cSDLEngineSetup(tFlag alHplSetupFlags);
+		cSDLEngineSetup(tFlag alHplSetupFlags, eHplAPI aApi = eHplAPI_OpenGL);
 		~cSDLEngineSetup();
 		
 		cInput* CreateInput(cGraphics* apGraphics);

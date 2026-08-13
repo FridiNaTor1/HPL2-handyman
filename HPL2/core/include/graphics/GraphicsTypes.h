@@ -289,6 +289,11 @@ namespace hpl {
 
 		eGraphicCaps_MaxColorRenderTargets,
 
+		// Render-target images use an upper-left texture origin. OpenGL FBO
+		// textures use the legacy lower-left convention, while Vulkan images
+		// match HPL's upper-left screen coordinates directly.
+		eGraphicCaps_RenderTargetTextureYOriginTop,
+
 		eGraphicCaps_LastEnum
 	};
 	

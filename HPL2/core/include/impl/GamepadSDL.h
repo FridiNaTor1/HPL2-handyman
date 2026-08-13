@@ -28,7 +28,7 @@
 #include "input/Gamepad.h"
 //#include "input/InputTypes.h"
 
-#include "SDL/SDL.h"
+#include "impl/SDLCompat.h"
 
 namespace hpl {
 

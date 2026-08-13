@@ -286,6 +286,8 @@ private:
 
 	bool mbGuiCreated;
 	cVector2f mvScreenSize;
+	cVector2f mvSafeScreenSize;
+	cVector2f mvSafeScreenOffset;
 
 	std::vector<cWidgetLabel*> mvTopMenuLabels;
 	bool mbTopMenuVisible;

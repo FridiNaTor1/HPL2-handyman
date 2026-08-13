@@ -30,6 +30,8 @@
 #include "LuxScriptHandler.h"
 #include "LuxHelpFuncs.h"
 #include "LuxEffectRenderer.h"
+
+#include <cstdlib>
 #include "LuxMusicHandler.h"
 #include "LuxMessageHandler.h"
 #include "LuxEffectHandler.h"
@@ -129,15 +131,25 @@ eLuxAxis StringToAxis(const tString &asAxis)
 
 void LuxCalcGuiSetOffset(const cVector2f &avVirtualSizeIn, const cVector2f& avScreenSize, cVector2f& avOutSize, cVector2f & avOutOffset)
 {
-	
+	avOutSize = avVirtualSizeIn;
+	avOutOffset = 0;
+
+	if(avVirtualSizeIn.x <= 0 || avVirtualSizeIn.y <= 0 || avScreenSize.x <= 0 || avScreenSize.y <= 0)
+		return;
+
 	float fWantedRatio = avVirtualSizeIn.x / avVirtualSizeIn.y;
 	float fScreenRatio = avScreenSize.x / avScreenSize.y;
-	//float fAddY = avVirtualSizeIn.y * (fScreenRatio-fWantedRatio);
 
-	if(fScreenRatio >= (4.0f / 3.0f)-0.001f)
+	if(fScreenRatio >= fWantedRatio-0.001f)
 	{
-		float fAddX = avVirtualSizeIn.x * (fScreenRatio-fWantedRatio); //The "left overs" on both sides
-	//avOutSize.y = avVirtualSizeIn.y + fAddY;
+		// Keep the original 4:3 through 16:9 coordinate mapping byte-for-byte.
+		// Beyond 16:9, extend by virtual height so the legacy horizontal
+		// compression does not keep increasing on 32:9 and wider displays.
+		const float fSafeRatio = 16.0f / 9.0f;
+		const float fLegacyRatio = cMath::Min(fScreenRatio, cMath::Max(fWantedRatio, fSafeRatio));
+		float fAddX = avVirtualSizeIn.x * (fLegacyRatio-fWantedRatio);
+		if(fScreenRatio > fLegacyRatio)
+			fAddX += avVirtualSizeIn.y * (fScreenRatio-fLegacyRatio);
 
 		avOutSize.x = avVirtualSizeIn.x + fAddX;
 		avOutSize.y = avVirtualSizeIn.y;
@@ -147,15 +159,185 @@ void LuxCalcGuiSetOffset(const cVector2f &avVirtualSizeIn, const cVector2f& avSc
 	}
 	else
 	{
-		avOutOffset =0;
-		avOutSize.x = avVirtualSizeIn.x;
-		avOutSize.y = avVirtualSizeIn.y;
+		// Retain the original behavior for displays narrower than the authored
+		// virtual canvas. This avoids changing established 4:3 layouts.
+		avOutOffset = 0;
 	}
 }
 
 void LuxCalcGuiSetScreenOffset(const cVector2f &avVirtualSizeIn, cVector2f& avOutSize, cVector2f & avOutOffset)
 {
 	LuxCalcGuiSetOffset(avVirtualSizeIn, gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetScreenSizeFloat(), avOutSize, avOutOffset);
+}
+
+//-----------------------------------------------------------------------
+
+void LuxCalcGuiSafeScreenRect(const cVector2f& avScreenSize, cVector2f& avOutSize, cVector2f& avOutOffset)
+{
+	avOutSize = avScreenSize;
+	avOutOffset = 0;
+
+	if(avScreenSize.x <= 0 || avScreenSize.y <= 0)
+		return;
+
+	const float fSafeRatio = 16.0f / 9.0f;
+	if(avScreenSize.x / avScreenSize.y > fSafeRatio)
+	{
+		avOutSize.x = avScreenSize.y * fSafeRatio;
+		avOutOffset.x = (avScreenSize.x - avOutSize.x) * 0.5f;
+	}
+}
+
+//-----------------------------------------------------------------------
+
+cVector2f LuxCalcGuiSafeOffset(const cVector2f& avVirtualSizeIn, const cVector2f& avFullOffset)
+{
+	cVector2f vSafeSize;
+	cVector2f vSafeOffset;
+	LuxCalcGuiSetOffset(avVirtualSizeIn, cVector2f(16.0f, 9.0f), vSafeSize, vSafeOffset);
+
+	return cVector2f(cMath::Min(avFullOffset.x, vSafeOffset.x),
+					 cMath::Min(avFullOffset.y, vSafeOffset.y));
+}
+
+//-----------------------------------------------------------------------
+
+void LuxCalcGuiCoverRect(const cVector2f& avImageSize, const cVector2f& avAreaPos, const cVector2f& avAreaSize,
+						 cVector2f& avOutPos, cVector2f& avOutSize)
+{
+	avOutPos = avAreaPos;
+	avOutSize = avAreaSize;
+
+	if(avImageSize.x <= 0 || avImageSize.y <= 0 || avAreaSize.x <= 0 || avAreaSize.y <= 0)
+		return;
+
+	const float fScale = cMath::Max(avAreaSize.x / avImageSize.x, avAreaSize.y / avImageSize.y);
+	avOutSize = avImageSize * fScale;
+	avOutPos = avAreaPos + (avAreaSize - avOutSize) * 0.5f;
+}
+
+//-----------------------------------------------------------------------
+
+float LuxCalcAspectCorrectedFOV(float afVerticalFOV, float afAspect)
+{
+	if(afVerticalFOV <= 0 || afAspect <= 0)
+		return afVerticalFOV;
+	// Leave all conventional and 21:9 displays, including deliberately high
+	// user FOV values, on the original projection path.
+	if(afAspect <= (21.0f / 9.0f) + 0.001f)
+		return afVerticalFOV;
+
+	// Preserve the authored vertical FOV and viewmodel framing by default.
+	// A finite horizontal ceiling necessarily zooms/crops a rectilinear view at
+	// extreme aspect ratios, so keep that behavior as an explicit user option.
+	float fMaxHorizontalFOV = 0.0f;
+	if(gpBase != NULL && gpBase->mpMainConfig != NULL)
+		fMaxHorizontalFOV = gpBase->mpMainConfig->GetFloat(
+			"Graphics", "MaxHorizontalFOV", fMaxHorizontalFOV);
+
+	// A non-positive value explicitly disables the ceiling. Clamp the usable
+	// range away from tan(90 degrees), where a rectilinear projection diverges.
+	if(fMaxHorizontalFOV <= 0)
+		return afVerticalFOV;
+	fMaxHorizontalFOV = cMath::Clamp(fMaxHorizontalFOV, 1.0f, 179.0f);
+	const float fMaxHorizontalRadians = cMath::ToRad(fMaxHorizontalFOV);
+	const float fHorizontalFOV = 2.0f * atan(tan(afVerticalFOV * 0.5f) * afAspect);
+	if(fHorizontalFOV <= fMaxHorizontalRadians)
+		return afVerticalFOV;
+
+	return 2.0f * atan(tan(fMaxHorizontalRadians * 0.5f) / afAspect);
+}
+
+//-----------------------------------------------------------------------
+
+static float LuxCalcUltrawidePaniniEdgeDerivative(float afTangentHalfHorizontal,
+	float afDistance)
+{
+	if(afTangentHalfHorizontal <= 0.0f || afDistance <= 0.0f)
+		return 1.0f;
+
+	const float fThetaMax = atan(afTangentHalfHorizontal);
+	const float fCosTheta = cos(fThetaMax);
+	const float fSinTheta = sin(fThetaMax);
+	const float fDenominator = afDistance + fCosTheta;
+	const float fPaniniEdge =
+		(afDistance + 1.0f) * fSinTheta / fDenominator;
+	const float fPaniniDerivative = (afDistance + 1.0f) *
+		(1.0f + afDistance * fCosTheta) /
+		(fDenominator * fDenominator);
+	const float fThetaDerivative = afTangentHalfHorizontal /
+		(1.0f + afTangentHalfHorizontal * afTangentHalfHorizontal);
+	return fPaniniDerivative * fThetaDerivative / fPaniniEdge;
+}
+
+//-----------------------------------------------------------------------
+
+float LuxCalcUltrawidePaniniDistance(float afPhysicalAspect,
+	float afTangentHalfHorizontal)
+{
+	const float fStartAspect = 21.0f / 9.0f;
+	const float fFullAspect = 32.0f / 9.0f;
+	if(afPhysicalAspect <= fStartAspect || afPhysicalAspect <= 0)
+		return 0.0f;
+	if(gpBase != NULL && gpBase->mpMainConfig != NULL &&
+		gpBase->mpMainConfig->GetBool("Graphics", "UltrawideProjection", true) == false)
+	{
+		return 0.0f;
+	}
+
+	float fT = (afPhysicalAspect - fStartAspect) / (fFullAspect - fStartAspect);
+	fT = cMath::Clamp(fT, 0.0f, 1.0f);
+	// Smoothstep avoids a visible projection slope change when crossing 21:9.
+	fT = fT * fT * (3.0f - 2.0f * fT);
+	float fStrength = 1.0f;
+	if(gpBase != NULL && gpBase->mpMainConfig != NULL)
+		fStrength = gpBase->mpMainConfig->GetFloat(
+			"Graphics", "UltrawideProjectionStrength", fStrength);
+	fStrength = cMath::Clamp(fStrength, 0.0f, 1.0f);
+	float fDistance = 0.1f * fT * fStrength;
+	if(fDistance <= 0.0f || afTangentHalfHorizontal <= 0.0f)
+		return 0.0f;
+
+	// Above approximately 8:1, holding d=0.1 would over-compress the final
+	// pixels. Binary-search the largest safe d; this also protects unusual
+	// scripted aspect/FOV combinations at otherwise conventional resolutions.
+	if(LuxCalcUltrawidePaniniEdgeDerivative(
+		afTangentHalfHorizontal, fDistance) < 0.65f)
+	{
+		float fLow = 0.0f;
+		float fHigh = fDistance;
+		for(int i = 0; i < 12; ++i)
+		{
+			const float fMiddle = (fLow + fHigh) * 0.5f;
+			if(LuxCalcUltrawidePaniniEdgeDerivative(
+				afTangentHalfHorizontal, fMiddle) >= 0.65f)
+				fLow = fMiddle;
+			else
+				fHigh = fMiddle;
+		}
+		fDistance = fLow;
+	}
+	return fDistance;
+}
+
+//-----------------------------------------------------------------------
+
+void LuxCalcRenderTargetTextureCoords(iLowLevelGraphics* apLowLevelGraphics,
+									  const cVector2f& avTextureSize,
+									  cVector2f& avOutMinUv, cVector2f& avOutMaxUv)
+{
+	avOutMinUv = 0;
+	avOutMaxUv = avTextureSize;
+
+	// Raw low-level quads bypass iRenderFunctions' render-target-origin gate.
+	// Preserve the legacy OpenGL FBO inversion, but do not invert Vulkan's
+	// upper-left-origin render targets.
+	if(apLowLevelGraphics == NULL ||
+		apLowLevelGraphics->GetCaps(eGraphicCaps_RenderTargetTextureYOriginTop) == 0)
+	{
+		avOutMinUv.y = avTextureSize.y;
+		avOutMaxUv.y = 0;
+	}
 }
 
 //-----------------------------------------------------------------------
@@ -1170,8 +1352,31 @@ bool cLuxBase::InitEngine()
 	//cResources::SetCreateAndLoadCompressedMaps(mbPTestActivated || mpConfigHandler->mbCreateAndLoadCompressedMaps);
     
 	/////////////////////////
-	// Create the engine
-	mpEngine = CreateHPLEngine(eHplAPI_OpenGL, eHplSetup_All, &vars);
+	// Create the engine. Native Vulkan is the Linux default when compiled in;
+	// Graphics/Renderer or HPL2_RENDERER can select the OpenGL fallback.
+	eHplAPI hplApi = eHplAPI_OpenGL;
+#ifdef HPL2_ENABLE_VULKAN
+	tString sRenderer = mpMainConfig->GetString("Graphics", "Renderer", "Vulkan");
+	const char* pRendererOverride = std::getenv("HPL2_RENDERER");
+	if(pRendererOverride != NULL && pRendererOverride[0] != '\0')
+		sRenderer = pRendererOverride;
+	sRenderer = cString::ToLowerCase(sRenderer);
+	if(sRenderer == "opengl" || sRenderer == "gl")
+	{
+		hplApi = eHplAPI_OpenGL;
+	}
+	else
+	{
+		if(sRenderer != "vulkan" && sRenderer != "vk")
+			Warning("Unknown graphics renderer '%s'; using Vulkan.\n", sRenderer.c_str());
+		hplApi = eHplAPI_Vulkan;
+	}
+	Log(" Graphics renderer: %s%s\n",
+		hplApi == eHplAPI_Vulkan ? "Vulkan" : "OpenGL",
+		pRendererOverride != NULL && pRendererOverride[0] != '\0'
+			? " (HPL2_RENDERER override)" : "");
+#endif
+	mpEngine = CreateHPLEngine(hplApi, eHplSetup_All, &vars);
 	
 	/////////////////////////
 	// Set up more properties

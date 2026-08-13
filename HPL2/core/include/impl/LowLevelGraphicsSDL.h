@@ -30,11 +30,7 @@
 #include <Cg/cgGL.h>
 #endif
 
-#if USE_SDL2
-#include "SDL2/SDL.h"
-#else
-#include "SDL/SDL.h"
-#endif
+#include "impl/SDLCompat.h"
 
 // Include these AFTER SDL
 #ifdef __linux__
@@ -363,6 +359,7 @@ namespace hpl {
 		//Gamma
 		Uint16 mvStartGammaArray[3][256];
 		float mfGammaCorrection;
+		bool mbGammaControlSupported;
 
 		//////////////////////////////////////
 		//Clipping

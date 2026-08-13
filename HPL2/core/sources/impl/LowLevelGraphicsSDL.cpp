@@ -52,11 +52,7 @@
 #include <OpenGL/OpenGL.h>
 #endif
 
-#if USE_SDL2
-#include "SDL2/SDL_syswm.h"
-#else
-#include "SDL/SDL_syswm.h"
-#endif
+#include "impl/SDLCompat.h"
 
 #ifdef WIN32
 #include "impl/TaskKeyHook.h"
@@ -91,8 +87,9 @@ namespace hpl {
 		mlVertexCount = 0;
 		mlIndexCount =0;
 		mlMultisampling =0;
-        mpScreen = 0;
-        mbGrab = false;
+		mpScreen = 0;
+		mbGrab = false;
+		mbGammaControlSupported = true;
 
 		mbDoubleSidedStencilIsSet = false;
 
@@ -218,46 +215,119 @@ namespace hpl {
 		}
 
 #if SDL_VERSION_ATLEAST(2, 0, 0)
-        unsigned int mlFlags = SDL_WINDOW_OPENGL;
-        if (alWidth == 0 && alHeight == 0) {
-            mvScreenSize = cVector2l(800,600);
-            mlFlags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
-        } else if (abFullscreen) {
-            mlFlags |= SDL_WINDOW_FULLSCREEN;
-        }
+		const cSDLWindowStartupMode startupMode = ResolveSDLWindowStartupMode(
+			alWidth, alHeight, alDisplay, abFullscreen != 0);
+		mlDisplay = startupMode.mlDisplay;
+		mvScreenSize = cVector2l(startupMode.mlWidth, startupMode.mlHeight);
+		const unsigned int mlFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN;
+		const int lWindowX = avWindowPos.x >= 0
+			? avWindowPos.x : SDL_WINDOWPOS_CENTERED_DISPLAY(mlDisplay);
+		const int lWindowY = avWindowPos.y >= 0
+			? avWindowPos.y : SDL_WINDOWPOS_CENTERED_DISPLAY(mlDisplay);
 
-
-        Log(" Setting video mode: %d x %d - %d bpp\n",alWidth, alHeight, alBpp);
-        mpScreen = SDL_CreateWindow(asWindowCaption.c_str(),
-                                    SDL_WINDOWPOS_CENTERED_DISPLAY(mlDisplay), SDL_WINDOWPOS_CENTERED_DISPLAY(mlDisplay),
-                                    mvScreenSize.x, mvScreenSize.y, mlFlags);
+		Log(" Setting video mode: requested %d x %d, startup %d x %d - %d bpp%s\n",
+			alWidth, alHeight, mvScreenSize.x, mvScreenSize.y, alBpp,
+			startupMode.mbDesktopFullscreen ? " (desktop fullscreen)" : "");
+		mpScreen = SDL_CreateWindow(asWindowCaption.c_str(), lWindowX, lWindowY,
+			mvScreenSize.x, mvScreenSize.y, mlFlags);
 		if(mpScreen==NULL)
-        {
-            // try disabling FSAA
+		{
+			// Try disabling FSAA. Preserve the native-sized fallback for a
+			// desktop-fullscreen request; retain the legacy 640x480 retry for an
+			// ordinary window or exclusive fullscreen mode.
 			Error("Could not set display mode setting a lower one! %s\n", SDL_GetError());
-			mvScreenSize = cVector2l(640,480);
-            SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
-            SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
-            mpScreen = SDL_CreateWindow(asWindowCaption.c_str(),
-                                        SDL_WINDOWPOS_CENTERED_DISPLAY(mlDisplay), SDL_WINDOWPOS_CENTERED_DISPLAY(mlDisplay),
-                                        mvScreenSize.x, mvScreenSize.y, mlFlags);
-            if(mpScreen==NULL)
-            {
-                FatalError("Unable to initialize display! %s\n", SDL_GetError());
-                return false;
-            }
-            else
-            {
-                cPlatform::CreateMessageBox(_W("Warning!"),_W("Could not set displaymode and 640x480 is used instead!\n"));
-            }
-        }
-        {
-            // update with the screen size ACTUALLY obtained
-            int w,h;
-            SDL_GetWindowSize(mpScreen, &w, &h);
-            mvScreenSize = cVector2l(w, h);
-        }
-        mGLContext = SDL_GL_CreateContext(mpScreen);
+			if(!startupMode.mbDesktopFullscreen)
+				mvScreenSize = cVector2l(640,480);
+			SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+			SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+			mpScreen = SDL_CreateWindow(asWindowCaption.c_str(), lWindowX, lWindowY,
+				mvScreenSize.x, mvScreenSize.y, mlFlags);
+			if(mpScreen==NULL)
+			{
+				FatalError("Unable to initialize display! %s\n", SDL_GetError());
+				return false;
+			}
+			if(!startupMode.mbDesktopFullscreen)
+				cPlatform::CreateMessageBox(_W("Warning!"),
+					_W("Could not set displaymode and 640x480 is used instead!\n"));
+		}
+
+		SDL_ClearError();
+		if(!ApplySDLWindowStartupFullscreen(mpScreen, startupMode))
+		{
+			const char* pError = SDL_GetError();
+			Warning("Could not enter the requested startup fullscreen mode%s%s; "
+				"continuing with the native-sized window fallback.\n",
+				pError != NULL && pError[0] != '\0' ? ": " : "",
+				pError != NULL ? pError : "");
+			SDL_ClearError();
+			if(SDLWindowFullscreenActive(mpScreen))
+				SDL_SetWindowFullscreen(mpScreen, 0);
+			SDL_SetWindowSize(mpScreen, startupMode.mlWidth, startupMode.mlHeight);
+		}
+		mbFullscreen = SDLWindowFullscreenActive(mpScreen);
+
+		mGLContext = SDL_GL_CreateContext(mpScreen);
+		if(mGLContext == NULL)
+		{
+			FatalError("Unable to create the OpenGL context! %s\n", SDL_GetError());
+			return false;
+		}
+
+		// Publish the drawable pixel extent, not Wayland's logical window size.
+		// All screen-sized depth/deferred targets are allocated from this value.
+		int lDrawableWidth = 0;
+		int lDrawableHeight = 0;
+		const int lExpectedFullscreenWidth =
+			mbFullscreen && startupMode.mbDesktopFullscreen
+				? startupMode.mlDesktopWidth : 0;
+		const int lExpectedFullscreenHeight =
+			mbFullscreen && startupMode.mbDesktopFullscreen
+				? startupMode.mlDesktopHeight : 0;
+		Uint32 lDrawableWaitStart = SDL_GetTicks();
+		do
+		{
+			SDL_PumpEvents();
+			SDL_GL_GetDrawableSize(mpScreen, &lDrawableWidth, &lDrawableHeight);
+			const bool bExpectedSize =
+				lExpectedFullscreenWidth <= 0 || lExpectedFullscreenHeight <= 0 ||
+				(lDrawableWidth == lExpectedFullscreenWidth &&
+				 lDrawableHeight == lExpectedFullscreenHeight);
+			if(lDrawableWidth > 0 && lDrawableHeight > 0 && bExpectedSize) break;
+			SDL_Delay(10);
+		}
+		while((Uint32)(SDL_GetTicks() - lDrawableWaitStart) < 1500);
+		if((lDrawableWidth != lExpectedFullscreenWidth ||
+			lDrawableHeight != lExpectedFullscreenHeight) && mbFullscreen &&
+			lExpectedFullscreenWidth > 0 && lExpectedFullscreenHeight > 0)
+		{
+			Warning("The compositor did not configure the expected %dx%d fullscreen "
+				"OpenGL drawable; retrying as a native-sized window.\n",
+				lExpectedFullscreenWidth, lExpectedFullscreenHeight);
+			SDL_SetWindowFullscreen(mpScreen, 0);
+			SDL_SetWindowSize(mpScreen, startupMode.mlWidth, startupMode.mlHeight);
+			mbFullscreen = false;
+			lDrawableWidth = 0;
+			lDrawableHeight = 0;
+			lDrawableWaitStart = SDL_GetTicks();
+			do
+			{
+				SDL_PumpEvents();
+				SDL_GL_GetDrawableSize(mpScreen, &lDrawableWidth, &lDrawableHeight);
+				if(lDrawableWidth > 0 && lDrawableHeight > 0) break;
+				SDL_Delay(10);
+			}
+			while((Uint32)(SDL_GetTicks() - lDrawableWaitStart) < 1500);
+		}
+		if(lDrawableWidth <= 0 || lDrawableHeight <= 0)
+		{
+			FatalError("The OpenGL window did not produce a usable drawable (%dx%d).\n",
+				lDrawableWidth, lDrawableHeight);
+			return false;
+		}
+		mvScreenSize = cVector2l(lDrawableWidth, lDrawableHeight);
+		Log(" OpenGL drawable ready: %d x %d%s\n", mvScreenSize.x, mvScreenSize.y,
+			mbFullscreen ? " fullscreen" : " windowed");
 #else
 		unsigned int mlFlags = SDL_OPENGL;
 
@@ -323,13 +393,23 @@ namespace hpl {
 #endif //WIN32
 
 		Log(" Init Glew...");
-		if(glewInit() == GLEW_OK)
+		const GLenum lGlewResult = glewInit();
+		const char *pGlewError = (const char*)glewGetErrorString(lGlewResult);
+		if(lGlewResult == GLEW_OK)
 		{
 			Log("OK\n");
 		}
+		else if(SDLVideoDriverIsWayland() && pGlewError != NULL &&
+				strcmp(pGlewError, "No GLX display") == 0)
+		{
+			// GLEW initializes the OpenGL entry points before its optional GLX
+			// pass. An SDL Wayland context uses EGL, so the GLX-only error is
+			// expected and the populated OpenGL capabilities remain valid.
+			Log("OK (GLX is not used by the Wayland context)\n");
+		}
 		else
 		{
-			Error(" Couldn't init glew!\n");
+			Error(" Couldn't init glew: %s\n", pGlewError != NULL ? pGlewError : "unknown error");
 		}
 
 		///Setup up windows specifc context:
@@ -347,7 +427,7 @@ namespace hpl {
 		//Gamma
 		mfGammaCorrection = 1.0f;
 #if SDL_VERSION_ATLEAST(2, 0, 0)
-        SDL_SetWindowBrightness(mpScreen, mfGammaCorrection);
+		SetGammaCorrection(mfGammaCorrection);
 #else
 		SDL_GetGammaRamp(mvStartGammaArray[0],mvStartGammaArray[1],mvStartGammaArray[2]);
 
@@ -640,22 +720,36 @@ namespace hpl {
     
 	//-----------------------------------------------------------------------
 
-    void cLowLevelGraphicsSDL::SetWindowGrab(bool abX)
-    {
-        mbGrab = abX;
+	void cLowLevelGraphicsSDL::SetWindowGrab(bool abX)
+	{
+		mbGrab = abX;
 #if SDL_VERSION_ATLEAST(2, 0, 0)
-        if (mpScreen) {
-            SDL_SetWindowGrab(mpScreen, abX ? SDL_TRUE : SDL_FALSE);
-        }
+		if (mpScreen) {
+			SDL_ClearError();
+			SDL_SetWindowGrab(mpScreen, abX ? SDL_TRUE : SDL_FALSE);
+			const char *pError = SDL_GetError();
+			if(pError != NULL && pError[0] != '\0')
+			{
+				// Pointer confinement is compositor-controlled on Wayland. Keep
+				// the request best-effort; relative mode still captures gameplay
+				// motion on compositors that do not provide confinement.
+				Warning("Could not %s window input grab: %s\n", abX ? "enable" : "disable", pError);
+				SDL_ClearError();
+			}
+		}
 #else
 		SDL_WM_GrabInput(abX ? SDL_GRAB_ON : SDL_GRAB_OFF);
 #endif
-    }
+	}
 
 	void cLowLevelGraphicsSDL::SetRelativeMouse(bool abX)
 	{
 #if SDL_VERSION_ATLEAST(2, 0, 0)
-		SDL_SetRelativeMouseMode(abX ? SDL_TRUE : SDL_FALSE);
+		if(SDL_SetRelativeMouseMode(abX ? SDL_TRUE : SDL_FALSE) < 0)
+		{
+			Warning("Could not %s relative mouse mode: %s\n", abX ? "enable" : "disable", SDL_GetError());
+			SDL_ClearError();
+		}
 #endif
 	}
 
@@ -747,7 +841,15 @@ namespace hpl {
 
 		mfGammaCorrection = afX;
 #if SDL_VERSION_ATLEAST(2, 0, 0)
-        SDL_SetWindowBrightness(mpScreen, mfGammaCorrection);
+		if(mbGammaControlSupported && SDL_SetWindowBrightness(mpScreen, mfGammaCorrection) < 0)
+		{
+			mbGammaControlSupported = false;
+			if(SDLVideoDriverIsWayland())
+				Log(" SDL window brightness is unavailable on Wayland; gamma changes will not be applied.\n");
+			else
+				Warning("Could not set window brightness: %s\n", SDL_GetError());
+			SDL_ClearError();
+		}
 #else
 		SDL_SetGamma(mfGammaCorrection,mfGammaCorrection,mfGammaCorrection);
 #endif

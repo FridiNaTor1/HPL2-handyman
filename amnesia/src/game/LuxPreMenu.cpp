@@ -487,12 +487,20 @@ void cLuxPreMenu::OnDraw(float afFrameTime)
 
 	if(mpCurrentBackground)
 	{
-		//Draw the image with correct ratio, always filling out height-wise.
-		cVector2f vSize = mpCurrentBackground->GetImageSize();
-		float fRatio = vSize.x / vSize.y;
-		float fRatioMul = fRatio / (4.0f/3.0f);
-
-		mpGuiSet->DrawGfx(mpCurrentBackground, cVector3f(400*(1-fRatioMul),0,0), cVector2f(800*fRatioMul, 600),cColor(1,1));
+		if(mvScreenSize.y > 0 && mvScreenSize.x / mvScreenSize.y > (16.0f / 9.0f) + 0.001f)
+		{
+			cVector2f vPos;
+			cVector2f vSize;
+			LuxCalcGuiCoverRect(mpCurrentBackground->GetImageSize(), cVector2f(mvGuiSetStartPos.x,mvGuiSetStartPos.y), mvGuiSetSize, vPos, vSize);
+			mpGuiSet->DrawGfx(mpCurrentBackground, cVector3f(vPos.x,vPos.y,0), vSize,cColor(1,1));
+		}
+		else
+		{
+			// Preserve the authored 4:3/16:9 placement at common aspect ratios.
+			cVector2f vSize = mpCurrentBackground->GetImageSize();
+			float fRatioMul = (vSize.x / vSize.y) / (4.0f/3.0f);
+			mpGuiSet->DrawGfx(mpCurrentBackground, cVector3f(400*(1-fRatioMul),0,0), cVector2f(800*fRatioMul, 600),cColor(1,1));
+		}
 	}
 }
 
@@ -766,4 +774,3 @@ void cLuxPreMenu::LoadPreMenuSections()
 }
 
 //-----------------------------------------------------------------------
-

@@ -31,6 +31,9 @@ namespace hpl {
 	enum eHplAPI
 	{
 		eHplAPI_OpenGL
+#ifdef HPL2_ENABLE_VULKAN
+		,eHplAPI_Vulkan
+#endif
 	};
 
 	//---------------------------------------

@@ -71,6 +71,25 @@ private:
 
 //----------------------------------------------
 
+class cLuxPostEffect_Ultrawide : public iLuxPostEffect
+{
+public:
+	cLuxPostEffect_Ultrawide(cGraphics *apGraphics, cResources *apResources);
+	~cLuxPostEffect_Ultrawide();
+
+	bool IsReady() const { return mpProgram != NULL; }
+
+private:
+	iTexture* RenderEffect(iTexture *apInputTexture, iFrameBuffer *apFinalTempBuffer);
+
+	iGpuProgram *mpProgram;
+	iGpuShader *mpVertexShader;
+	iGpuShader *mpFragmentShader;
+};
+
+
+//----------------------------------------------
+
 
 class cLuxPostEffectHandler : public iLuxUpdateable
 {
@@ -91,6 +110,7 @@ private:
 	void AddEffect(iLuxPostEffect *apPostEffect, int alPrio);
 
 	cLuxPostEffect_Insanity *mpInsanity;
+	cLuxPostEffect_Ultrawide *mpUltrawide;
 
 	std::vector<iLuxPostEffect*> mvPostEffects;
 	

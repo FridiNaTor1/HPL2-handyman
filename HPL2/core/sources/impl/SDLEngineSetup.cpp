@@ -32,6 +32,9 @@
 #include "impl/KeyboardSDL.h"
 #include "impl/MouseSDL.h"
 #include "impl/LowLevelGraphicsSDL.h"
+#ifdef HPL2_ENABLE_VULKAN
+	#include "impl/LowLevelGraphicsVulkan.h"
+#endif
 #include "impl/LowLevelResourcesSDL.h"
 #include "impl/LowLevelSystemSDL.h"
 #include "impl/LowLevelInputSDL.h"
@@ -43,13 +46,7 @@
 	#include "impl/LowLevelHapticHaptX.h"
 #endif
 
-#if USE_SDL2
-#include "SDL2/SDL.h"
-#include "SDL2/SDL_syswm.h"
-#else
-#include "SDL/SDL.h"
-#include "SDL/SDL_syswm.h"
-#endif
+#include "impl/SDLCompat.h"
 #ifdef WIN32
 #include "Windows.h"
 #include "Dbt.h"
@@ -63,9 +60,10 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	cSDLEngineSetup::cSDLEngineSetup(tFlag alHplSetupFlags)
+	cSDLEngineSetup::cSDLEngineSetup(tFlag alHplSetupFlags, eHplAPI aApi)
 	{
 #if SDL_VERSION_ATLEAST(2,0,0)
+		const bool bSelectedWaylandDefault = ConfigurePreferredSDLVideoDriver();
 		SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
 #endif
 		if(alHplSetupFlags & (eHplSetup_Screen | eHplSetup_Video))
@@ -75,7 +73,17 @@ namespace hpl {
 				exit(1);
 			}
 #if SDL_VERSION_ATLEAST(2,0,0)
-            SDL_DisableScreenSaver();
+			SDL_version compiledVersion;
+			SDL_version runtimeVersion;
+			SDL_VERSION(&compiledVersion);
+			SDL_GetVersion(&runtimeVersion);
+			const char *pVideoDriver = SDL_GetCurrentVideoDriver();
+			Log(" SDL2: compiled %d.%d.%d, runtime %d.%d.%d, video driver '%s'%s\n",
+				compiledVersion.major, compiledVersion.minor, compiledVersion.patch,
+				runtimeVersion.major, runtimeVersion.minor, runtimeVersion.patch,
+				pVideoDriver != NULL ? pVideoDriver : "none",
+				bSelectedWaylandDefault ? " (selected from Wayland session)" : "");
+			SDL_DisableScreenSaver();
 #elif defined WIN32 // only on SDL1.2
 			// Set up device notifications!
 			// This is bad, cos it is actually Windows specific code, should not be here. TODO: move it, obviously
@@ -115,7 +123,12 @@ namespace hpl {
 		
 		//////////////////////////
 		// Graphics
-		mpLowLevelGraphics = hplNew( cLowLevelGraphicsSDL,() );
+#ifdef HPL2_ENABLE_VULKAN
+		if(aApi == eHplAPI_Vulkan)
+			mpLowLevelGraphics = hplNew( cLowLevelGraphicsVulkan,() );
+		else
+#endif
+			mpLowLevelGraphics = hplNew( cLowLevelGraphicsSDL,() );
 		
 		//////////////////////////
 		// Input

@@ -1,4 +1,4 @@
-cmake_minimum_required (VERSION 2.8.11)
+cmake_minimum_required(VERSION 3.16)
 project(HPL2)
 
 #set(TARGET HPL2 PROPERTY CXX_STANDARD 98)
@@ -46,10 +46,67 @@ add_compile_options(-L${PRIVATE_LIB_DIR}/${PRIVATE_LIB_SUFFIX})
 
 OPTION(USE_SDL2 "Use SDL2 instead of SDL1.2" ON)
 
+IF(LINUX)
+    OPTION(HPL2_ENABLE_VULKAN "Build the native Vulkan graphics backend" ON)
+ELSE()
+    SET(HPL2_ENABLE_VULKAN OFF)
+ENDIF()
+
+IF(LINUX)
+    OPTION(HPL2_USE_SYSTEM_SDL2 "Use the system SDL2 instead of the bundled Linux SDL2" ON)
+ELSE()
+    SET(HPL2_USE_SYSTEM_SDL2 OFF)
+ENDIF()
+
+IF(HPL2_USE_SYSTEM_SDL2 AND NOT USE_SDL2)
+    MESSAGE(FATAL_ERROR "HPL2_USE_SYSTEM_SDL2 requires USE_SDL2")
+ENDIF()
+
+IF(HPL2_ENABLE_VULKAN AND (NOT USE_SDL2 OR NOT HPL2_USE_SYSTEM_SDL2))
+    MESSAGE(FATAL_ERROR "HPL2_ENABLE_VULKAN requires USE_SDL2=ON and HPL2_USE_SYSTEM_SDL2=ON (the bundled SDL predates Vulkan/Wayland support)")
+ENDIF()
+
+IF(LINUX AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
+    # The bundled SDL 2.0.4 only contains the X11 video backend. Prefer a
+    # current distribution SDL for native Wayland support, while keeping the
+    # old library available through HPL2_USE_SYSTEM_SDL2=OFF.
+    FIND_PACKAGE(SDL2 2.0.16 CONFIG QUIET)
+    IF(TARGET SDL2::SDL2)
+        SET(HPL2_SDL2_LINK_TARGET SDL2::SDL2)
+        SET(HPL2_SDL2_INCLUDE_DIRS ${SDL2_INCLUDE_DIRS})
+    ELSE()
+        FIND_PACKAGE(PkgConfig REQUIRED)
+        PKG_CHECK_MODULES(HPL2_SDL2_PC REQUIRED sdl2>=2.0.16)
+        FIND_LIBRARY(HPL2_SDL2_LIBRARY
+            NAMES SDL2 SDL2-2.0
+            PATHS ${HPL2_SDL2_PC_LIBRARY_DIRS}
+            NO_DEFAULT_PATH
+        )
+        IF(NOT HPL2_SDL2_LIBRARY)
+            MESSAGE(FATAL_ERROR "pkg-config found SDL2, but its shared library was not found")
+        ENDIF()
+        SET(HPL2_SDL2_LINK_TARGET ${HPL2_SDL2_LIBRARY})
+        SET(HPL2_SDL2_INCLUDE_DIRS ${HPL2_SDL2_PC_INCLUDE_DIRS})
+    ENDIF()
+    MESSAGE(STATUS "HPL2 SDL2: using system SDL2 (${HPL2_SDL2_LINK_TARGET})")
+ELSEIF(USE_SDL2)
+    SET(HPL2_SDL2_INCLUDE_DIRS ${DEP_INCLUDE_DIR}/SDL2)
+    MESSAGE(STATUS "HPL2 SDL2: using bundled SDL2")
+ENDIF()
+
+# OALWrapper normally resolves SDL from the bundled dependency directory. Its
+# public build variables predate imported CMake targets, so seed those names
+# here to make the system-SDL choice apply consistently to the wrapper too.
+IF(LINUX AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
+    SET(SDL_LIBRARY ${HPL2_SDL2_LINK_TARGET})
+    SET(SDL_INCLUDE_DIR ${HPL2_SDL2_INCLUDE_DIRS})
+ENDIF()
 add_subdirectory(../dependencies/OALWrapper OALWrapper)
 
 SET(HPL2_DEFINES
     PUBLIC $<$<BOOL:${USE_SDL2}>:USE_SDL2>
+    PUBLIC $<$<BOOL:${HPL2_USE_SYSTEM_SDL2}>:HPL2_USE_SYSTEM_SDL2>
+    PUBLIC $<$<BOOL:${HPL2_ENABLE_VULKAN}>:HPL2_ENABLE_VULKAN>
 )
 
 add_definitions(
@@ -60,6 +117,7 @@ set(HPL2_INCLUDES
     PUBLIC include
     #Important that this is before dependencies so the correct OpenAL headers are used
     PRIVATE ${OALWRAPPER_INCLUDE_DIR}
+    PUBLIC ${HPL2_SDL2_INCLUDE_DIRS}
     PUBLIC ../dependencies/include
 )
 
@@ -160,6 +218,25 @@ file(GLOB impl_sources RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
     sources/impl/MeshLoaderFBX.cpp
 )
 
+IF(HPL2_ENABLE_VULKAN)
+    FIND_PACKAGE(Vulkan 1.3 REQUIRED)
+    FIND_PACKAGE(PkgConfig REQUIRED)
+    PKG_CHECK_MODULES(HPL2_SHADERC REQUIRED IMPORTED_TARGET shaderc)
+
+    LIST(APPEND impl_sources
+        sources/impl/VulkanContext.cpp
+        sources/impl/VulkanShader.cpp
+        sources/impl/VulkanShaderTranslator.cpp
+        sources/impl/VulkanProgram.cpp
+        sources/impl/LowLevelGraphicsVulkan.cpp
+        sources/impl/VertexBufferVulkan.cpp
+        sources/impl/VulkanTexture.cpp
+        sources/impl/DepthStencilBufferVulkan.cpp
+        sources/impl/FrameBufferVulkan.cpp
+        sources/impl/OcclusionQueryVulkan.cpp
+    )
+ENDIF()
+
 IF(APPLE)
     LIST(APPEND impl_sources
         sources/impl/PlatformMacOSX.mm
@@ -252,7 +329,27 @@ FindPrebuiltLibrary(GLEW_LIBRARY GLEW)
 FindPrebuiltLibrary(THEORA_LIBRARY theora)
 FindPrebuiltLibrary(DEVIL_LIBRARY IL)
 
-find_package(OpenGL)
+find_package(OpenGL REQUIRED)
+# With modern CMake's GLVND preference, OPENGL_gl_LIBRARY is intentionally
+# empty even though OpenGL was found.  Use the imported compatibility target
+# so the OpenGL fallback keeps its GL entry points in the final link.
+IF(TARGET OpenGL::GL)
+    SET(HPL2_OPENGL_LINK_TARGET OpenGL::GL)
+ELSE()
+    SET(HPL2_OPENGL_LINK_TARGET ${OPENGL_gl_LIBRARY})
+ENDIF()
+IF(LINUX)
+    FIND_PATH(HPL2_GLU_INCLUDE_DIR
+        NAMES GL/glu.h
+        HINTS ${OPENGL_GLU_INCLUDE_DIR} ${OPENGL_INCLUDE_DIR}
+    )
+    IF(NOT HPL2_GLU_INCLUDE_DIR)
+        MESSAGE(FATAL_ERROR
+            "GLU headers were not found. Install the GLU development package or "
+            "configure with -DHPL2_GLU_INCLUDE_DIR=/path/to/include")
+    ENDIF()
+    LIST(APPEND HPL2_INCLUDES PUBLIC ${HPL2_GLU_INCLUDE_DIR})
+ENDIF()
 mark_as_advanced(NEWTON_LIBRARY ANGELSCRIPT_LIBRARY FBX_LIBRARY GLEW_LIBRARY THEORA_LIBRARY DEVIL_LIBRARY)
 
 # setup HPL2 compile target
@@ -293,9 +390,10 @@ endif()
 
 target_link_libraries(HPL2
     OALWrapper # also pulls in ogg,vorbis,SDL
+    ${HPL2_SDL2_LINK_TARGET}
     ${NEWTON_LIBRARY}
     ${ANGELSCRIPT_LIBRARY}
-    ${OPENGL_gl_LIBRARY} ${OPENGL_glu_LIBRARY}
+    ${HPL2_OPENGL_LINK_TARGET} ${OPENGL_glu_LIBRARY}
     ${GLEW_LIBRARY}
     ${THEORA_LIBRARY}
     ${DEVIL_LIBRARY}
@@ -303,6 +401,10 @@ target_link_libraries(HPL2
     ${FBX_LIBRARY}
     ${PLATFORM_LIBS}
 )
+
+IF(HPL2_ENABLE_VULKAN)
+    target_link_libraries(HPL2 Vulkan::Vulkan PkgConfig::HPL2_SHADERC)
+ENDIF()
 
 
 if(APPLE)   
@@ -351,11 +453,15 @@ FUNCTION(AddTestTarget target_name)
     target_link_libraries(${target_name} HPL2)
     set_target_properties(${target_name} PROPERTIES
         XCODE_ATTRIBUTE_LD_RUNPATH_SEARCH_PATHS "${DEP_LIB_DIR}"
-        INSTALL_RPATH "${DEP_LIB_DIR}"
+        INSTALL_RPATH "${BIN_RPATH}"
     )
 ENDFUNCTION()
 
+IF(HPL2_ENABLE_VULKAN)
+    AddTestTarget(VulkanShaderTranslatorTest
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/VulkanShaderTranslatorTest.cpp
+    )
+ENDIF()
+
 add_subdirectory(../tests tests)
 add_subdirectory(../tools tools)
-
-

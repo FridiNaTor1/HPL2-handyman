@@ -74,7 +74,7 @@ cLuxPlayer::cLuxPlayer() : iLuxUpdateable("LuxPlayer"), iLuxCollideCallbackConta
 	mfAspect = vScreenSize.x / vScreenSize.y;
 	mfFOV = cMath::ToRad(gpBase->mpGameCfg->GetFloat("Player_General","FOV", 0));
 	
-	mpCamera->SetFOV(mfFOV);
+	mpCamera->SetFOV(LuxCalcAspectCorrectedFOV(mfFOV, mfAspect));
 	mpCamera->SetAspect(mfAspect);
 	mpCamera->SetFarClipPlane(gpBase->mpGameCfg->GetFloat("Player_General","FarClipPlane",0));
 	mpCamera->SetNearClipPlane(gpBase->mpGameCfg->GetFloat("Player_General","NearClipPlane",0));
@@ -327,7 +327,7 @@ void cLuxPlayer::Reset()
 	mpCamera->SetRoll(0.0f);
 	mpCamera->SetPitch(0.0f);
 	mpCamera->SetYaw(0.0f);
-	mpCamera->SetFOV(mfFOV*mfFOVMul);
+	mpCamera->SetFOV(LuxCalcAspectCorrectedFOV(mfFOV, mfAspect)*mfFOVMul);
 	mpCamera->SetAspect(mfAspect*mfAspectMul);
 
 	///////////////
@@ -511,7 +511,7 @@ void cLuxPlayer::OnMapLeave(cLuxMap *apMap)
 	mfLeanRollMaxSpeed=0;
 
 	mpCamera->SetRoll(0.0f);
-	mpCamera->SetFOV(mfFOV*mfFOVMul);
+	mpCamera->SetFOV(LuxCalcAspectCorrectedFOV(mfFOV, mfAspect)*mfFOVMul);
 	mpCamera->SetAspect(mfAspect*mfAspectMul);
 }
 
@@ -1236,7 +1236,19 @@ void cLuxPlayer::UpdateHeadPosAdd(float afTimeStep)
 
 void cLuxPlayer::UpdateCamera(float afTimeStep)
 {
-	if (mbFreeCameraActive) return;
+	const cVector2f vScreenSize =
+		gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetScreenSizeFloat();
+	if(vScreenSize.y > 0)
+		mfAspect = vScreenSize.x / vScreenSize.y;
+
+	// The final ultrawide pass keeps this exact rectilinear camera field and
+	// remaps only its horizontal distribution. Refresh the aspect so the shader
+	// and camera see the same live display and scripted aspect multiplier.
+	if (mbFreeCameraActive)
+	{
+		mpCamera->SetAspect(mfAspect * mfAspectMul);
+		return;
+	}
 
 
 	////////////////
@@ -1249,7 +1261,6 @@ void cLuxPlayer::UpdateCamera(float afTimeStep)
 		if(cMath::Abs(mfFOVMulGoal - mfFOVMul) < 0.004f) 
 			mfFOVMul = mfFOVMulGoal;
 
-		mpCamera->SetFOV(mfFOV*mfFOVMul);
 	}
 
 	////////////////
@@ -1261,8 +1272,10 @@ void cLuxPlayer::UpdateCamera(float afTimeStep)
 		
 		if(cMath::Abs(mfAspectMulGoal - mfAspectMul) < 0.004f) mfAspectMul = mfAspectMulGoal;
 
-		mpCamera->SetAspect(mfAspect*mfAspectMul);
 	}
+
+	mpCamera->SetAspect(mfAspect * mfAspectMul);
+	mpCamera->SetFOV(LuxCalcAspectCorrectedFOV(mfFOV, mfAspect)*mfFOVMul);
 
 	bool bUpdatedRoll = false;
 	////////////////
@@ -1462,6 +1475,3 @@ void cLuxPlayer::CreateCharacterBody(iPhysicsWorld *apPhysicsWorld)
 
 
 //-----------------------------------------------------------------------
-
-
-

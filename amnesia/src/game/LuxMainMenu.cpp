@@ -156,6 +156,7 @@ cLuxMainMenu::cLuxMainMenu() : iLuxUpdateable("LuxDebugHandler")
 	///////////////////////
 	// Load settings
 	mvScreenSize = gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetScreenSizeFloat();
+	LuxCalcGuiSafeScreenRect(mvScreenSize, mvSafeScreenSize, mvSafeScreenOffset);
 
 	mfMainFadeInTime = gpBase->mpMenuCfg->GetFloat("Main","MainFadeInTime", 0);
 	mfMainFadeOutTimeFast = gpBase->mpMenuCfg->GetFloat("Main","MainFadeOutTimeFast", 0);
@@ -164,18 +165,18 @@ cLuxMainMenu::cLuxMainMenu() : iLuxUpdateable("LuxDebugHandler")
 	mfTopMenuFadeInTime = gpBase->mpMenuCfg->GetFloat("Main","TopMenuFadeInTime", 0);
 	mfTopMenuFadeOutTime = gpBase->mpMenuCfg->GetFloat("Main","TopMenuFadeOutTime", 0);
 	
-	mvTopMenuStartPos = gpBase->mpMenuCfg->GetVector2f("Main","TopMenuStartRelativePos", 0) * mvScreenSize;
+	mvTopMenuStartPos = gpBase->mpMenuCfg->GetVector2f("Main","TopMenuStartRelativePos", 0) * mvSafeScreenSize + mvSafeScreenOffset;
 	mvTopMenuStartPos.z = 2;
-	mvTopMenuFontSize = gpBase->mpMenuCfg->GetVector2f("Main","TopMenuFontRelativeSize", 0) * mvScreenSize;
+	mvTopMenuFontSize = gpBase->mpMenuCfg->GetVector2f("Main","TopMenuFontRelativeSize", 0) * mvSafeScreenSize;
 
-	mvTopMenuStartPosInGame = gpBase->mpMenuCfg->GetVector2f("Main", "TopMenuStartRelativePosInGame", 0) * mvScreenSize;
+	mvTopMenuStartPosInGame = gpBase->mpMenuCfg->GetVector2f("Main", "TopMenuStartRelativePosInGame", 0) * mvSafeScreenSize + mvSafeScreenOffset;
 	mvTopMenuStartPosInGame.z = 2;
 	
-	mvTopMenuFontSize.x  *= (mvScreenSize.y / mvScreenSize.x) / (3.0f/4.0f);//Make font more narrow to compensate for wide screen.
+	mvTopMenuFontSize.x  *= (mvSafeScreenSize.y / mvSafeScreenSize.x) / (3.0f/4.0f);//Make font more narrow to compensate for wide screen.
 
-	mvLogoPos = gpBase->mpMenuCfg->GetVector2f("Main", "MainMenuLogoStartRelativePos", 0) * mvScreenSize;
+	mvLogoPos = gpBase->mpMenuCfg->GetVector2f("Main", "MainMenuLogoStartRelativePos", 0) * mvSafeScreenSize + mvSafeScreenOffset;
 	mvLogoPos.z = 2;
-	mvLogoSize = gpBase->mpMenuCfg->GetVector2f("Main", "MainMenuLogoRelativeSize", 0) * mvScreenSize;
+	mvLogoSize = gpBase->mpMenuCfg->GetVector2f("Main", "MainMenuLogoRelativeSize", 0) * mvSafeScreenSize;
 	
 	msMusic = gpBase->mpMenuCfg->GetString("Main", "Music", "");
 	msZoomSound = gpBase->mpMenuCfg->GetString("Main", "ZoomSound", "");
@@ -768,7 +769,11 @@ void cLuxMainMenu::UpdateBase(float afTimeStep)
 		//Zoom in camera
 		if(bZoomCamera &&mpBgCamera)
 		{
-			mpBgCamera->SetFOV(mfBgCamera_FOV*(1.0f-mfMenuFadeAlpha) + mfBgCamera_ZoomedFOV*mfMenuFadeAlpha);
+			const float fAspect = mpBgCamera->GetAspect();
+			const float fBaseFOV = LuxCalcAspectCorrectedFOV(mfBgCamera_FOV, fAspect);
+			const float fZoomedFOV = LuxCalcAspectCorrectedFOV(mfBgCamera_ZoomedFOV, fAspect);
+			mpBgCamera->SetFOV(fBaseFOV*(1.0f-mfMenuFadeAlpha) +
+				fZoomedFOV*mfMenuFadeAlpha);
 		}
 
 		//Fade or exit!
@@ -964,10 +969,7 @@ void cLuxMainMenu::CreateTopMenuGui()
 	cWidgetLabel *pSaveLabel = 0;
 
 
-	float fInvScreenRatio = mvScreenSize.y / mvScreenSize.x;
-	float fWidthMul = fInvScreenRatio / (3.0f/4.0f);
-	
-	cVector2f vSize(mvScreenSize.x*0.15f, mvTopMenuFontSize.y);
+	cVector2f vSize(mvSafeScreenSize.x*0.15f, mvTopMenuFontSize.y);
 	cVector3f vPos = gpBase->mpMapHandler->MapIsLoaded() ? mvTopMenuStartPosInGame : mvTopMenuStartPos;
 
 
@@ -1022,7 +1024,7 @@ void cLuxMainMenu::CreateTopMenuGui()
 	}
 	mpGuiSet->DestroyWidget(pLabel);
 
-	float fSafeMaxLabelLength = mvScreenSize.x * 0.35f;
+	float fSafeMaxLabelLength = mvSafeScreenSize.x * 0.35f;
 	mfTopMenuFontSizeMul = 1.0f;
 
 	///////////////////////////////////////////////////////////
@@ -1276,7 +1278,7 @@ void cLuxMainMenu::CreateBackground()
 		//Camera Settings
 		cVector2f vScreenSize = gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetScreenSizeFloat();
 		float mfAspect = vScreenSize.x / vScreenSize.y;
-		mpBgCamera->SetFOV(mfBgCamera_FOV);
+		mpBgCamera->SetFOV(LuxCalcAspectCorrectedFOV(mfBgCamera_FOV, mfAspect));
 		mpBgCamera->SetAspect(mfAspect);
 
 
@@ -1323,6 +1325,8 @@ void cLuxMainMenu::CreateScreenTextures()
 void cLuxMainMenu::RenderBlur(iTexture *apInputTexture, iTexture *apTempTexture, iFrameBuffer **apBlurBuffers)
 {
 	iLowLevelGraphics *pLowGfx = mpGraphics->GetLowLevel();
+	cVector2f vMinUv, vMaxUv;
+	LuxCalcRenderTargetTextureCoords(pLowGfx, mvScreenSize, vMinUv, vMaxUv);
 
 	//Draw horizontal blur to temp from screen
 	mpBlurProgram[0]->Bind();
@@ -1330,7 +1334,7 @@ void cLuxMainMenu::RenderBlur(iTexture *apInputTexture, iTexture *apTempTexture,
 
 	pLowGfx->SetTexture(0,apInputTexture);
 
-	pLowGfx->DrawQuad(0,mvScreenSize,cVector2f(0, mvScreenSize.y),cVector2f(mvScreenSize.x,0),cColor(1,1));
+	pLowGfx->DrawQuad(0,mvScreenSize,vMinUv,vMaxUv,cColor(1,1));
 	mpBlurProgram[0]->UnBind();
 
 	//Draw vertical blur to final from temp
@@ -1339,7 +1343,7 @@ void cLuxMainMenu::RenderBlur(iTexture *apInputTexture, iTexture *apTempTexture,
 
 	pLowGfx->SetTexture(0,apTempTexture);
 
-	pLowGfx->DrawQuad(0,mvScreenSize,cVector2f(0, mvScreenSize.y),cVector2f(mvScreenSize.x,0),cColor(1,1));
+	pLowGfx->DrawQuad(0,mvScreenSize,vMinUv,vMaxUv,cColor(1,1));
 	mpBlurProgram[1]->UnBind();
 }
 
@@ -1899,4 +1903,3 @@ bool cLuxMainMenu::HardModeTextDraw(iWidget* apWidget, const cGuiMessageData& aD
 	return false;
 }
 kGuiCallbackDeclaredFuncEnd(cLuxMainMenu, HardModeTextDraw);
-

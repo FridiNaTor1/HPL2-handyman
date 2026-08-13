@@ -167,7 +167,17 @@ namespace hpl {
 
 		switch(aApi)
 		{
-			case eHplAPI_OpenGL: pGameSetup = hplNew(cSDLEngineSetup, (alHplModuleFlags) ); break;
+			case eHplAPI_OpenGL:
+#ifdef HPL2_ENABLE_VULKAN
+			case eHplAPI_Vulkan:
+#endif
+				pGameSetup = hplNew(cSDLEngineSetup, (alHplModuleFlags, aApi) );
+				break;
+			default:
+				Warning("Unknown HPL graphics API %d; falling back to OpenGL.\n", (int)aApi);
+				pGameSetup = hplNew(cSDLEngineSetup,
+					(alHplModuleFlags, eHplAPI_OpenGL) );
+				break;
 		}
 
 		return hplNew( cEngine,  (pGameSetup,alHplModuleFlags, apVars) ); 

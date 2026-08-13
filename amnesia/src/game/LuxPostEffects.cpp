@@ -34,6 +34,10 @@
 #define kVar_afWaveAlpha		4
 #define kVar_afZoomAlpha		5
 
+#define kVar_afUltrawideTangentHalfHorizontal	6
+#define kVar_avUltrawideTextureSize			7
+#define kVar_afUltrawideDistance				8
+
 //-----------------------------------------------------------------------
 
 //////////////////////////////////////////////////////////////////////////
@@ -149,6 +153,148 @@ iTexture* cLuxPostEffect_Insanity::RenderEffect(iTexture *apInputTexture, iFrame
 //-----------------------------------------------------------------------
 
 //////////////////////////////////////////////////////////////////////////
+// ULTRAWIDE PROJECTION
+//////////////////////////////////////////////////////////////////////////
+
+//-----------------------------------------------------------------------
+
+cLuxPostEffect_Ultrawide::cLuxPostEffect_Ultrawide(cGraphics *apGraphics,
+													 cResources *apResources)
+	: iLuxPostEffect(apGraphics, apResources), mpProgram(NULL),
+	  mpVertexShader(NULL), mpFragmentShader(NULL)
+{
+	// Keep these shaders inline so the native renderer does not require an
+	// extra loose asset beside the original Steam data files.
+	static const char *pVertexSource =
+		"#version 120\n"
+		"void main()\n"
+		"{\n"
+		"\tgl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;\n"
+		"\tgl_TexCoord[0] = gl_MultiTexCoord0;\n"
+		"}\n";
+	static const char *pFragmentSource =
+		"#version 120\n"
+		"#extension GL_ARB_texture_rectangle : enable\n"
+		"uniform sampler2DRect diffuseMap;\n"
+		"uniform float afTangentHalfHorizontal;\n"
+		"uniform float afDistance;\n"
+		"uniform vec2 avTextureSize;\n"
+		"void main()\n"
+		"{\n"
+		"\tvec2 vTexCoord = gl_TexCoord[0].xy;\n"
+		"\tfloat fOutputX = (vTexCoord.x / avTextureSize.x) * 2.0 - 1.0;\n"
+		"\tfloat fTarget = abs(fOutputX);\n"
+		"\tfloat fThetaMax = atan(afTangentHalfHorizontal);\n"
+		"\tfloat fPaniniEdge = (afDistance + 1.0) * sin(fThetaMax) /\n"
+		"\t\t(afDistance + cos(fThetaMax));\n"
+		"\tfloat fRadius = fTarget;\n"
+		"\tfor(int i = 0; i < 5; ++i)\n"
+		"\t{\n"
+		"\t\tfloat fTheta = atan(afTangentHalfHorizontal * fRadius);\n"
+		"\t\tfloat fCosTheta = cos(fTheta);\n"
+		"\t\tfloat fSinTheta = sin(fTheta);\n"
+		"\t\tfloat fDenominator = afDistance + fCosTheta;\n"
+		"\t\tfloat fPanini = (afDistance + 1.0) * fSinTheta /\n"
+		"\t\t\tfDenominator / fPaniniEdge;\n"
+		"\t\tfloat fPaniniThetaDerivative = (afDistance + 1.0) *\n"
+		"\t\t\t(1.0 + afDistance * fCosTheta) /\n"
+		"\t\t\t(fDenominator * fDenominator) / fPaniniEdge;\n"
+		"\t\tfloat fThetaRadiusDerivative = afTangentHalfHorizontal /\n"
+		"\t\t\t(1.0 + afTangentHalfHorizontal * afTangentHalfHorizontal *\n"
+		"\t\t\tfRadius * fRadius);\n"
+		"\t\tfloat fValue = fRadius + fRadius * fRadius *\n"
+		"\t\t\t(fPanini - fRadius);\n"
+		"\t\tfloat fDerivative = 1.0 + 2.0 * fRadius *\n"
+		"\t\t\t(fPanini - fRadius) + fRadius * fRadius *\n"
+		"\t\t\t(fPaniniThetaDerivative * fThetaRadiusDerivative - 1.0);\n"
+		"\t\tfRadius = clamp(fRadius - (fValue - fTarget) /\n"
+		"\t\t\tmax(fDerivative, 0.5), 0.0, 1.0);\n"
+		"\t}\n"
+		"\tfloat fSourceX = fOutputX < 0.0 ? -fRadius : fRadius;\n"
+		"\tvTexCoord.x = (fSourceX * 0.5 + 0.5) * avTextureSize.x;\n"
+		"\tgl_FragColor = texture2DRect(diffuseMap, vTexCoord);\n"
+		"}\n";
+
+	iLowLevelGraphics *pLowLevel = mpGraphics->GetLowLevel();
+	mpVertexShader = pLowLevel->CreateGpuShader("LuxUltrawideVertex",
+		eGpuShaderType_Vertex);
+	mpFragmentShader = pLowLevel->CreateGpuShader("LuxUltrawideFragment",
+		eGpuShaderType_Fragment);
+	if(mpVertexShader == NULL || mpFragmentShader == NULL ||
+		mpVertexShader->CreateFromString(pVertexSource) == false ||
+		mpFragmentShader->CreateFromString(pFragmentSource) == false)
+	{
+		Error("Could not create the ultrawide projection shaders.\n");
+		return;
+	}
+
+	mpFragmentShader->AddSamplerUnit("diffuseMap", 0);
+	mpProgram = mpGraphics->CreateGpuProgram("LuxUltrawideProjection");
+	mpProgram->SetAutoDestroyShaders(false);
+	mpProgram->SetShader(eGpuShaderType_Vertex, mpVertexShader);
+	mpProgram->SetShader(eGpuShaderType_Fragment, mpFragmentShader);
+	if(mpProgram->Link() == false)
+	{
+		Error("Could not link the ultrawide projection program.\n");
+		mpGraphics->DestroyGpuProgram(mpProgram);
+		mpProgram = NULL;
+		return;
+	}
+
+	mpProgram->GetVariableAsId("afTangentHalfHorizontal",
+		kVar_afUltrawideTangentHalfHorizontal);
+	mpProgram->GetVariableAsId("avTextureSize", kVar_avUltrawideTextureSize);
+	mpProgram->GetVariableAsId("afDistance", kVar_afUltrawideDistance);
+}
+
+//-----------------------------------------------------------------------
+
+cLuxPostEffect_Ultrawide::~cLuxPostEffect_Ultrawide()
+{
+	// The inline shaders do not belong to cGpuShaderManager, so the program
+	// must detach from them before they are deleted directly.
+	if(mpProgram) mpGraphics->DestroyGpuProgram(mpProgram);
+	hplDelete(mpVertexShader);
+	hplDelete(mpFragmentShader);
+}
+
+//-----------------------------------------------------------------------
+
+iTexture* cLuxPostEffect_Ultrawide::RenderEffect(iTexture *apInputTexture,
+													 iFrameBuffer *apFinalTempBuffer)
+{
+	mpCurrentComposite->SetFlatProjection();
+	mpCurrentComposite->SetBlendMode(eMaterialBlendMode_None);
+	mpCurrentComposite->SetChannelMode(eMaterialChannelMode_RGBA);
+	SetFinalFrameBuffer(apFinalTempBuffer);
+
+	mpCurrentComposite->SetTexture(0, apInputTexture);
+	mpCurrentComposite->SetProgram(mpProgram);
+	if(mpProgram)
+	{
+		const cVector2f vScreenSize = mpLowLevelGraphics->GetScreenSizeFloat();
+		const float fAspect = vScreenSize.y > 0 ? vScreenSize.x / vScreenSize.y : 1.0f;
+		cCamera *pCamera = gpBase->mpMapHandler->GetViewport()->GetCamera();
+		const float fTangentHalfHorizontal = pCamera != NULL
+			? pCamera->GetAspect() * tan(pCamera->GetFOV() * 0.5f) : 0.0f;
+		mpProgram->SetFloat(kVar_afUltrawideTangentHalfHorizontal,
+			fTangentHalfHorizontal);
+		mpProgram->SetFloat(kVar_afUltrawideDistance,
+			LuxCalcUltrawidePaniniDistance(fAspect,
+				fTangentHalfHorizontal));
+		mpProgram->SetVec2f(kVar_avUltrawideTextureSize,
+			apInputTexture->GetSizeFloat2D());
+	}
+
+	DrawQuad(0, 1, apInputTexture, true);
+	mpCurrentComposite->SetTextureRange(NULL, 1);
+	return apFinalTempBuffer->GetColorBuffer(0)->ToTexture();
+}
+
+
+//-----------------------------------------------------------------------
+
+//////////////////////////////////////////////////////////////////////////
 // POST EFFECT HANDLER
 //////////////////////////////////////////////////////////////////////////
 
@@ -164,6 +310,20 @@ cLuxPostEffectHandler::cLuxPostEffectHandler() : iLuxUpdateable("LuxPostEffectHa
 	mpInsanity = hplNew(cLuxPostEffect_Insanity, (pGraphics, pResources) );
 	AddEffect(mpInsanity, 25);
 	mpInsanity->SetActive(true);
+
+	// Lowest priority renders last, after bloom/insanity/sepia, but before the
+	// viewport's screen-space GUI pass.
+	mpUltrawide = hplNew(cLuxPostEffect_Ultrawide, (pGraphics, pResources) );
+	AddEffect(mpUltrawide, -1000);
+	const cVector2f vScreenSize = pGraphics->GetLowLevel()->GetScreenSizeFloat();
+	const float fAspect = vScreenSize.y > 0 ?
+		vScreenSize.x / vScreenSize.y : 1.0f;
+	cCamera *pCamera = gpBase->mpMapHandler->GetViewport()->GetCamera();
+	const float fTangentHalfHorizontal = pCamera != NULL
+		? pCamera->GetAspect() * tan(pCamera->GetFOV() * 0.5f) : 0.0f;
+	mpUltrawide->SetActive(mpUltrawide->IsReady() &&
+		LuxCalcUltrawidePaniniDistance(fAspect,
+			fTangentHalfHorizontal) > 0.0f);
 }
 
 //-----------------------------------------------------------------------
@@ -184,6 +344,17 @@ void cLuxPostEffectHandler::OnStart()
 
 void cLuxPostEffectHandler::Update(float afTimeStep)
 {
+	const cVector2f vScreenSize = gpBase->mpEngine->GetGraphics()->
+		GetLowLevel()->GetScreenSizeFloat();
+	const float fAspect = vScreenSize.y > 0 ?
+		vScreenSize.x / vScreenSize.y : 1.0f;
+	cCamera *pCamera = gpBase->mpMapHandler->GetViewport()->GetCamera();
+	const float fTangentHalfHorizontal = pCamera != NULL
+		? pCamera->GetAspect() * tan(pCamera->GetFOV() * 0.5f) : 0.0f;
+	mpUltrawide->SetActive(mpUltrawide->IsReady() &&
+		LuxCalcUltrawidePaniniDistance(fAspect,
+			fTangentHalfHorizontal) > 0.0f);
+
 	for(size_t i=0; i<mvPostEffects.size(); ++i)
 	{
 		iLuxPostEffect *pPostEffect = mvPostEffects[i];

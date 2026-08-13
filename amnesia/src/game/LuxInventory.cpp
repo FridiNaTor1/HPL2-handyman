@@ -1591,7 +1591,9 @@ void cLuxInventory::RenderBackgroundImage()
 
 	pLowGfx->SetTexture(0,mpScreenTexture);
 
-	pLowGfx->DrawQuad(0,mvScreenSize,cVector2f(0, mvScreenSize.y),cVector2f(mvScreenSize.x,0),cColor(1,1));
+	cVector2f vMinUv, vMaxUv;
+	LuxCalcRenderTargetTextureCoords(pLowGfx, mvScreenSize, vMinUv, vMaxUv);
+	pLowGfx->DrawQuad(0,mvScreenSize,vMinUv,vMaxUv,cColor(1,1));
 	mpEffectProgram->UnBind();
 
 	//Copy a copy of the full gui with all HUD!

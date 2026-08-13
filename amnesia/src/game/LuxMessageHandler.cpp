@@ -283,7 +283,9 @@ void cLuxMessageHandler::DrawQuestAdded()
 
 	cVector2f vPos2D = gpBase->mvHudVirtualCenterSize - mpQuestAddedIcon->GetActiveSize() - cVector2f(20,20);
 	cVector3f vPos(vPos2D.x, vPos2D.y, 10);
-	vPos -= gpBase->mvHudVirtualStartPos;//minus since coordinates are negative!
+	// Keep edge-anchored HUD notifications within a centered 16:9 safe area
+	// on 32:9 and wider displays. Up through 16:9 this is the legacy offset.
+	vPos += LuxCalcGuiSafeOffset(gpBase->mvHudVirtualCenterSize, gpBase->mvHudVirtualOffset);
 
 	gpBase->mpGameHudSet->DrawGfx(mpQuestAddedIcon, vPos, -1, cColor(1, mfQuestMessageAlpha));
 	
@@ -320,7 +322,16 @@ void cLuxMessageHandler::DrawPauseMessage()
 
 	////////////////////////
 	// Black background
-	gpBase->mpGameHudSet->DrawGfx(mpBlackGfx,cVector3f(0,0,3),cVector2f(800,600),cColor(1, mfPauseMessageAlpha*0.5f));
+	const cVector2f vScreenSize = gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetScreenSizeFloat();
+	if(vScreenSize.y > 0 && vScreenSize.x / vScreenSize.y > (16.0f / 9.0f) + 0.001f)
+	{
+		gpBase->mpGameHudSet->DrawGfx(mpBlackGfx, gpBase->mvHudVirtualStartPos + cVector3f(0,0,3),
+									gpBase->mvHudVirtualSize, cColor(1, mfPauseMessageAlpha*0.5f));
+	}
+	else
+	{
+		gpBase->mpGameHudSet->DrawGfx(mpBlackGfx,cVector3f(0,0,3),cVector2f(800,600),cColor(1, mfPauseMessageAlpha*0.5f));
+	}
 
 	////////////////////////
 	// Text

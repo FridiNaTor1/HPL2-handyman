@@ -29,7 +29,7 @@
 #include <GL/gl.h>
 #include <GL/glu.h>
 #if USE_SDL2
-#include <SDL2/SDL.h>
+#include "impl/SDLCompat.h"
 #elif defined WIN32
 #include "glut.h"
 #elif defined __linux__
@@ -256,9 +256,8 @@ bool LoadLanguage(cEngine* apEngine, const tString& asName, bool abForceReload)
 }
 
 #if USE_SDL2
-#include <SDL2/SDL.h>
-
 tString SDL2GetRenderer() {
+    ConfigurePreferredSDLVideoDriver();
     SDL_Init(SDL_INIT_VIDEO);
     SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);

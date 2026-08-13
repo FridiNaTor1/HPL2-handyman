@@ -1,5 +1,9 @@
-cmake_minimum_required (VERSION 2.8.11)
+cmake_minimum_required(VERSION 3.16)
 project(Lux)
+
+# The bundled OALWrapper still declares a pre-3.5 policy baseline. CMake 4
+# accepts that legacy dependency when this compatibility floor is explicit.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
 set(EXECUTABLE_OUTPUT_PATH ${CMAKE_CURRENT_BINARY_DIR})
 
