@@ -103,16 +103,14 @@ namespace hpl {
 
 	cPostEffect_Bloom::cPostEffect_Bloom(cGraphics *apGraphics, cResources *apResources, iPostEffectType *apType) : iPostEffect(apGraphics,apResources,apType)
 	{
-		cVector2l vSize = mpLowLevelGraphics->GetScreenSizeInt();
-		
 		for(int i=0;i<2; ++i)
 		{
-			mpBlurBuffer[i] = mpGraphics->GetTempFrameBuffer(vSize/4,ePixelFormat_RGBA,i);
-			if(mpBlurBuffer[i])
-				mpBlurTexture[i] = mpBlurBuffer[i]->GetColorBuffer(0)->ToTexture();
+			mpBlurBuffer[i] = NULL;
+			mpBlurTexture[i] = NULL;
 		}
 
 		mpBloomType = static_cast<cPostEffectType_Bloom*>(mpType);
+		OnScreenSizeChanged();
 	}
 
 	//-----------------------------------------------------------------------
@@ -120,6 +118,20 @@ namespace hpl {
 	cPostEffect_Bloom::~cPostEffect_Bloom()
 	{
 
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cPostEffect_Bloom::OnScreenSizeChanged()
+	{
+		const cVector2l vSize = mpLowLevelGraphics->GetScreenSizeInt();
+		for(int i=0; i<2; ++i)
+		{
+			mpBlurBuffer[i] =
+				mpGraphics->GetTempFrameBuffer(vSize/4, ePixelFormat_RGBA, i);
+			mpBlurTexture[i] = mpBlurBuffer[i]
+				? mpBlurBuffer[i]->GetColorBuffer(0)->ToTexture() : NULL;
+		}
 	}
 
 	//-----------------------------------------------------------------------

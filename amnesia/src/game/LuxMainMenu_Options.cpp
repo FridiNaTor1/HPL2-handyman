@@ -473,17 +473,24 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 		// Resolution
 		pLabel = mpGuiSet->CreateWidgetLabel(vPosInGroup, -1, kTranslate("OptionsMenu","Resolution"), pGroup);
 		mpCBResolution = mpGuiSet->CreateWidgetComboBox(pLabel->GetLocalPosition() + cVector3f(0,pLabel->GetSize().y+5,0), cVector2f(175, 25), _W(""), pGroup);
-		SetUpInput(pLabel, mpCBResolution, true, kTranslate("OptionsMenu","ResolutionTip"));
+		SetUpInput(pLabel, mpCBResolution, false, kTranslate("OptionsMenu","ResolutionTip"));
 
 		vPosInGroup.x += mpCBResolution->GetSize().x + 100;
 
 		/////////////////////////////////
 		// Full screen and Vsync
 		mpChBFullScreen = mpGuiSet->CreateWidgetCheckBox(vPosInGroup + cVector3f(0,2,0), -1, kTranslate("OptionsMenu","FullScreen"), pGroup);
-		SetUpInput(NULL, mpChBFullScreen, true, kTranslate("OptionsMenu","FullScreenTip"));
+		SetUpInput(NULL, mpChBFullScreen, false, kTranslate("OptionsMenu","FullScreenTip"));
 
 		mpChBVSync = mpGuiSet->CreateWidgetCheckBox(vPosInGroup + cVector3f(0,mpChBFullScreen->GetSize().y+10,0), 0, kTranslate("OptionsMenu","VSync"), pGroup);
 		SetUpInput(NULL, mpChBVSync, false, kTranslate("OptionsMenu","VSyncTip"));
+
+		mpChBLimitFPS = mpGuiSet->CreateWidgetCheckBox(
+			vPosInGroup + cVector3f(mpChBVSync->GetSize().x + 35,
+				mpChBFullScreen->GetSize().y + 10, 0), 0,
+			_W("60 FPS limit"), pGroup);
+		SetUpInput(NULL, mpChBLimitFPS, false,
+			_W("Disable for high-refresh-rate and uncapped rendering."));
 
 
 //		mpChBAdaptiveVSync = mpGuiSet->CreateWidgetCheckBox(vPosInGroup + cVector3f(mpChBVSync->GetSize().x+10,mpChBFullScreen->GetSize().y+10,0), 0, kTranslate("OptionsMenu","AdaptiveVSync"), pGroup);
@@ -546,9 +553,13 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 	mpChBFullScreen->SetFocusNavigation(eUIArrow_Down, mpChBVSync);
 
 	mpChBVSync->SetFocusNavigation(eUIArrow_Left, mpCBResolution);
-//	mpChBVSync->SetFocusNavigation(eUIArrow_Right, mpChBAdaptiveVSync);
+	mpChBVSync->SetFocusNavigation(eUIArrow_Right, mpChBLimitFPS);
 	mpChBVSync->SetFocusNavigation(eUIArrow_Up, mpChBFullScreen);
 	mpChBVSync->SetFocusNavigation(eUIArrow_Down, mpCBTextureSizeLevel);
+
+	mpChBLimitFPS->SetFocusNavigation(eUIArrow_Left, mpChBVSync);
+	mpChBLimitFPS->SetFocusNavigation(eUIArrow_Up, mpChBFullScreen);
+	mpChBLimitFPS->SetFocusNavigation(eUIArrow_Down, mpCBTextureSizeLevel);
 	
 //	mpChBAdaptiveVSync->SetFocusNavigation(eUIArrow_Left, mpChBVSync);
 //	mpChBAdaptiveVSync->SetFocusNavigation(eUIArrow_Up, mpChBFullScreen);
@@ -1041,6 +1052,7 @@ void cLuxMainMenu_Options::AddSoundOptions(cWidgetTab* apTab)
 
 void cLuxMainMenu_Options::SetInputValues(cResourceVarsObject& aObj)
 {
+	mvScreenSizes.clear();
 	mbSettingInitialValues = true;
 	////////////////////////////////
 	// Game options
@@ -1164,6 +1176,7 @@ void cLuxMainMenu_Options::SetInputValues(cResourceVarsObject& aObj)
 		// Fullscreen & vsync
 		mpChBFullScreen->SetChecked(aObj.GetVarBool("FullScreen"), false);
 		mpChBVSync->SetChecked(aObj.GetVarBool("VSync"), false);
+		mpChBLimitFPS->SetChecked(aObj.GetVarBool("LimitFPS"), false);
 //		mpChBAdaptiveVSync->SetChecked(aObj.GetVarBool("AdaptiveVsync"), false);
 
 		/////////////////////////
@@ -1434,13 +1447,27 @@ void cLuxMainMenu_Options::ApplyChanges()
 		cRenderSettings* pRenderSettings = gpBase->mpMapHandler->GetViewport()->GetRenderSettings();
 		cMaterialManager* pMatMgr = gpBase->mpEngine->GetResources()->GetMaterialManager();
 
-        const cVideoMode vidMode = mvScreenSizes[mpCBResolution->GetSelectedItem()];
-		pCfgHdr->mvScreenSize = vidMode.mvScreenSize;
-        pCfgHdr->mlDisplay = vidMode.mlDisplay;
-		pCfgHdr->mbFullscreen = mpChBFullScreen->IsChecked();
+		cVideoMode vidMode = mvScreenSizes[mpCBResolution->GetSelectedItem()];
+		const bool bRequestedFullscreen = mpChBFullScreen->IsChecked();
+		// "Fullscreen Desktop" is represented by 0x0. That sentinel has no
+		// meaningful windowed equivalent, so turn it into a real, persistent
+		// fallback instead of letting the live backend restore one size while the
+		// next launch silently falls back to another.
+		if(!bRequestedFullscreen && vidMode.isFullScreenDesktop())
+		{
+			vidMode = cVideoMode(vidMode.mlDisplay, cVector2l(800, 600),
+				vidMode.mlBitsPerPixel, vidMode.mlRefreshRate);
+		}
+		if(vidMode.mvScreenSize != pCfgHdr->mvScreenSize ||
+		   vidMode.mlDisplay != pCfgHdr->mlDisplay ||
+		   bRequestedFullscreen != pCfgHdr->mbFullscreen)
+		{
+			gpBase->mpMainMenu->RequestDisplayModeChange(vidMode, bRequestedFullscreen);
+		}
 		pCfgHdr->mbVSync = mpChBVSync->IsChecked();
 //		pCfgHdr->mbAdaptiveVSync = mpChBAdaptiveVSync->IsChecked();
 		pGfx->GetLowLevel()->SetVsyncActive(pCfgHdr->mbVSync, pCfgHdr->mbAdaptiveVSync);
+		gpBase->mpEngine->SetLimitFPS(mpChBLimitFPS->IsChecked());
 		pGfx->GetLowLevel()->SetGammaCorrection(GetGamma());
 
 		// Parallax
@@ -1750,6 +1777,7 @@ void cLuxMainMenu_Options::DumpInitialValues(cResourceVarsObject &aObj)
 		// Fullscreen & vsync
 		aObj.AddVarBool("FullScreen", gpBase->mpConfigHandler->mbFullscreen);
 		aObj.AddVarBool("VSync", gpBase->mpConfigHandler->mbVSync);
+		aObj.AddVarBool("LimitFPS", gpBase->mpEngine->GetLimitFPS());
 		aObj.AddVarBool("AdaptiveVsync", gpBase->mpConfigHandler->mbAdaptiveVSync);
 		
 		/////////////////////////
@@ -1846,6 +1874,7 @@ void cLuxMainMenu_Options::DumpCurrentValues(cResourceVarsObject &aObj)
 		// Fullscreen & vsync
 		aObj.AddVarBool("FullScreen",	mpChBFullScreen->IsChecked());
 		aObj.AddVarBool("VSync",		mpChBVSync->IsChecked());
+		aObj.AddVarBool("LimitFPS",		mpChBLimitFPS->IsChecked());
 		
 		/////////////////////////
 		// Texture quality and filtering

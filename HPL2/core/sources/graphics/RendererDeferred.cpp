@@ -534,9 +534,20 @@ namespace hpl {
 			// Textures and frame buffers
 
 			// Textures
-			mpLinearDepthTexture = CreateRenderTexture("LinearDepth", vSSAOSize,ePixelFormat_RGB16);
-			mpSSAOTexture = CreateRenderTexture("SSAO", vSSAOSize,ePixelFormat_RGB);
-			mpSSAOBlurTexture = CreateRenderTexture("SSAOBlur", vSSAOSize,ePixelFormat_RGB);
+			// These passes carry a single scalar. The Vulkan backend implements legacy
+			// luminance sampling with an R/R/R/1 view swizzle, so retaining RGB here
+			// would needlessly turn each target into a four-channel image. Keep the
+			// original formats for legacy GL drivers, whose single-channel FBO support
+			// was less consistent.
+			const bool bSingleChannelTargets =
+				mpLowLevelGraphics->GetCaps(eGraphicCaps_RenderTargetTextureYOriginTop) != 0;
+			const ePixelFormat linearDepthFormat = bSingleChannelTargets ?
+				ePixelFormat_Luminance16 : ePixelFormat_RGB16;
+			const ePixelFormat ssaoFormat = bSingleChannelTargets ?
+				ePixelFormat_Luminance : ePixelFormat_RGB;
+			mpLinearDepthTexture = CreateRenderTexture("LinearDepth", vSSAOSize,linearDepthFormat);
+			mpSSAOTexture = CreateRenderTexture("SSAO", vSSAOSize,ssaoFormat);
+			mpSSAOBlurTexture = CreateRenderTexture("SSAOBlur", vSSAOSize,ssaoFormat);
 
 			//Frame buffers
 			mpLinearDepthBuffer = mpGraphics->CreateFrameBuffer("LinearDepth");
@@ -613,7 +624,10 @@ namespace hpl {
 			// Textures and frame buffers
 
 			// Textures
-			mpEdgeSmooth_LinearDepthTexture = CreateRenderTexture("EdgeSmoothLinearDepth", mvScreenSize,ePixelFormat_RGB16);
+			const ePixelFormat linearDepthFormat =
+				mpLowLevelGraphics->GetCaps(eGraphicCaps_RenderTargetTextureYOriginTop) != 0 ?
+				ePixelFormat_Luminance16 : ePixelFormat_RGB16;
+			mpEdgeSmooth_LinearDepthTexture = CreateRenderTexture("EdgeSmoothLinearDepth", mvScreenSize,linearDepthFormat);
 			mpEdgeSmooth_TempAccum = mpGraphics->GetTempFrameBuffer(mvScreenSize,ePixelFormat_RGBA,0)->GetColorBuffer(0)->ToTexture();
 
 			//Frame buffers

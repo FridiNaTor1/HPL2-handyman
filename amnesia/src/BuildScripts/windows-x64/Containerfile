@@ -1,0 +1,93 @@
+FROM docker.io/library/fedora:42
+
+RUN dnf -y --setopt=install_weak_deps=False install \
+        cmake \
+        curl \
+        diffutils \
+        file \
+        findutils \
+        git \
+        make \
+        ninja-build \
+        patch \
+        perl \
+        python3 \
+        tar \
+        xz \
+        mingw64-binutils \
+        mingw64-filesystem \
+        mingw64-gcc-c++ \
+        mingw64-glew \
+        mingw64-glew-static \
+        mingw64-lcms2 \
+        mingw64-libjpeg-turbo \
+        mingw64-libmng \
+        mingw64-libogg \
+        mingw64-libpng \
+        mingw64-libtiff \
+        mingw64-libtheora \
+        mingw64-libvorbis \
+        mingw64-openal-soft \
+        mingw64-sdl2-compat \
+        mingw64-vulkan-headers \
+        mingw64-vulkan-loader \
+        mingw64-zlib \
+    && dnf clean all
+
+ARG DEVIL_VERSION=1.8.0
+ARG DEVIL_SHA256=52129f247b26fcb5554643c9e6bbee75c4b9717735fdbf3c6ebff08cee38ad37
+# The 1.8.0 Windows CMake file uses a lowercase spelling that only worked on
+# the original case-insensitive build hosts, so provide that spelling below.
+# It also gives windres an icon path relative to the source tree while doing an
+# out-of-tree build; that cosmetic resource is omitted.
+RUN curl --fail --location --retry 3 \
+        --output /tmp/devil.tar.gz \
+        "https://github.com/DentonW/DevIL/archive/refs/tags/v${DEVIL_VERSION}.tar.gz" \
+    && echo "${DEVIL_SHA256}  /tmp/devil.tar.gz" | sha256sum --check - \
+    && tar -C /tmp -xf /tmp/devil.tar.gz \
+    && cp "/tmp/DevIL-${DEVIL_VERSION}/DevIL/Libraries.txt" \
+        "/tmp/DevIL-${DEVIL_VERSION}/DevIL/libraries.txt" \
+    && sed -i '/set(DevIL_RSRC ${DevIL_RSRC}/c\        set(DevIL_RSRC)' \
+        "/tmp/DevIL-${DEVIL_VERSION}/DevIL/src-IL/CMakeLists.txt" \
+    && sed -i '/set(DevIL_SRCS ${DevIL_SRCS} msvc\/il.def)/d' \
+        "/tmp/DevIL-${DEVIL_VERSION}/DevIL/src-IL/CMakeLists.txt" \
+    && sed -i '/add_subdirectory(src-ILU)/d; /add_subdirectory(src-ILUT)/d' \
+        "/tmp/DevIL-${DEVIL_VERSION}/DevIL/CMakeLists.txt" \
+    && cmake -S "/tmp/DevIL-${DEVIL_VERSION}/DevIL" -B /tmp/devil-build -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE=/usr/share/mingw/toolchain-mingw64.cmake \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr/x86_64-w64-mingw32/sys-root/mingw \
+        -DBUILD_SHARED_LIBS=ON \
+    && cmake --build /tmp/devil-build --parallel \
+    && cmake --install /tmp/devil-build \
+    && rm -rf /tmp/devil.tar.gz "/tmp/DevIL-${DEVIL_VERSION}" /tmp/devil-build
+
+ARG SHADERC_VERSION=v2025.1
+ARG SHADERC_SHA256=358f9fa87b503bc7a3efe1575fbf581fca7f16dbc6d502ea2b02628d2d0d4014
+RUN curl --fail --location --retry 3 \
+        --output /tmp/shaderc.tar.gz \
+        "https://github.com/google/shaderc/archive/refs/tags/${SHADERC_VERSION}.tar.gz" \
+    && echo "${SHADERC_SHA256}  /tmp/shaderc.tar.gz" | sha256sum --check - \
+    && tar -C /tmp -xf /tmp/shaderc.tar.gz \
+    && python3 "/tmp/shaderc-${SHADERC_VERSION#v}/utils/git-sync-deps" \
+    && cmake -S "/tmp/shaderc-${SHADERC_VERSION#v}" -B /tmp/shaderc-build -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE=/usr/share/mingw/toolchain-mingw64.cmake \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr/x86_64-w64-mingw32/sys-root/mingw \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DSHADERC_SKIP_TESTS=ON \
+        -DSHADERC_SKIP_EXAMPLES=ON \
+        -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
+        -DSPIRV_SKIP_TESTS=ON \
+    && cmake --build /tmp/shaderc-build --target shaderc_combined --parallel \
+    && cmake -E make_directory \
+        /usr/x86_64-w64-mingw32/sys-root/mingw/include/shaderc \
+        /usr/x86_64-w64-mingw32/sys-root/mingw/lib \
+    && cmake -E copy_directory \
+        "/tmp/shaderc-${SHADERC_VERSION#v}/libshaderc/include/shaderc" \
+        /usr/x86_64-w64-mingw32/sys-root/mingw/include/shaderc \
+    && cmake -E copy /tmp/shaderc-build/libshaderc/libshaderc_combined.a \
+        /usr/x86_64-w64-mingw32/sys-root/mingw/lib/libshaderc_combined.a \
+    && rm -rf /tmp/shaderc.tar.gz "/tmp/shaderc-${SHADERC_VERSION#v}" /tmp/shaderc-build
+
+WORKDIR /work

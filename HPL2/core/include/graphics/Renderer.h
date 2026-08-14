@@ -301,6 +301,20 @@ namespace hpl {
 
 		static void SetRefractionEnabled(bool abX) { mbRefractionEnabled = abX;}
 		static bool GetRefractionEnabled(){ return mbRefractionEnabled;}
+		static float GetRefractionReferenceWidth(const cVector2l &avRenderTargetSize)
+		{
+			if(avRenderTargetSize.x <= 0 || avRenderTargetSize.y <= 0)
+				return 0.0f;
+
+			// Refraction strengths were authored as fractions of screen width.
+			// Anchor exceptional-width targets to height so their pixel offset
+			// stops growing after the 21:9 presentation width is reached.
+			const float fPhysicalWidth = (float)avRenderTargetSize.x;
+			const float fUltrawideWidthLimit =
+				(float)avRenderTargetSize.y * (21.0f / 9.0f);
+			return fPhysicalWidth < fUltrawideWidthLimit
+				? fPhysicalWidth : fUltrawideWidthLimit;
+		}
 
 		
 		//Debug

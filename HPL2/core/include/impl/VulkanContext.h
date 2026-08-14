@@ -47,9 +47,9 @@ namespace hpl {
 	/**
 	 * SDL2/Vulkan 1.3 WSI bootstrap shared by HPL2's Vulkan renderer.
 	 *
-	 * BeginFrame acquires a swapchain image, begins its command buffer, clears
-	 * the image, and leaves it in VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL.
-	 * Rendering code may then append commands to GetCurrentCommandBuffer().
+	 * BeginFrame acquires a swapchain image and begins its command buffer.
+	 * Rendering code owns the acquired image's first layout transition so its
+	 * first dynamic-rendering scope can use loadOp=CLEAR without a transfer clear.
 	 * EndFrameAndPresent transitions the tracked image to present layout,
 	 * submits it, and presents it.
 	 */
@@ -62,16 +62,16 @@ namespace hpl {
 		bool Init(SDL_Window* apWindow, const cVulkanContextCreateInfo& aCreateInfo);
 		void Shutdown();
 
-		bool BeginFrame(const VkClearColorValue& aClearColor);
+		bool BeginFrame();
 		bool EndFrameAndPresent();
 
 		/**
 		 * Submit commands recorded so far without presenting the acquired image,
 		 * wait for completion, then begin a fresh command buffer for the same frame.
-		 * HPL's synchronous occlusion-query paths require this OpenGL glFlush-like
-		 * progress guarantee before they poll a result.
+		 * This is intentionally separate from the renderer's non-blocking
+		 * FlushRendering path and is reserved for synchronous readback/query work.
 		 */
-		bool FlushFrameCommands();
+		bool SubmitFrameCommandsAndWait();
 
 		/** Mark the swapchain dirty after an SDL resize/display event. */
 		void NotifyResize();
@@ -81,6 +81,14 @@ namespace hpl {
 		 * a temporary/minimized state rather than a fatal error.
 		 */
 		bool RecreateSwapchain();
+
+		/**
+		 * Select the presentation policy used the next time the swapchain is
+		 * created. Changing the policy marks an initialized swapchain dirty; the
+		 * caller may recreate it immediately at a frame boundary or let the normal
+		 * acquire/present path do so.
+		 */
+		void SetPresentModePreference(bool abVsync, bool abAdaptive);
 
 		void WaitIdle();
 
@@ -120,13 +128,18 @@ namespace hpl {
 		VkSwapchainKHR GetSwapchain() const;
 		VkFormat GetSwapchainFormat() const;
 		VkColorSpaceKHR GetSwapchainColorSpace() const;
+		VkImageUsageFlags GetSwapchainImageUsage() const;
+		VkPresentModeKHR GetPresentMode() const;
 		VkExtent2D GetSwapchainExtent() const;
+		uint64_t GetSwapchainGeneration() const;
 		unsigned int GetSwapchainImageCount() const;
 		VkImage GetSwapchainImage(unsigned int alIndex) const;
 		VkImageView GetSwapchainImageView(unsigned int alIndex) const;
 
 		unsigned int GetFramesInFlight() const;
 		unsigned int GetCurrentFrameIndex() const;
+		/** Monotonic identity of the command-buffer recording begun by BeginFrame. */
+		uint64_t GetFrameRecordingGeneration() const;
 		unsigned int GetCurrentImageIndex() const;
 		VkImage GetCurrentSwapchainImage() const;
 		VkImageView GetCurrentSwapchainImageView() const;

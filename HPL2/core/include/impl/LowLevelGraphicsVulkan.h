@@ -42,6 +42,7 @@ namespace hpl {
 		int GetMultisampling();
 		cVector2f GetScreenSizeFloat();
 		const cVector2l& GetScreenSizeInt();
+		bool SetDisplayMode(const cVideoMode& aVideoMode, bool abFullscreen);
 		bool GetFullscreenModeActive();
 		void SetVsyncActive(bool abX, bool abAdaptive = false);
 		void SetMultisamplingActive(bool abX);
@@ -170,6 +171,14 @@ namespace hpl {
 		// next draw will use. Queries call this before vkCmdBeginQuery so draw
 		// preparation cannot split a query across rendering instances.
 		bool PrepareRenderingForDraw();
+		// Explicit synchronization for readback and query consumers. Ordinary
+		// FlushRendering only closes the active dynamic-rendering scope.
+		bool SubmitFrameCommandsAndWait();
+		// Monotonic completion epoch used by query objects to distinguish a newly
+		// recorded End from an available bit left by the previous pool use.
+		uint64_t GetVulkanSubmissionGeneration() const;
+		/** Finish prior uses and remove every cached pipeline owned by a program. */
+		void InvalidatePipelinesForProgram(const cVulkanProgram* apProgram);
 		unsigned int FindMemoryType(unsigned int alTypeBits,
 									VkMemoryPropertyFlags aRequiredProperties) const;
 		bool ImmediateSubmit(const std::function<void(VkCommandBuffer)>& aRecorder);
@@ -185,6 +194,8 @@ namespace hpl {
 		cLowLevelGraphicsVulkan& operator=(const cLowLevelGraphicsVulkan&);
 
 		struct cImpl;
+		bool PresentActiveFrame();
+		bool SynchronizeSwapchainResources();
 		cImpl* mpImpl;
 	};
 }

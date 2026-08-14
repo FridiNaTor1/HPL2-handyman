@@ -43,6 +43,8 @@ public:
 	~cLuxEffectRenderer();
 
 	void Reset();
+	void ReleaseScreenSizeResources();
+	void OnScreenSizeChanged();
 
 	void Update(float afTimeStep);
 

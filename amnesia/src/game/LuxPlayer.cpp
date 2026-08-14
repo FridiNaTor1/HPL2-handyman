@@ -73,9 +73,9 @@ cLuxPlayer::cLuxPlayer() : iLuxUpdateable("LuxPlayer"), iLuxCollideCallbackConta
 	cVector2f vScreenSize = gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetScreenSizeFloat();
 	mfAspect = vScreenSize.x / vScreenSize.y;
 	mfFOV = cMath::ToRad(gpBase->mpGameCfg->GetFloat("Player_General","FOV", 0));
-	
-	mpCamera->SetFOV(LuxCalcAspectCorrectedFOV(mfFOV, mfAspect));
-	mpCamera->SetAspect(mfAspect);
+	mfAspectMul = 1.0f;
+	mfFOVMul = 1.0f;
+	ApplyCameraProjection();
 	mpCamera->SetFarClipPlane(gpBase->mpGameCfg->GetFloat("Player_General","FarClipPlane",0));
 	mpCamera->SetNearClipPlane(gpBase->mpGameCfg->GetFloat("Player_General","NearClipPlane",0));
 	mpCamera->SetPitchLimits(-cMath::ToRad(70), cMath::ToRad(70) );
@@ -327,8 +327,7 @@ void cLuxPlayer::Reset()
 	mpCamera->SetRoll(0.0f);
 	mpCamera->SetPitch(0.0f);
 	mpCamera->SetYaw(0.0f);
-	mpCamera->SetFOV(LuxCalcAspectCorrectedFOV(mfFOV, mfAspect)*mfFOVMul);
-	mpCamera->SetAspect(mfAspect*mfAspectMul);
+	ApplyCameraProjection();
 
 	///////////////
 	// Free camera
@@ -511,8 +510,7 @@ void cLuxPlayer::OnMapLeave(cLuxMap *apMap)
 	mfLeanRollMaxSpeed=0;
 
 	mpCamera->SetRoll(0.0f);
-	mpCamera->SetFOV(LuxCalcAspectCorrectedFOV(mfFOV, mfAspect)*mfFOVMul);
-	mpCamera->SetAspect(mfAspect*mfAspectMul);
+	ApplyCameraProjection();
 }
 
 //-----------------------------------------------------------------------
@@ -1236,17 +1234,9 @@ void cLuxPlayer::UpdateHeadPosAdd(float afTimeStep)
 
 void cLuxPlayer::UpdateCamera(float afTimeStep)
 {
-	const cVector2f vScreenSize =
-		gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetScreenSizeFloat();
-	if(vScreenSize.y > 0)
-		mfAspect = vScreenSize.x / vScreenSize.y;
-
-	// The final ultrawide pass keeps this exact rectilinear camera field and
-	// remaps only its horizontal distribution. Refresh the aspect so the shader
-	// and camera see the same live display and scripted aspect multiplier.
 	if (mbFreeCameraActive)
 	{
-		mpCamera->SetAspect(mfAspect * mfAspectMul);
+		ApplyCameraProjection();
 		return;
 	}
 
@@ -1274,8 +1264,7 @@ void cLuxPlayer::UpdateCamera(float afTimeStep)
 
 	}
 
-	mpCamera->SetAspect(mfAspect * mfAspectMul);
-	mpCamera->SetFOV(LuxCalcAspectCorrectedFOV(mfFOV, mfAspect)*mfFOVMul);
+	ApplyCameraProjection();
 
 	bool bUpdatedRoll = false;
 	////////////////
@@ -1323,6 +1312,23 @@ void cLuxPlayer::UpdateCamera(float afTimeStep)
         mvCamAnimPos += vDir * fSpeed;
 	}
 
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxPlayer::ApplyCameraProjection()
+{
+	const cVector2f vScreenSize =
+		gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetScreenSizeFloat();
+	if(vScreenSize.y > 0.0f)
+		mfAspect = vScreenSize.x / vScreenSize.y;
+
+	const float fCameraAspect = mfAspect * mfAspectMul;
+	const float fScriptedFOV =
+		LuxCalcAspectCorrectedFOV(mfFOV, mfAspect) * mfFOVMul;
+	mpCamera->SetAspect(fCameraAspect);
+	mpCamera->SetFOV(LuxCalcUltrawideCompensatedFOV(
+		fScriptedFOV, mfAspect, fCameraAspect));
 }
 
 //-----------------------------------------------------------------------

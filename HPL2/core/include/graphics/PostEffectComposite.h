@@ -51,6 +51,7 @@ namespace hpl {
 		void AddPostEffect(iPostEffect *apPostEffect, int alPrio);
 		inline int GetPostEffectNum()const{ return (int)mvPostEffects.size(); }
 		inline iPostEffect* GetPostEffect(int alIdx)const{ return mvPostEffects[alIdx]; }
+		void OnScreenSizeChanged();
 
 		bool HasActiveEffects();
 

@@ -140,6 +140,128 @@ namespace hpl
         return (SDL_GetWindowFlags(apWindow) & SDL_WINDOW_FULLSCREEN) != 0;
     }
 
+	/**
+	 * Wait for an asynchronous SDL2 window-state request to be acknowledged.
+	 * SDL_PumpEvents deliberately leaves input and quit events in the queue for
+	 * HPL's input subsystem. Requiring two identical observations prevents a
+	 * fullscreen flag change from accepting the stale pre-configure size that
+	 * Wayland can briefly expose.
+	 */
+	inline bool WaitForSDLWindowMode(SDL_Window* apWindow, bool abFullscreen,
+		int alExpectedWidth, int alExpectedHeight, Uint32 alTimeoutMs = 1500)
+	{
+		if(apWindow == NULL) return false;
+		int lLastWidth = -1;
+		int lLastHeight = -1;
+		int lStableObservations = 0;
+		const Uint32 lStartTime = SDL_GetTicks();
+		do
+		{
+			SDL_PumpEvents();
+			int lWidth = 0;
+			int lHeight = 0;
+			SDL_GetWindowSize(apWindow, &lWidth, &lHeight);
+			const bool bExpectedState = SDLWindowFullscreenActive(apWindow) == abFullscreen;
+			const bool bExpectedSize = alExpectedWidth <= 0 || alExpectedHeight <= 0 ||
+				(lWidth == alExpectedWidth && lHeight == alExpectedHeight);
+			if(bExpectedState && lWidth > 0 && lHeight > 0 && bExpectedSize)
+			{
+				if(lWidth == lLastWidth && lHeight == lLastHeight)
+					++lStableObservations;
+				else
+					lStableObservations = 1;
+				if(lStableObservations >= 2) return true;
+			}
+			else
+			{
+				lStableObservations = 0;
+			}
+			lLastWidth = lWidth;
+			lLastHeight = lHeight;
+			SDL_Delay(10);
+		}
+		while((Uint32)(SDL_GetTicks() - lStartTime) < alTimeoutMs);
+		return false;
+	}
+
+	/**
+	 * Apply a resolved mode to an existing SDL2 window.
+	 *
+	 * Native Wayland has no exclusive mode-setting or client-controlled toplevel
+	 * position, so ResolveSDLWindowStartupMode maps all of its fullscreen modes
+	 * to desktop fullscreen. Windowed 0x0 requests have already been converted
+	 * to a positive fallback by the resolver.
+	 */
+	inline bool ApplySDLWindowMode(SDL_Window* apWindow,
+		const cSDLWindowStartupMode& aMode, Uint32 alTimeoutMs = 1500)
+	{
+		if(apWindow == NULL) return false;
+		int lExpectedWidth = aMode.mbDesktopFullscreen
+			? aMode.mlDesktopWidth : aMode.mlWidth;
+		int lExpectedHeight = aMode.mbDesktopFullscreen
+			? aMode.mlDesktopHeight : aMode.mlHeight;
+
+		// Leave the old fullscreen role before changing its display mode or
+		// restoring windowed geometry.
+		if(SDLWindowFullscreenActive(apWindow))
+		{
+			if(SDL_SetWindowFullscreen(apWindow, 0) < 0) return false;
+			if(!WaitForSDLWindowMode(apWindow, false, 0, 0, alTimeoutMs))
+				return false;
+		}
+
+		if(!aMode.mbFullscreenRequested)
+		{
+			SDL_RestoreWindow(apWindow);
+			SDL_SetWindowSize(apWindow, aMode.mlWidth, aMode.mlHeight);
+			if(!SDLVideoDriverIsWayland())
+			{
+				SDL_SetWindowPosition(apWindow,
+					SDL_WINDOWPOS_CENTERED_DISPLAY(aMode.mlDisplay),
+					SDL_WINDOWPOS_CENTERED_DISPLAY(aMode.mlDisplay));
+			}
+			return WaitForSDLWindowMode(apWindow, false,
+				aMode.mlWidth, aMode.mlHeight, alTimeoutMs);
+		}
+
+		if(!SDLVideoDriverIsWayland())
+		{
+			SDL_SetWindowPosition(apWindow,
+				SDL_WINDOWPOS_CENTERED_DISPLAY(aMode.mlDisplay),
+				SDL_WINDOWPOS_CENTERED_DISPLAY(aMode.mlDisplay));
+		}
+
+		if(aMode.mbDesktopFullscreen)
+		{
+			if(SDL_SetWindowDisplayMode(apWindow, NULL) < 0) return false;
+			// Giving Wayland a configured desktop-sized window before promotion
+			// avoids KWin's transient 0x0 xdg_toplevel configure path.
+			if(aMode.mlDesktopWidth > 0 && aMode.mlDesktopHeight > 0)
+				SDL_SetWindowSize(apWindow,
+					aMode.mlDesktopWidth, aMode.mlDesktopHeight);
+		}
+		else
+		{
+			SDL_DisplayMode wantedMode;
+			if(SDL_GetDesktopDisplayMode(aMode.mlDisplay, &wantedMode) < 0)
+				return false;
+			wantedMode.w = aMode.mlWidth;
+			wantedMode.h = aMode.mlHeight;
+			SDL_DisplayMode closestMode;
+			if(SDL_GetClosestDisplayMode(aMode.mlDisplay,
+				&wantedMode, &closestMode) == NULL)
+				return false;
+			if(SDL_SetWindowDisplayMode(apWindow, &closestMode) < 0) return false;
+			lExpectedWidth = closestMode.w;
+			lExpectedHeight = closestMode.h;
+		}
+
+		if(SDL_SetWindowFullscreen(apWindow, aMode.mlFullscreenFlags) < 0)
+			return false;
+		return WaitForSDLWindowMode(apWindow, true,
+			lExpectedWidth, lExpectedHeight, alTimeoutMs);
+	}
+
     /**
      * Promote an already configured, visible window to its requested startup
      * fullscreen state. SDL_PumpEvents updates (but does not consume) queued

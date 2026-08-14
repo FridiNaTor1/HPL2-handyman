@@ -106,13 +106,22 @@ extern void LuxCalcGuiCoverRect(const cVector2f& avImageSize, const cVector2f& a
 extern float LuxCalcAspectCorrectedFOV(float afVerticalFOV, float afAspect);
 
 /**
-* Returns the strength of the center-preserving blend toward an
-* endpoint-normalized generalized Panini projection. It is zero through 21:9,
-* eases to 0.1 at 32:9, and is reduced on exceptionally wide displays when
-* necessary to keep the horizontal mapping derivative at least 0.65.
+* Returns the distance parameter for the optional standard Panini projection.
+* It is zero through 21:9, eases to 0.1 at 32:9, and is reduced on
+* exceptionally wide displays when necessary to keep the horizontal mapping
+* derivative at least 0.65.
 */
 extern float LuxCalcUltrawidePaniniDistance(float afPhysicalAspect,
 	float afTangentHalfHorizontal);
+
+/**
+* Expands the rectilinear camera FOV by a configurable fraction of the amount
+* needed to compensate the optional Panini projection's center zoom. The input
+* FOV is returned unchanged when the projection is disabled or at 21:9 and
+* narrower aspect ratios.
+*/
+extern float LuxCalcUltrawideCompensatedFOV(float afVerticalFOV,
+	float afPhysicalAspect, float afCameraAspect);
 
 /**
 * Returns full-texture coordinates for sampling a render target through a raw
@@ -184,6 +193,7 @@ public:
 	void Reset();
 
 	void RunModuleMessage(eLuxUpdateableMessage aMessage, void * apData=NULL);
+	void OnScreenSizeChanged();
 
 	bool StartGame(const tString& asFile, const tString& asFolder, const tString& asStartPos);
 	bool StartCustomStory();

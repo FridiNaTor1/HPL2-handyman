@@ -96,7 +96,8 @@ namespace hpl {
 		iLowLevelGraphics* GetLowLevel(){ return mpLowLevelGraphics;}
 
 		iRenderer* GetRenderer(eRenderer aType);
-		void ReloadRendererData();
+		bool SetDisplayMode(const cVideoMode& aVideoMode, bool abFullscreen);
+		bool ReloadRendererData();
 		
 		iFrameBuffer* CreateFrameBuffer(const tString& asName);
 		void DestroyFrameBuffer(iFrameBuffer* apFrameBuffer);
@@ -143,6 +144,10 @@ namespace hpl {
 		cDecalCreator* mpDecalCreator;
 		cResources *mpResources;
 
+		bool ReloadRendererData(std::vector<bool>& avLoadedRenderers, bool abDestroyExisting);
+		void RefreshRenderFunctionScreenSizes();
+		void RefreshPostEffectScreenResources();
+
 		std::vector<cTempFrameBuffer> mvTempFrameBuffers;
 		
 		std::vector<iRenderer*> mvRenderers;
@@ -157,6 +162,8 @@ namespace hpl {
 		tPostEffectList mlstPostEffects;
 
 		bool mbScreenIsSetup;
+		cVideoMode mCurrentVideoMode;
+		bool mbCurrentFullscreen;
 	};
 
 };

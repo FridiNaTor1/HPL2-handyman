@@ -56,6 +56,9 @@ set_target_properties(Amnesia PROPERTIES
 	MACOSX_BUNDLE_DISPLAY_NAME "Amnesia"
     MACOSX_BUNDLE_BUNDLE_NAME "Amnesia: The Dark Descent"
 )
+if(WIN32)
+    set_target_properties(Amnesia PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()
 
 IF(APPLE)
 add_definitions(
@@ -64,6 +67,12 @@ add_definitions(
 ELSEIF(LINUX)
 add_definitions(
     -DLINUX
+)
+ELSEIF(WIN32)
+add_definitions(
+    -DWIN32
+    -D_WINDOWS
+    -DNOMINMAX
 )
 ENDIF()
 add_executable(AmnesiaDemo MACOSX_BUNDLE EXCLUDE_FROM_ALL

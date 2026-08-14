@@ -178,6 +178,8 @@ namespace hpl {
 	{
 		mvScreenSize.x = alWidth;
 		mvScreenSize.y = alHeight;
+		mvWindowedSize = cVector2l(alWidth > 0 ? alWidth : 800,
+			alHeight > 0 ? alHeight : 600);
         mlDisplay = alDisplay;
 		mlBpp = alBpp;
 		mbFullscreen = abFullscreen;
@@ -326,6 +328,13 @@ namespace hpl {
 			return false;
 		}
 		mvScreenSize = cVector2l(lDrawableWidth, lDrawableHeight);
+		if(!mbFullscreen)
+		{
+			int lWindowWidth = 0, lWindowHeight = 0;
+			SDL_GetWindowSize(mpScreen, &lWindowWidth, &lWindowHeight);
+			if(lWindowWidth > 0 && lWindowHeight > 0)
+				mvWindowedSize = cVector2l(lWindowWidth, lWindowHeight);
+		}
 		Log(" OpenGL drawable ready: %d x %d%s\n", mvScreenSize.x, mvScreenSize.y,
 			mbFullscreen ? " fullscreen" : " windowed");
 #else
@@ -876,6 +885,113 @@ namespace hpl {
 		;
 
 		return mvScreenSize;
+	}
+
+	bool cLowLevelGraphicsSDL::SetDisplayMode(const cVideoMode& aVideoMode,
+		bool abFullscreen)
+	{
+#if SDL_VERSION_ATLEAST(2, 0, 0)
+		if(mpScreen == NULL || mGLContext == NULL) return false;
+
+		int lOldWindowWidth = 0, lOldWindowHeight = 0;
+		SDL_GetWindowSize(mpScreen, &lOldWindowWidth, &lOldWindowHeight);
+		const bool bOldFullscreen = SDLWindowFullscreenActive(mpScreen);
+		const Uint32 lOldWindowFlags = SDL_GetWindowFlags(mpScreen);
+		const bool bOldDesktopFullscreen = bOldFullscreen &&
+			(lOldWindowFlags & SDL_WINDOW_FULLSCREEN_DESKTOP) ==
+				SDL_WINDOW_FULLSCREEN_DESKTOP;
+		const int lOldDisplay = SDL_GetWindowDisplayIndex(mpScreen) >= 0
+			? SDL_GetWindowDisplayIndex(mpScreen) : mlDisplay;
+		if(!bOldFullscreen && lOldWindowWidth > 0 && lOldWindowHeight > 0)
+			mvWindowedSize = cVector2l(lOldWindowWidth, lOldWindowHeight);
+
+		cVector2l vRequestedSize = aVideoMode.mvScreenSize;
+		if(!abFullscreen && (vRequestedSize.x <= 0 || vRequestedSize.y <= 0))
+			vRequestedSize = mvWindowedSize.x > 0 && mvWindowedSize.y > 0
+				? mvWindowedSize : cVector2l(800, 600);
+		const cSDLWindowStartupMode mode = ResolveSDLWindowStartupMode(
+			vRequestedSize.x, vRequestedSize.y, aVideoMode.mlDisplay, abFullscreen);
+
+		auto ApplyMode = [this](const cSDLWindowStartupMode& aMode,
+			int& alDrawableWidth, int& alDrawableHeight) -> bool
+		{
+			if(!ApplySDLWindowMode(mpScreen, aMode)) return false;
+
+			const Uint32 lStart = SDL_GetTicks();
+			int lStableSamples = 0;
+			int lLastWidth = 0, lLastHeight = 0;
+			do
+			{
+				SDL_PumpEvents();
+				SDL_GL_GetDrawableSize(mpScreen, &alDrawableWidth, &alDrawableHeight);
+				if(alDrawableWidth > 0 && alDrawableHeight > 0)
+				{
+					if(alDrawableWidth == lLastWidth && alDrawableHeight == lLastHeight)
+						++lStableSamples;
+					else
+						lStableSamples = 0;
+					lLastWidth = alDrawableWidth;
+					lLastHeight = alDrawableHeight;
+					if(lStableSamples >= 1) return true;
+				}
+				SDL_Delay(10);
+			}
+			while((Uint32)(SDL_GetTicks() - lStart) < 2000);
+			return false;
+		};
+
+		int lDrawableWidth = 0, lDrawableHeight = 0;
+		if(!ApplyMode(mode, lDrawableWidth, lDrawableHeight))
+		{
+			Warning("OpenGL display-mode negotiation failed; restoring the previous window state.\n");
+			const cSDLWindowStartupMode oldMode = ResolveSDLWindowStartupMode(
+				bOldDesktopFullscreen ? 0 : lOldWindowWidth,
+				bOldDesktopFullscreen ? 0 : lOldWindowHeight,
+				lOldDisplay, bOldFullscreen);
+			if(ApplyMode(oldMode, lDrawableWidth, lDrawableHeight))
+				mvScreenSize = cVector2l(lDrawableWidth, lDrawableHeight);
+			else
+			{
+				SDL_GL_GetDrawableSize(mpScreen, &lDrawableWidth, &lDrawableHeight);
+				if(lDrawableWidth > 0 && lDrawableHeight > 0)
+					mvScreenSize = cVector2l(lDrawableWidth, lDrawableHeight);
+			}
+			mbFullscreen = SDLWindowFullscreenActive(mpScreen);
+			const int lActualDisplay = SDL_GetWindowDisplayIndex(mpScreen);
+			if(lActualDisplay >= 0) mlDisplay = lActualDisplay;
+			return false;
+		}
+
+		mvScreenSize = cVector2l(lDrawableWidth, lDrawableHeight);
+		mlDisplay = SDL_GetWindowDisplayIndex(mpScreen) >= 0
+			? SDL_GetWindowDisplayIndex(mpScreen) : mode.mlDisplay;
+		mbFullscreen = SDLWindowFullscreenActive(mpScreen);
+		if(!mbFullscreen)
+		{
+			int lWindowWidth = 0, lWindowHeight = 0;
+			SDL_GetWindowSize(mpScreen, &lWindowWidth, &lWindowHeight);
+			if(lWindowWidth > 0 && lWindowHeight > 0)
+				mvWindowedSize = cVector2l(lWindowWidth, lWindowHeight);
+		}
+
+		SetCurrentFrameBuffer(NULL);
+		mvFrameBufferPos = 0;
+		mvFrameBufferSize = mvScreenSize;
+		mvFrameBufferTotalSize = mvScreenSize;
+		mvScissorPos = 0;
+		mvScissorSize = mvScreenSize;
+		glViewport(0, 0, mvScreenSize.x, mvScreenSize.y);
+		glScissor(0, 0, mvScreenSize.x, mvScreenSize.y);
+		Log("OpenGL live display mode: %dx%d %s on display %d.\n",
+			mvScreenSize.x, mvScreenSize.y,
+			mbFullscreen ? "fullscreen" : "windowed", mlDisplay);
+		return true;
+#else
+		(void)aVideoMode;
+		(void)abFullscreen;
+		Warning("Live display-mode changes require SDL2.\n");
+		return false;
+#endif
 	}
 
 	//-----------------------------------------------------------------------

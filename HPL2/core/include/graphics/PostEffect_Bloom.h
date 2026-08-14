@@ -66,6 +66,7 @@ namespace hpl {
 	public:
 		cPostEffect_Bloom(cGraphics *apGraphics,cResources *apResources, iPostEffectType *apType);
 		~cPostEffect_Bloom();
+		void OnScreenSizeChanged();
 
 	private:
 		void OnSetParams();

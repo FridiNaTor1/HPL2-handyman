@@ -5,7 +5,11 @@
  */
 
 #include "impl/VulkanShaderTranslator.h"
+#include "impl/VulkanRenderTargetPolicy.h"
+#include "graphics/PostEffectComposite.h"
+#include "graphics/Renderer.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -315,33 +319,33 @@ namespace {
 			"void main() {\n"
 			"  vec2 uv = gl_TexCoord[0].xy;\n"
 			"  float outputX = (uv.x / avTextureSize.x) * 2.0 - 1.0;\n"
+			"  float outputY = (uv.y / avTextureSize.y) * 2.0 - 1.0;\n"
 			"  float target = abs(outputX);\n"
-			"  float thetaMax = atan(afTangentHalfHorizontal);\n"
-			"  float paniniEdge = (afDistance + 1.0) * sin(thetaMax) / "
-				"(afDistance + cos(thetaMax));\n"
-			"  float radius = target;\n"
-			"  for(int i = 0; i < 5; ++i) {\n"
-			"    float theta = atan(afTangentHalfHorizontal * radius);\n"
-			"    float cosTheta = cos(theta);\n"
-			"    float sinTheta = sin(theta);\n"
-			"    float denominator = afDistance + cosTheta;\n"
-			"    float panini = (afDistance + 1.0) * sinTheta / "
-				"denominator / paniniEdge;\n"
-			"    float paniniThetaDerivative = (afDistance + 1.0) * "
-				"(1.0 + afDistance * cosTheta) / "
-				"(denominator * denominator) / paniniEdge;\n"
-			"    float thetaRadiusDerivative = afTangentHalfHorizontal / "
-				"(1.0 + afTangentHalfHorizontal * afTangentHalfHorizontal * "
-				"radius * radius);\n"
-			"    float value = radius + radius * radius * (panini - radius);\n"
-			"    float derivative = 1.0 + 2.0 * radius * "
-				"(panini - radius) + radius * radius * "
-				"(paniniThetaDerivative * thetaRadiusDerivative - 1.0);\n"
-			"    radius = clamp(radius - (value - target) / "
-				"max(derivative, 0.5), 0.0, 1.0);\n"
-			"  }\n"
+			"  float tangentRoot = sqrt(1.0 + afTangentHalfHorizontal * "
+				"afTangentHalfHorizontal);\n"
+			"  float paniniEdge = (afDistance + 1.0) * "
+				"afTangentHalfHorizontal / (afDistance * tangentRoot + 1.0);\n"
+			"  float panini = target * paniniEdge / (afDistance + 1.0);\n"
+			"  float discriminant = max(0.0, 1.0 - panini * panini * "
+				"(afDistance * afDistance - 1.0));\n"
+			"  float halfTheta = panini * (afDistance + 1.0) / "
+				"(1.0 + sqrt(discriminant));\n"
+			"  float halfThetaSquared = halfTheta * halfTheta;\n"
+			"  float oneMinusHalfThetaSquared = "
+				"max(1.0 - halfThetaSquared, 0.000001);\n"
+			"  float cosTheta = oneMinusHalfThetaSquared / "
+				"(1.0 + halfThetaSquared);\n"
+			"  float radius = clamp((2.0 * halfTheta / "
+				"oneMinusHalfThetaSquared) / "
+				"max(afTangentHalfHorizontal, 0.000001), 0.0, 1.0);\n"
+			"  float verticalScale = (afTangentHalfHorizontal / paniniEdge) * "
+				"(afDistance + 1.0) * cosTheta / "
+				"(afDistance + cosTheta);\n"
 			"  float sourceX = outputX < 0.0 ? -radius : radius;\n"
+			"  float sourceY = clamp(outputY / max(verticalScale, 1.0), "
+				"-1.0, 1.0);\n"
 			"  uv.x = (sourceX * 0.5 + 0.5) * avTextureSize.x;\n"
+			"  uv.y = (sourceY * 0.5 + 0.5) * avTextureSize.y;\n"
 			"  gl_FragColor = texture2DRect(diffuseMap, uv);\n"
 			"}\n";
 		std::map<std::string, int> samplers;
@@ -359,8 +363,13 @@ namespace {
 			translated.mSamplerUnits.end() &&
 			translated.mSamplerUnits.find("diffuseMap")->second == 0,
 			"ultrawide input is bound to texture unit zero");
-		Check(fragment.find("uv.y =") == std::string::npos,
-			"ultrawide projection leaves vertical texture coordinates unchanged");
+		Check(fragment.find("uv.y =") != std::string::npos,
+			"standard Panini projection remaps vertical texture coordinates");
+		Check(fragment.find("for(") == std::string::npos &&
+			fragment.find("atan(") == std::string::npos &&
+			fragment.find("sin(") == std::string::npos &&
+			fragment.find("cos(") == std::string::npos,
+			"analytic Panini inverse avoids iterative and transcendental work");
 		CompilePair(translated, "ultrawide-projection");
 	}
 
@@ -404,33 +413,47 @@ namespace {
 	double UltrawideForwardRadius(double afRadius,
 		double afTangentHalfHorizontal, double afDistance)
 	{
-		const double fPanini = PaniniNormalized(afRadius,
+		return PaniniNormalized(afRadius,
 			afTangentHalfHorizontal, afDistance);
-		return afRadius + afRadius * afRadius * (fPanini - afRadius);
 	}
 
 	double UltrawideForwardDerivative(double afRadius,
 		double afTangentHalfHorizontal, double afDistance)
 	{
-		const double fPanini = PaniniNormalized(afRadius,
+		return PaniniNormalizedDerivative(afRadius,
 			afTangentHalfHorizontal, afDistance);
-		const double fPaniniDerivative = PaniniNormalizedDerivative(afRadius,
-			afTangentHalfHorizontal, afDistance);
-		return 1.0 + 2.0 * afRadius * (fPanini - afRadius) +
-			afRadius * afRadius * (fPaniniDerivative - 1.0);
+	}
+
+	double UltrawideVerticalScale(double afRadius,
+		double afTangentHalfHorizontal, double afDistance)
+	{
+		const double fTheta = std::atan(afTangentHalfHorizontal * afRadius);
+		const double fThetaMax = std::atan(afTangentHalfHorizontal);
+		const double fCosTheta = std::cos(fTheta);
+		const double fPaniniEdge = (afDistance + 1.0) *
+			std::sin(fThetaMax) / (afDistance + std::cos(fThetaMax));
+		return (afTangentHalfHorizontal / fPaniniEdge) *
+			(afDistance + 1.0) * fCosTheta /
+			(afDistance + fCosTheta);
 	}
 
 	double UltrawideDistanceForTest(double afPhysicalAspect,
-		double afTangentHalfHorizontal)
+		double afTangentHalfHorizontal, bool abEnabled = false,
+		double afStrength = 1.0)
 	{
 		const double fStartAspect = 21.0 / 9.0;
 		const double fFullAspect = 32.0 / 9.0;
+		if(abEnabled == false)
+			return 0.0;
 		if(afPhysicalAspect <= fStartAspect || afTangentHalfHorizontal <= 0.0)
 			return 0.0;
+		afStrength = Clamp(afStrength, 0.0, 1.0);
 		double fT = Clamp((afPhysicalAspect - fStartAspect) /
 			(fFullAspect - fStartAspect), 0.0, 1.0);
 		fT = fT * fT * (3.0 - 2.0 * fT);
-		double fDistance = 0.1 * fT;
+		double fDistance = 0.1 * fT * afStrength;
+		if(fDistance <= 0.0)
+			return 0.0;
 		if(UltrawideForwardDerivative(1.0, afTangentHalfHorizontal,
 			fDistance) < 0.65)
 		{
@@ -450,20 +473,121 @@ namespace {
 		return fDistance;
 	}
 
+	double UltrawidePaniniEdgeForTest(double afTangentHalfHorizontal,
+		double afDistance)
+	{
+		if(afTangentHalfHorizontal <= 0.0)
+			return 0.0;
+		if(afDistance <= 0.0)
+			return afTangentHalfHorizontal;
+
+		const double fThetaMax = std::atan(afTangentHalfHorizontal);
+		return (afDistance + 1.0) * std::sin(fThetaMax) /
+			(afDistance + std::cos(fThetaMax));
+	}
+
+	double UltrawideEffectiveCenterFOVForTest(double afRenderFOV,
+		double afPhysicalAspect, double afCameraAspect, bool abEnabled,
+		double afStrength)
+	{
+		const double fTangentHalfVertical = std::tan(afRenderFOV * 0.5);
+		const double fTangentHalfHorizontal =
+			afCameraAspect * fTangentHalfVertical;
+		const double fDistance = UltrawideDistanceForTest(afPhysicalAspect,
+			fTangentHalfHorizontal, abEnabled, afStrength);
+		if(fDistance <= 0.0)
+			return afRenderFOV;
+		return 2.0 * std::atan(UltrawidePaniniEdgeForTest(
+			fTangentHalfHorizontal, fDistance) / afCameraAspect);
+	}
+
+	double UltrawideCompensatedFOVForTest(double afBaseFOV,
+		double afPhysicalAspect, double afCameraAspect, bool abEnabled,
+		double afStrength, double afCompensation = 0.5)
+	{
+		const double fPi = 3.14159265358979323846;
+		if(afBaseFOV <= 0.0 || afBaseFOV >= fPi ||
+			afPhysicalAspect <= 0.0 || afCameraAspect <= 0.0)
+		{
+			return afBaseFOV;
+		}
+
+		afCompensation = Clamp(afCompensation, 0.0, 1.0);
+		if(afCompensation <= 0.0)
+			return afBaseFOV;
+
+		const double fBaseTangentHalfVertical = std::tan(afBaseFOV * 0.5);
+		const double fBaseTangentHalfHorizontal =
+			afCameraAspect * fBaseTangentHalfVertical;
+		const double fBaseDistance = UltrawideDistanceForTest(afPhysicalAspect,
+			fBaseTangentHalfHorizontal, abEnabled, afStrength);
+		if(fBaseDistance <= 0.0)
+			return afBaseFOV;
+
+		const double fBaseEffectiveTangentHalfHorizontal =
+			UltrawidePaniniEdgeForTest(fBaseTangentHalfHorizontal,
+				fBaseDistance);
+		const double fTargetTangentHalfHorizontal =
+			fBaseEffectiveTangentHalfHorizontal + afCompensation *
+			(fBaseTangentHalfHorizontal - fBaseEffectiveTangentHalfHorizontal);
+
+		// Distance can taper at exceptional aspect/FOV combinations, so mirror
+		// the runtime's bounded solve instead of assuming that d stays constant.
+		const double fMaximumTangentHalfHorizontal =
+			std::tan(89.0 * fPi / 180.0);
+		if(fBaseTangentHalfHorizontal >= fMaximumTangentHalfHorizontal)
+			return afBaseFOV;
+		double fLow = fBaseTangentHalfHorizontal;
+		double fHigh = fLow * 1.25;
+		if(fHigh < fLow + 0.01) fHigh = fLow + 0.01;
+		if(fHigh > fMaximumTangentHalfHorizontal)
+			fHigh = fMaximumTangentHalfHorizontal;
+		double fHighEdge = UltrawidePaniniEdgeForTest(fHigh,
+			UltrawideDistanceForTest(afPhysicalAspect, fHigh,
+				abEnabled, afStrength));
+		for(int i = 0; i < 12 &&
+			fHighEdge < fTargetTangentHalfHorizontal &&
+			fHigh < fMaximumTangentHalfHorizontal; ++i)
+		{
+			fHigh *= 1.5;
+			if(fHigh > fMaximumTangentHalfHorizontal)
+				fHigh = fMaximumTangentHalfHorizontal;
+			fHighEdge = UltrawidePaniniEdgeForTest(fHigh,
+				UltrawideDistanceForTest(afPhysicalAspect, fHigh,
+					abEnabled, afStrength));
+		}
+		if(fHighEdge < fTargetTangentHalfHorizontal)
+			return afBaseFOV;
+
+		for(int i = 0; i < 16; ++i)
+		{
+			const double fMiddle = (fLow + fHigh) * 0.5;
+			const double fMiddleEdge = UltrawidePaniniEdgeForTest(fMiddle,
+				UltrawideDistanceForTest(afPhysicalAspect, fMiddle,
+					abEnabled, afStrength));
+			if(fMiddleEdge < fTargetTangentHalfHorizontal)
+				fLow = fMiddle;
+			else
+				fHigh = fMiddle;
+		}
+		return 2.0 * std::atan(((fLow + fHigh) * 0.5) / afCameraAspect);
+	}
+
 	double UltrawideInverseRadius(double afTarget,
 		double afTangentHalfHorizontal, double afDistance)
 	{
-		double fRadius = Clamp(afTarget, 0.0, 1.0);
-		for(int i = 0; i < 5; ++i)
-		{
-			const double fValue = UltrawideForwardRadius(fRadius,
-				afTangentHalfHorizontal, afDistance);
-			const double fDerivative = UltrawideForwardDerivative(fRadius,
-				afTangentHalfHorizontal, afDistance);
-			fRadius = Clamp(fRadius - (fValue - afTarget) /
-				(fDerivative < 0.5 ? 0.5 : fDerivative), 0.0, 1.0);
-		}
-		return fRadius;
+		if(afTangentHalfHorizontal <= 0.0) return 0.0;
+		const double fPaniniEdge = UltrawidePaniniEdgeForTest(
+			afTangentHalfHorizontal, afDistance);
+		const double fPanini = Clamp(afTarget, 0.0, 1.0) * fPaniniEdge /
+			(afDistance + 1.0);
+		const double fDiscriminant = std::max(0.0, 1.0 -
+			fPanini * fPanini * (afDistance * afDistance - 1.0));
+		const double fHalfTheta = fPanini * (afDistance + 1.0) /
+			(1.0 + std::sqrt(fDiscriminant));
+		const double fHalfThetaSquared = fHalfTheta * fHalfTheta;
+		return Clamp((2.0 * fHalfTheta / (1.0 - fHalfThetaSquared)) /
+			afTangentHalfHorizontal, 0.0, 1.0);
 	}
 
 	bool NearlyEqual(double afA, double afB, double afEpsilon = 0.00001)
@@ -487,9 +611,11 @@ namespace {
 			const double fTangentHalfHorizontal =
 				fAspect * fTangentHalfVertical;
 			const double fDistance = UltrawideDistanceForTest(fAspect,
-				fTangentHalfHorizontal);
+				fTangentHalfHorizontal, true);
 			double fMinimumDerivative = 1000.0;
 			double fMaximumDerivative = -1000.0;
+			double fMinimumVerticalScale = 1000.0;
+			double fMaximumVerticalScale = -1000.0;
 			double fPrevious = -1.0;
 			for(int i = 0; i <= 20000; ++i)
 			{
@@ -498,10 +624,16 @@ namespace {
 					fTangentHalfHorizontal, fDistance);
 				const double fDerivative = UltrawideForwardDerivative(fRadius,
 					fTangentHalfHorizontal, fDistance);
+				const double fVerticalScale = UltrawideVerticalScale(fRadius,
+					fTangentHalfHorizontal, fDistance);
 				if(fDerivative < fMinimumDerivative)
 					fMinimumDerivative = fDerivative;
 				if(fDerivative > fMaximumDerivative)
 					fMaximumDerivative = fDerivative;
+				if(fVerticalScale < fMinimumVerticalScale)
+					fMinimumVerticalScale = fVerticalScale;
+				if(fVerticalScale > fMaximumVerticalScale)
+					fMaximumVerticalScale = fVerticalScale;
 				Check(fOutput + 0.0000001 >= fPrevious,
 					"ultrawide forward mapping is globally monotonic");
 				fPrevious = fOutput;
@@ -510,16 +642,27 @@ namespace {
 			Check(NearlyEqual(UltrawideForwardRadius(0.0,
 				fTangentHalfHorizontal, fDistance), 0.0),
 				"ultrawide mapping fixes the center ray");
-			Check(NearlyEqual(UltrawideForwardDerivative(0.0,
-				fTangentHalfHorizontal, fDistance), 1.0),
-				"ultrawide mapping preserves exact center scale");
+			const double fCenterScale = UltrawideForwardDerivative(0.0,
+				fTangentHalfHorizontal, fDistance);
+			Check(fCenterScale >= 1.0 - 0.00001,
+				"standard Panini mapping does not shrink the center");
+			Check(NearlyEqual(fCenterScale, UltrawideVerticalScale(0.0,
+				fTangentHalfHorizontal, fDistance)),
+				"standard Panini mapping has isotropic center zoom");
 			Check(NearlyEqual(UltrawideForwardRadius(1.0,
 				fTangentHalfHorizontal, fDistance), 1.0),
 				"ultrawide mapping fixes the image edge");
 			Check(fMinimumDerivative >= 0.6498,
 				"ultrawide mapping respects the minimum-scale cap");
-			Check(fMaximumDerivative <= 1.1001,
-				"ultrawide mapping avoids a mid-field scale hump");
+			Check(fMaximumDerivative <= 1.456,
+				"standard Panini center zoom stays bounded");
+			Check(fMinimumVerticalScale >= 0.9998,
+				"vertical inverse never samples outside the source image");
+			Check(NearlyEqual(UltrawideVerticalScale(1.0,
+				fTangentHalfHorizontal, fDistance), 1.0),
+				"standard Panini vertical mapping fixes the image edge");
+			Check(NearlyEqual(fMaximumVerticalScale, fCenterScale, 0.00001),
+				"standard Panini vertical zoom is greatest at the center");
 
 			for(int i = 0; i <= 100; ++i)
 			{
@@ -529,20 +672,154 @@ namespace {
 				Check(fSource >= 0.0 && fSource <= 1.0,
 					"ultrawide inverse stays inside the source image");
 				Check(NearlyEqual(UltrawideForwardRadius(fSource,
-					fTangentHalfHorizontal, fDistance), fTarget, 0.00001),
-					"five Newton iterations accurately invert the mapping");
+					fTangentHalfHorizontal, fDistance), fTarget, 0.000000001),
+					"analytic half-angle solution exactly inverts the mapping");
+				const double fSourceY = 1.0 / UltrawideVerticalScale(fSource,
+					fTangentHalfHorizontal, fDistance);
+				Check(fSourceY >= 0.0 && fSourceY <= 1.00001,
+					"standard Panini inverse keeps vertical samples in range");
 			}
 		}
 
 		Check(NearlyEqual(UltrawideDistanceForTest(21.0 / 9.0,
-			(21.0 / 9.0) * fTangentHalfVertical), 0.0),
+			(21.0 / 9.0) * fTangentHalfVertical, true), 0.0),
 			"ultrawide projection remains disabled through 21:9");
 		Check(NearlyEqual(UltrawideDistanceForTest(32.0 / 9.0,
-			(32.0 / 9.0) * fTangentHalfVertical), 0.1),
-			"ultrawide projection reaches d=0.1 at 32:9");
+			(32.0 / 9.0) * fTangentHalfVertical), 0.0),
+			"ultrawide projection is disabled by default");
+		Check(NearlyEqual(UltrawideDistanceForTest(32.0 / 9.0,
+			(32.0 / 9.0) * fTangentHalfVertical, true), 0.1),
+			"optional ultrawide projection reaches d=0.1 at 32:9");
 		Check(UltrawideDistanceForTest(12.0,
-			12.0 * fTangentHalfVertical) < 0.1,
+			12.0 * fTangentHalfVertical, true) < 0.1,
 			"exceptionally wide projections taper d to preserve edge scale");
+
+		const double fTangentHalfHorizontal32 =
+			(32.0 / 9.0) * fTangentHalfVertical;
+		const double fCenterZoom32 = UltrawideForwardDerivative(0.0,
+			fTangentHalfHorizontal32, 0.1);
+		Check(NearlyEqual(fCenterZoom32, 1.1529958, 0.00001),
+			"32:9 standard Panini mode documents its center zoom tradeoff");
+		const double fEffectiveVerticalFOV = 2.0 * std::atan(
+			fTangentHalfVertical / fCenterZoom32) * 180.0 / fPi;
+		Check(NearlyEqual(fEffectiveVerticalFOV, 62.5401, 0.001),
+			"32:9 standard Panini mode documents its effective center FOV");
+	}
+
+	void TestUltrawideFOVCompensation()
+	{
+		const double fPi = 3.14159265358979323846;
+		const double fBaseFOV = 70.0 * fPi / 180.0;
+		const double fAspect32 = 32.0 / 9.0;
+
+		const double fNoCompensation = UltrawideCompensatedFOVForTest(
+			fBaseFOV, fAspect32, fAspect32, true, 1.0, 0.0);
+		Check(NearlyEqual(fNoCompensation, fBaseFOV),
+			"zero FOV compensation leaves the render camera unchanged");
+		const double fNoCompensationEffective =
+			UltrawideEffectiveCenterFOVForTest(fNoCompensation,
+				fAspect32, fAspect32, true, 1.0);
+		Check(NearlyEqual(fNoCompensationEffective * 180.0 / fPi,
+			62.5401, 0.001),
+			"zero compensation retains the documented 32:9 Panini center FOV");
+
+		const double fDefaultCompensation = UltrawideCompensatedFOVForTest(
+			fBaseFOV, fAspect32, fAspect32, true, 1.0);
+		const double fDefaultEffective = UltrawideEffectiveCenterFOVForTest(
+			fDefaultCompensation, fAspect32, fAspect32, true, 1.0);
+		Check(NearlyEqual(fDefaultCompensation * 180.0 / fPi,
+			74.9718, 0.001),
+			"default half compensation renders about 74.97 degrees at 32:9");
+		Check(NearlyEqual(fDefaultEffective * 180.0 / fPi,
+			66.3494, 0.001),
+			"default half compensation presents about 66.35 center degrees");
+		const double fBaseTangent = std::tan(fBaseFOV * 0.5);
+		const double fUncompensatedEffectiveTangent =
+			std::tan(fNoCompensationEffective * 0.5);
+		Check(NearlyEqual(std::tan(fDefaultEffective * 0.5),
+			(fBaseTangent + fUncompensatedEffectiveTangent) * 0.5,
+			0.000001),
+			"default compensation recovers half the loss in perspective tangent space");
+
+		const double fFullCompensation = UltrawideCompensatedFOVForTest(
+			fBaseFOV, fAspect32, fAspect32, true, 1.0, 1.0);
+		const double fFullEffective = UltrawideEffectiveCenterFOVForTest(
+			fFullCompensation, fAspect32, fAspect32, true, 1.0);
+		Check(NearlyEqual(fFullCompensation * 180.0 / fPi,
+			79.8071, 0.001),
+			"full compensation requires about 79.81 render degrees at 32:9");
+		Check(NearlyEqual(fFullEffective, fBaseFOV, 0.00001),
+			"full compensation restores the authored center projection scale");
+
+		Check(NearlyEqual(UltrawideCompensatedFOVForTest(fBaseFOV,
+			21.0 / 9.0, 21.0 / 9.0, true, 1.0), fBaseFOV),
+			"FOV compensation is an exact no-op through 21:9");
+		Check(NearlyEqual(UltrawideCompensatedFOVForTest(fBaseFOV,
+			fAspect32, fAspect32, false, 1.0), fBaseFOV),
+			"FOV compensation is an exact no-op when Panini is disabled");
+		Check(NearlyEqual(UltrawideCompensatedFOVForTest(fBaseFOV,
+			fAspect32, fAspect32, true, 0.0), fBaseFOV),
+			"FOV compensation is an exact no-op at zero projection strength");
+
+		double fPreviousRenderFOV = fBaseFOV;
+		double fPreviousEffectiveFOV = fNoCompensationEffective;
+		for(int i = 0; i <= 4; ++i)
+		{
+			const double fCompensation = (double)i / 4.0;
+			const double fRenderFOV = UltrawideCompensatedFOVForTest(
+				fBaseFOV, fAspect32, fAspect32, true, 1.0, fCompensation);
+			const double fEffectiveFOV = UltrawideEffectiveCenterFOVForTest(
+				fRenderFOV, fAspect32, fAspect32, true, 1.0);
+			Check(fRenderFOV + 0.0000001 >= fPreviousRenderFOV,
+				"render FOV grows monotonically with compensation");
+			Check(fEffectiveFOV + 0.0000001 >= fPreviousEffectiveFOV,
+				"effective center FOV grows monotonically with compensation");
+			fPreviousRenderFOV = fRenderFOV;
+			fPreviousEffectiveFOV = fEffectiveFOV;
+		}
+
+		const double vRampAspects[] = {
+			21.0 / 9.0, 24.0 / 9.0, 28.0 / 9.0, 32.0 / 9.0,
+			48.0 / 9.0, 64.0 / 9.0
+		};
+		fPreviousRenderFOV = fBaseFOV;
+		for(size_t i = 0;
+			i < sizeof(vRampAspects) / sizeof(vRampAspects[0]); ++i)
+		{
+			const double fAspect = vRampAspects[i];
+			const double fRenderFOV = UltrawideCompensatedFOVForTest(
+				fBaseFOV, fAspect, fAspect, true, 1.0);
+			Check(std::isfinite(fRenderFOV) &&
+				fRenderFOV + 0.0000001 >= fPreviousRenderFOV,
+				"automatic FOV compensation follows the ultrawide aspect ramp");
+			fPreviousRenderFOV = fRenderFOV;
+		}
+
+		const double fExtremeAspect = 12.0;
+		const double fExtremeRenderFOV = UltrawideCompensatedFOVForTest(
+			fBaseFOV, fExtremeAspect, fExtremeAspect, true, 1.0);
+		const double fExtremeTangentHalfHorizontal = fExtremeAspect *
+			std::tan(fExtremeRenderFOV * 0.5);
+		const double fExtremeDistance = UltrawideDistanceForTest(
+			fExtremeAspect, fExtremeTangentHalfHorizontal, true, 1.0);
+		Check(std::isfinite(fExtremeRenderFOV) &&
+			fExtremeRenderFOV >= fBaseFOV && fExtremeRenderFOV < fPi,
+			"exceptional-width FOV compensation remains finite and bounded");
+		Check(fExtremeDistance < 0.1 &&
+			UltrawideForwardDerivative(1.0,
+				fExtremeTangentHalfHorizontal, fExtremeDistance) >= 0.6498,
+			"exceptional-width FOV solve retains the Panini edge-scale taper");
+		Check(NearlyEqual(fExtremeRenderFOV,
+			UltrawideCompensatedFOVForTest(fBaseFOV, fExtremeAspect,
+				fExtremeAspect, true, 1.0), 0.000000001),
+			"automatic FOV calculation is stable across repeated calls");
+
+		const double fScriptedCameraAspect = fAspect32 * 0.9;
+		const double fScriptedRenderFOV = UltrawideCompensatedFOVForTest(
+			fBaseFOV, fAspect32, fScriptedCameraAspect, true, 0.65);
+		Check(std::isfinite(fScriptedRenderFOV) &&
+			fScriptedRenderFOV > fBaseFOV && fScriptedRenderFOV < fFullCompensation,
+			"FOV compensation handles projection strength and scripted camera aspect");
 	}
 
 	void TestDiagnostics()
@@ -561,6 +838,82 @@ namespace {
 			"unpreprocessed HPL directives are rejected clearly");
 	}
 
+	void TestVulkanRenderTargetPolicy()
+	{
+		using namespace hpl;
+		Check(cVulkanProgramCacheIdentity(41, 1) !=
+			cVulkanProgramCacheIdentity(42, 1),
+			"allocator address reuse cannot alias distinct Vulkan programs");
+		Check(cVulkanProgramCacheIdentity(41, 1) !=
+			cVulkanProgramCacheIdentity(41, 2),
+			"relinking a Vulkan program invalidates its pipeline cache identity");
+		Check(cVulkanProgramCacheIdentity(41, 2) ==
+			cVulkanProgramCacheIdentity(41, 2),
+			"stable program/link identities retain valid pipeline cache hits");
+		Check(VulkanQueryEndNeedsSubmission(7, 7) &&
+			!VulkanQueryEndNeedsSubmission(8, 7),
+			"a query End is submitted before stale host availability can be trusted");
+		Check(VulkanBufferUpdateNeedsRename(19, 19, true) &&
+			!VulkanBufferUpdateNeedsRename(18, 19, true) &&
+			!VulkanBufferUpdateNeedsRename(19, 19, false),
+			"same-recording vertex updates rename live backing while a fence-safe slot reuses it");
+		Check(VulkanRenderAreaCoversTarget(0, 0, -1, -1, 1920, 1080),
+			"implicit full render areas can fold clears into attachment loadOp");
+		Check(VulkanRenderAreaCoversTarget(0, 0, 1920, 1080, 1920, 1080),
+			"explicit full render areas can fold clears into attachment loadOp");
+		Check(!VulkanRenderAreaCoversTarget(1, 0, 1919, 1080, 1920, 1080) &&
+			!VulkanRenderAreaCoversTarget(0, 0, 1280, 720, 1920, 1080),
+			"partial render areas retain the immediate clear path");
+
+		Check(VulkanShouldRedirectDefaultTarget(1.25f, true),
+			"non-neutral gamma redirects a new frame into the sampled source");
+		Check(!VulkanShouldRedirectDefaultTarget(1.0f, true) &&
+			!VulkanShouldRedirectDefaultTarget(1.25f, false),
+			"neutral gamma and unavailable resources do not redirect");
+		Check(VulkanShouldRedirectDefaultTarget(1.0f, true, false),
+			"surfaces without transfer-source images redirect neutral frames so late gamma toggles remain exact");
+		Check(VulkanChooseGammaPresentationPath(true, 1.0f, true, true) ==
+			eVulkanGammaPresentationPath_RedirectedSource,
+			"a redirected frame still composites once after a live toggle to neutral");
+		Check(VulkanChooseGammaPresentationPath(false, 1.25f, true, true) ==
+			eVulkanGammaPresentationPath_CopySwapchain,
+			"a neutral-start frame preserves live gamma through the one-frame copy fallback");
+		Check(VulkanChooseGammaPresentationPath(false, 1.25f, true, false) ==
+			eVulkanGammaPresentationPath_None,
+			"the fallback never reads a swapchain without transfer-source usage");
+		Check(VulkanChooseGammaPresentationPath(false, 1.0f, true, true) ==
+			eVulkanGammaPresentationPath_None,
+			"neutral frames avoid both the copy and fullscreen composite");
+	}
+
+	void TestScreenSpaceEffectScalingAndOrder()
+	{
+		using namespace hpl;
+		Check(NearlyEqual(iRenderer::GetRefractionReferenceWidth(
+			cVector2l(1920, 1080)), 1920.0),
+			"refraction keeps its authored width at 16:9");
+		Check(NearlyEqual(iRenderer::GetRefractionReferenceWidth(
+			cVector2l(3360, 1440)), 3360.0),
+			"refraction keeps its authored width through 21:9");
+		Check(NearlyEqual(iRenderer::GetRefractionReferenceWidth(
+			cVector2l(5120, 1440)), 3360.0),
+			"32:9 refraction is capped to the 21:9 presentation width");
+		Check(NearlyEqual(iRenderer::GetRefractionReferenceWidth(
+			cVector2l(7680, 2160)), 5040.0),
+			"refraction scaling follows height at exceptional widths");
+
+		tPostEffectMap effectOrder;
+		effectOrder.insert(tPostEffectMap::value_type(25, NULL));
+		effectOrder.insert(tPostEffectMap::value_type(1000, NULL));
+		effectOrder.insert(tPostEffectMap::value_type(100, NULL));
+		tPostEffectMap::const_iterator it = effectOrder.begin();
+		Check(it != effectOrder.end() && it->first == 1000,
+			"the world projection priority executes before screen-space effects");
+		if(it != effectOrder.end()) ++it;
+		Check(it != effectOrder.end() && it->first == 100,
+			"post effects retain descending priority order");
+	}
+
 }
 
 int main()
@@ -573,7 +926,10 @@ int main()
 	TestNoColorFragmentVariant();
 	TestUltrawideProjectionPair();
 	TestUltrawideProjectionMath();
+	TestUltrawideFOVCompensation();
 	TestDiagnostics();
+	TestVulkanRenderTargetPolicy();
+	TestScreenSpaceEffectScalingAndOrder();
 
 	if(gFailures != 0)
 	{

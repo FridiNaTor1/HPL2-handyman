@@ -40,6 +40,14 @@
 
 #include "math/Math.h"
 
+#if defined(HPL2_ENABLE_PARALLEL_SKINNING)
+#include "system/LowLevelSystem.h"
+
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#endif
+
 namespace hpl {
 	//////////////////////////////////////////////////////////////////////////
 	// CONSTRUCTORS
@@ -57,6 +65,7 @@ namespace hpl {
 		mpMaterialManager = apMaterialManager;
 
 		mbGraphicsUpdated = false;
+		mlLastSkinningGeneration = mpMeshEntity->mlBoneMatricesGeneration - 1;
 
 		if(mpMeshEntity->GetMesh()->GetSkeleton())
 		{
@@ -184,6 +193,247 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	struct cSkinningJob
+	{
+		const float *mpBindPos;
+		const float *mpBindNormal;
+		const float *mpBindTangent;
+		const float *mpWeights;
+		const unsigned char *mpBones;
+		const cMatrixf *mpBoneMatrices;
+
+		float *mpSkinPos;
+		float *mpSkinNormal;
+		float *mpSkinTangent;
+
+		int mlPositionStride;
+		int mlVertexCount;
+	};
+
+	// CPU-only worker kernel: raw immutable inputs and a disjoint destination range.
+	static void SkinVerticesRange(const cSkinningJob &aJob, int alBegin, int alEnd)
+	{
+		for(int vtx = alBegin; vtx < alEnd; ++vtx)
+		{
+			const float *pWeight = aJob.mpWeights + vtx * 4;
+			if(*pWeight == 0) continue;
+
+			const unsigned char *pBoneIdx = aJob.mpBones + vtx * 4;
+			const float *pBindPos = aJob.mpBindPos + vtx * aJob.mlPositionStride;
+			const float *pBindNormal = aJob.mpBindNormal + vtx * 3;
+			const float *pBindTangent = aJob.mpBindTangent + vtx * 4;
+			float *pSkinPos = aJob.mpSkinPos + vtx * aJob.mlPositionStride;
+			float *pSkinNormal = aJob.mpSkinNormal + vtx * 3;
+			float *pSkinTangent = aJob.mpSkinTangent + vtx * 4;
+
+			const cMatrixf &mtxTransform = aJob.mpBoneMatrices[*pBoneIdx];
+			MatrixFloatTransformSet(pSkinPos, mtxTransform, pBindPos, *pWeight);
+			MatrixFloatRotateSet(pSkinNormal, mtxTransform, pBindNormal, *pWeight);
+			MatrixFloatRotateSet(pSkinTangent, mtxTransform, pBindTangent, *pWeight);
+
+			++pWeight;
+			++pBoneIdx;
+			int lCount = 1;
+
+			// Preserve the serial arithmetic order within every vertex.
+			while(lCount < 4 && *pWeight != 0)
+			{
+				const cMatrixf &mtxAdditional = aJob.mpBoneMatrices[*pBoneIdx];
+				MatrixFloatTransformAdd(pSkinPos, mtxAdditional, pBindPos, *pWeight);
+				MatrixFloatRotateAdd(pSkinNormal, mtxAdditional, pBindNormal, *pWeight);
+				MatrixFloatRotateAdd(pSkinTangent, mtxAdditional, pBindTangent, *pWeight);
+
+				++pWeight;
+				++pBoneIdx;
+				++lCount;
+			}
+		}
+	}
+
+#if defined(HPL2_ENABLE_PARALLEL_SKINNING)
+	#ifndef HPL2_SKINNING_PARALLEL_THRESHOLD
+		#define HPL2_SKINNING_PARALLEL_THRESHOLD 8192
+	#endif
+	#ifndef HPL2_SKINNING_MIN_VERTICES_PER_CHUNK
+		#define HPL2_SKINNING_MIN_VERTICES_PER_CHUNK 2048
+	#endif
+
+	class cSkinningWorkerPool
+	{
+	public:
+		cSkinningWorkerPool()
+			: mpJob(NULL), mlWorkerCount(0),
+			  mlActiveWorkers(0), mlFinishedWorkers(0), mlJobGeneration(0),
+			  mbShutdown(false)
+		{
+			for(int i = 0; i < kMaxWorkers; ++i)
+			{
+				try
+				{
+					mvThreads[i] = std::thread(WorkerMain, this, i);
+					++mlWorkerCount;
+				}
+				catch(...)
+				{
+					// A partial pool is useful; zero workers makes Run use the serial path.
+					break;
+				}
+			}
+			Log("CPU skinning worker pool: %d worker thread(s).\n", mlWorkerCount);
+		}
+
+		~cSkinningWorkerPool()
+		{
+			std::unique_lock<std::mutex> submitLock(mSubmitMutex);
+			{
+				std::lock_guard<std::mutex> stateLock(mMutex);
+				mbShutdown = true;
+			}
+			mWorkCondition.notify_all();
+
+			for(int i = 0; i < mlWorkerCount; ++i)
+			{
+				if(mvThreads[i].joinable()) mvThreads[i].join();
+			}
+		}
+
+		bool Run(const cSkinningJob &aJob)
+		{
+			if(mlWorkerCount == 0 || aJob.mlVertexCount < HPL2_SKINNING_PARALLEL_THRESHOLD)
+				return false;
+
+			int lActiveWorkers = mlWorkerCount;
+			while(lActiveWorkers > 0 &&
+				  aJob.mlVertexCount / (lActiveWorkers + 1) < HPL2_SKINNING_MIN_VERTICES_PER_CHUNK)
+			{
+				--lActiveWorkers;
+			}
+			if(lActiveWorkers == 0) return false;
+
+			// Serializes callers while workers use the stack-owned job descriptor.
+			std::unique_lock<std::mutex> submitLock(mSubmitMutex);
+			{
+				std::lock_guard<std::mutex> stateLock(mMutex);
+				mpJob = &aJob;
+				mlActiveWorkers = lActiveWorkers;
+				mlFinishedWorkers = 0;
+				++mlJobGeneration;
+			}
+			mWorkCondition.notify_all();
+
+			// The render thread handles one disjoint chunk while the workers run.
+			const int lMainBegin = aJob.mlVertexCount * lActiveWorkers / (lActiveWorkers + 1);
+			SkinVerticesRange(aJob, lMainBegin, aJob.mlVertexCount);
+
+			std::unique_lock<std::mutex> stateLock(mMutex);
+			while(mlFinishedWorkers < mlActiveWorkers)
+				mDoneCondition.wait(stateLock);
+			mpJob = NULL;
+			return true;
+		}
+
+	private:
+		enum { kMaxWorkers = 3 };
+
+		static void WorkerMain(cSkinningWorkerPool *apPool, int alWorkerIndex)
+		{
+			unsigned long long lObservedGeneration = 0;
+
+			std::unique_lock<std::mutex> stateLock(apPool->mMutex);
+			while(!apPool->mbShutdown)
+			{
+				while(!apPool->mbShutdown && lObservedGeneration == apPool->mlJobGeneration)
+					apPool->mWorkCondition.wait(stateLock);
+				if(apPool->mbShutdown) break;
+
+				lObservedGeneration = apPool->mlJobGeneration;
+				const cSkinningJob *pJob = apPool->mpJob;
+				const int lActiveWorkers = apPool->mlActiveWorkers;
+				stateLock.unlock();
+
+				if(alWorkerIndex < lActiveWorkers)
+				{
+					const int lBegin = pJob->mlVertexCount * alWorkerIndex /
+						(lActiveWorkers + 1);
+					const int lEnd = pJob->mlVertexCount * (alWorkerIndex + 1) /
+						(lActiveWorkers + 1);
+					SkinVerticesRange(*pJob, lBegin, lEnd);
+				}
+
+				stateLock.lock();
+				if(alWorkerIndex < lActiveWorkers)
+				{
+					++apPool->mlFinishedWorkers;
+					if(apPool->mlFinishedWorkers == lActiveWorkers)
+						apPool->mDoneCondition.notify_one();
+				}
+			}
+		}
+
+		std::mutex mSubmitMutex;
+		std::mutex mMutex;
+		std::condition_variable mWorkCondition;
+		std::condition_variable mDoneCondition;
+		std::thread mvThreads[kMaxWorkers];
+		const cSkinningJob *mpJob;
+		int mlWorkerCount;
+		int mlActiveWorkers;
+		int mlFinishedWorkers;
+		unsigned long long mlJobGeneration;
+		bool mbShutdown;
+	};
+
+	class cSkinningWorkerPoolHolder
+	{
+	public:
+		cSkinningWorkerPoolHolder() : mpPool(NULL), mbCreationAttempted(false) {}
+		~cSkinningWorkerPoolHolder() { Shutdown(); }
+
+		cSkinningWorkerPool *GetOrCreate()
+		{
+			if(!mbCreationAttempted)
+			{
+				mbCreationAttempted = true;
+				try
+				{
+					mpPool = new cSkinningWorkerPool;
+				}
+				catch(...)
+				{
+					mpPool = NULL;
+				}
+			}
+			return mpPool;
+		}
+
+		void Shutdown()
+		{
+			delete mpPool;
+			mpPool = NULL;
+			mbCreationAttempted = false;
+		}
+
+	private:
+		cSkinningWorkerPool *mpPool;
+		bool mbCreationAttempted;
+	};
+
+	static cSkinningWorkerPoolHolder &GetSkinningWorkerPoolHolder()
+	{
+		static cSkinningWorkerPoolHolder holder;
+		return holder;
+	}
+#endif
+
+	void ShutdownSkinningWorkerPool()
+	{
+#if defined(HPL2_ENABLE_PARALLEL_SKINNING)
+		GetSkinningWorkerPoolHolder().Shutdown();
+#endif
+	}
+
+	//-----------------------------------------------------------------------
+
 	void cSubMeshEntity::UpdateGraphicsForFrame(float afFrameTime)
 	{
 		////////////////////////////////////
@@ -195,6 +445,11 @@ namespace hpl {
 		if(mpDynVtxBuffer)
 		{
 			if(mpMeshEntity->mbSkeletonPhysicsSleeping && mbGraphicsUpdated)
+			{
+				return;
+			}
+
+			if(mlLastSkinningGeneration == mpMeshEntity->mlBoneMatricesGeneration)
 			{
 				return;
 			}
@@ -212,52 +467,28 @@ namespace hpl {
 			const int lVtxStride = mpDynVtxBuffer->GetElementNum(eVertexBufferElement_Position);
 			const int lVtxNum = mpDynVtxBuffer->GetVertexNum();
 
-			for(int vtx=0; vtx < lVtxNum; vtx++)
-			{
-				//To count the bone bindings
-				int lCount = 0;
-				//Get pointer to weights and bone index.
-				const float *pWeight = &mpSubMesh->mpVertexWeights[vtx*4];
-				if(*pWeight==0) continue;
+			cSkinningJob skinningJob;
+			skinningJob.mpBindPos = pBindPos;
+			skinningJob.mpBindNormal = pBindNormal;
+			skinningJob.mpBindTangent = pBindTangent;
+			skinningJob.mpWeights = mpSubMesh->mpVertexWeights;
+			skinningJob.mpBones = mpSubMesh->mpVertexBones;
+			skinningJob.mpBoneMatrices = mpMeshEntity->mvBoneMatrices.empty()
+				? NULL : &mpMeshEntity->mvBoneMatrices[0];
+			skinningJob.mpSkinPos = pSkinPos;
+			skinningJob.mpSkinNormal = pSkinNormal;
+			skinningJob.mpSkinTangent = pSkinTangent;
+			skinningJob.mlPositionStride = lVtxStride;
+			skinningJob.mlVertexCount = lVtxNum;
 
-				const unsigned char *pBoneIdx = &mpSubMesh->mpVertexBones[vtx*4];
-
-				const cMatrixf &mtxTransform = mpMeshEntity->mvBoneMatrices[*pBoneIdx];
-				
-				
-				MatrixFloatTransformSet(pSkinPos,mtxTransform, pBindPos, *pWeight);
-
-				MatrixFloatRotateSet(pSkinNormal,mtxTransform, pBindNormal, *pWeight);
-
-				MatrixFloatRotateSet(pSkinTangent,mtxTransform, pBindTangent, *pWeight);
-
-				++pWeight; ++pBoneIdx; ++lCount;
-
-				//Iterate weights until 0 is found or count < 4
-				while(*pWeight != 0 && lCount < 4)
-				{
-					//Log("Boneidx: %d Count %d Weight: %f\n",(int)*pBoneIdx,lCount, *pWeight);				
-					const cMatrixf &mtxTransform = mpMeshEntity->mvBoneMatrices[*pBoneIdx];
-
-					//Transform with the local movement of the bone.
-					MatrixFloatTransformAdd(pSkinPos,mtxTransform, pBindPos, *pWeight);
-
-					MatrixFloatRotateAdd(pSkinNormal,mtxTransform, pBindNormal, *pWeight);
-
-					MatrixFloatRotateAdd(pSkinTangent,mtxTransform, pBindTangent, *pWeight);
-
-					++pWeight; ++pBoneIdx; ++lCount;
-				}
-
-				pBindPos += lVtxStride;
-				pSkinPos += lVtxStride;
-
-				pBindNormal += 3;
-				pSkinNormal += 3;
-
-				pBindTangent += 4;
-				pSkinTangent += 4;
-			}
+#if defined(HPL2_ENABLE_PARALLEL_SKINNING)
+			cSkinningWorkerPool *pWorkerPool = NULL;
+			if(lVtxNum >= HPL2_SKINNING_PARALLEL_THRESHOLD)
+				pWorkerPool = GetSkinningWorkerPoolHolder().GetOrCreate();
+			if(lVtxNum < HPL2_SKINNING_PARALLEL_THRESHOLD ||
+			   pWorkerPool == NULL || !pWorkerPool->Run(skinningJob))
+#endif
+				SkinVerticesRange(skinningJob, 0, lVtxNum);
 
 			//No stencil shadows:
 			/*float *pSkinPosArray = mpDynVtxBuffer->GetArray(eVertexElementFlag_Position);
@@ -273,6 +504,7 @@ namespace hpl {
 
 			//Update buffer
 			mpDynVtxBuffer->UpdateData(eVertexElementFlag_Position | eVertexElementFlag_Normal | eVertexElementFlag_Texture1,false);
+			mlLastSkinningGeneration = mpMeshEntity->mlBoneMatricesGeneration;
 			
 			//No stencil shadows:
 			/*if(mpMeshEntity->GetRenderFlagBit(eRenderableFlag_ShadowCaster))

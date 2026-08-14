@@ -71,6 +71,9 @@ namespace hpl {
 		mpMeshCreator = NULL;
 		mpTextureCreator = NULL;
 		mpDecalCreator = NULL;
+
+		mbScreenIsSetup = false;
+		mbCurrentFullscreen = false;
 	}
 
 	//-----------------------------------------------------------------------
@@ -148,6 +151,9 @@ namespace hpl {
 			mpLowLevelGraphics->Init(alWidth,alHeight,alDisplay,alBpp,abFullscreen,alMultisampling,aGpuProgramFormat,asWindowCaption,
 									avWindowPos);
 			mbScreenIsSetup = true;
+			mCurrentVideoMode = cVideoMode(alDisplay,
+				mpLowLevelGraphics->GetScreenSizeInt(), alBpp, -1);
+			mbCurrentFullscreen = mpLowLevelGraphics->GetFullscreenModeActive();
 		}
 		else
 		{
@@ -242,14 +248,214 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	void cGraphics::ReloadRendererData()
+	bool cGraphics::SetDisplayMode(const cVideoMode& aVideoMode, bool abFullscreen)
 	{
+		if(mbScreenIsSetup == false)
+		{
+			Error("Cannot change display mode because the screen is not initialized.\n");
+			return false;
+		}
+
+		const cVector2l vOldScreenSize = mpLowLevelGraphics->GetScreenSizeInt();
+		const cVideoMode oldVideoMode(mCurrentVideoMode.mlDisplay, vOldScreenSize,
+			mCurrentVideoMode.mlBitsPerPixel, mCurrentVideoMode.mlRefreshRate);
+		const bool bOldFullscreen = mpLowLevelGraphics->GetFullscreenModeActive();
+
+		// Display transitions and renderer target destruction must never overlap
+		// GPU work submitted for the previous frame.
+		// Framebuffer implementations perform post-bind work when they are
+		// unbound. Do that while the old target is still alive so the low-level
+		// backend cannot retain a dangling current-framebuffer pointer.
+		mpLowLevelGraphics->SetCurrentFrameBuffer(NULL);
+		mpLowLevelGraphics->WaitAndFinishRendering();
+		if(mpLowLevelGraphics->SetDisplayMode(aVideoMode, abFullscreen) == false)
+		{
+			// Backends roll the SDL/WSI transition back before reporting failure.
+			// If the compositor rejected both the request and the exact rollback,
+			// however, it may have selected a safe fallback window with a different
+			// drawable. Keep upper render targets synchronized with that observable
+			// state even though the requested mode itself failed.
+			const cVector2l vFallbackSize = mpLowLevelGraphics->GetScreenSizeInt();
+			const bool bFallbackFullscreen =
+				mpLowLevelGraphics->GetFullscreenModeActive();
+			if(vFallbackSize.x > 0 && vFallbackSize.y > 0 &&
+			   (vFallbackSize != vOldScreenSize ||
+				bFallbackFullscreen != bOldFullscreen))
+			{
+				mCurrentVideoMode = cVideoMode(oldVideoMode.mlDisplay,
+					vFallbackSize, oldVideoMode.mlBitsPerPixel,
+					oldVideoMode.mlRefreshRate);
+				mbCurrentFullscreen = bFallbackFullscreen;
+				if(vFallbackSize != vOldScreenSize)
+				{
+					std::vector<bool> vFallbackRenderers;
+					if(!ReloadRendererData(vFallbackRenderers, true))
+						Error("Could not rebuild renderer data for the fallback drawable.\n");
+				}
+				Warning("Display-mode rollback selected fallback drawable %dx%d (%s).\n",
+					vFallbackSize.x, vFallbackSize.y,
+					bFallbackFullscreen ? "fullscreen" : "windowed");
+			}
+			Error("Could not change display mode to %dx%d on display %d (%s).\n",
+				aVideoMode.mvScreenSize.x, aVideoMode.mvScreenSize.y,
+				aVideoMode.mlDisplay, abFullscreen ? "fullscreen" : "windowed");
+			return false;
+		}
+
+		const cVector2l vNewScreenSize = mpLowLevelGraphics->GetScreenSizeInt();
+		if(vNewScreenSize.x <= 0 || vNewScreenSize.y <= 0)
+		{
+			Error("Display mode change returned an invalid drawable size %dx%d; "
+				"attempting to restore the previous mode.\n",
+				vNewScreenSize.x, vNewScreenSize.y);
+			mpLowLevelGraphics->WaitAndFinishRendering();
+			if(mpLowLevelGraphics->SetDisplayMode(oldVideoMode, bOldFullscreen) == false)
+				Error("Could not restore the previous display mode after an invalid resize.\n");
+			return false;
+		}
+
+		mCurrentVideoMode = cVideoMode(aVideoMode.mlDisplay, vNewScreenSize,
+			aVideoMode.mlBitsPerPixel, aVideoMode.mlRefreshRate);
+		mbCurrentFullscreen = mpLowLevelGraphics->GetFullscreenModeActive();
+
+		// A fullscreen/window-state-only transition does not invalidate any
+		// engine-owned render target.
+		if(vNewScreenSize == vOldScreenSize)
+			return true;
+
+		std::vector<bool> vLoadedRenderers;
+		if(ReloadRendererData(vLoadedRenderers, true))
+		{
+			Log("Display mode changed to drawable size %dx%d (%s).\n",
+				vNewScreenSize.x, vNewScreenSize.y,
+				mbCurrentFullscreen ? "fullscreen" : "windowed");
+			return true;
+		}
+
+		Error("Could not rebuild renderer data for drawable size %dx%d; "
+			"attempting to restore the previous display mode.\n",
+			vNewScreenSize.x, vNewScreenSize.y);
+
+		mpLowLevelGraphics->WaitAndFinishRendering();
+		const bool bModeRestored =
+			mpLowLevelGraphics->SetDisplayMode(oldVideoMode, bOldFullscreen);
+
+		// Fully loaded renderers may be destroyed safely. The renderer which
+		// reported failure can contain a partial allocation, so retry its LoadData
+		// in place instead of calling DestroyData on stale, uninitialized fields.
+		for(size_t i=0; i<mvRenderers.size(); ++i)
+		{
+			if(mvRenderers[i] && i < vLoadedRenderers.size() && vLoadedRenderers[i])
+				mvRenderers[i]->DestroyData();
+		}
+
+		if(bModeRestored)
+		{
+			mCurrentVideoMode = cVideoMode(oldVideoMode.mlDisplay,
+				mpLowLevelGraphics->GetScreenSizeInt(), oldVideoMode.mlBitsPerPixel,
+				oldVideoMode.mlRefreshRate);
+			mbCurrentFullscreen = mpLowLevelGraphics->GetFullscreenModeActive();
+		}
+		else
+		{
+			Error("Could not restore the previous low-level display mode; "
+				"recovering renderer data for the active drawable instead.\n");
+			mCurrentVideoMode = cVideoMode(aVideoMode.mlDisplay,
+				mpLowLevelGraphics->GetScreenSizeInt(), aVideoMode.mlBitsPerPixel,
+				aVideoMode.mlRefreshRate);
+			mbCurrentFullscreen = mpLowLevelGraphics->GetFullscreenModeActive();
+		}
+
+		std::vector<bool> vRecoveredRenderers;
+		if(ReloadRendererData(vRecoveredRenderers, false) == false)
+		{
+			Error("Renderer data recovery after the failed display mode change also failed.\n");
+		}
+
+		return false;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cGraphics::ReloadRendererData()
+	{
+		mpLowLevelGraphics->SetCurrentFrameBuffer(NULL);
+		mpLowLevelGraphics->WaitAndFinishRendering();
+		std::vector<bool> vLoadedRenderers;
+		return ReloadRendererData(vLoadedRenderers, true);
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cGraphics::ReloadRendererData(std::vector<bool>& avLoadedRenderers,
+		bool abDestroyExisting)
+	{
+		avLoadedRenderers.assign(mvRenderers.size(), false);
+
+		if(abDestroyExisting)
+		{
+			for(size_t i=0; i<mvRenderers.size(); ++i)
+			{
+				if(mvRenderers[i]) mvRenderers[i]->DestroyData();
+			}
+		}
+
+		RefreshRenderFunctionScreenSizes();
+
 		for(size_t i=0; i< mvRenderers.size(); ++i)
 		{
 			iRenderer *pRenderer = mvRenderers[i];
+			if(pRenderer == NULL) continue;
 
-			pRenderer->DestroyData();
-			pRenderer->LoadData();
+			if(pRenderer->LoadData() == false)
+			{
+				Error("Renderer #%d could not reload data for drawable size %dx%d.\n",
+					(int)i, mpLowLevelGraphics->GetScreenSizeInt().x,
+					mpLowLevelGraphics->GetScreenSizeInt().y);
+				return false;
+			}
+			avLoadedRenderers[i] = true;
+		}
+
+		RefreshPostEffectScreenResources();
+
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cGraphics::RefreshRenderFunctionScreenSizes()
+	{
+		for(size_t i=0; i<mvRenderers.size(); ++i)
+		{
+			if(mvRenderers[i])
+				mvRenderers[i]->SetupRenderFunctions(mpLowLevelGraphics);
+		}
+
+		for(tPostEffectCompositeListIt it = mlstPostEffectComposites.begin();
+			it != mlstPostEffectComposites.end(); ++it)
+		{
+			if(*it) (*it)->SetupRenderFunctions(mpLowLevelGraphics);
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cGraphics::RefreshPostEffectScreenResources()
+	{
+		// Keep old pooled frame buffers alive because game-side effects may still
+		// hold pointers to them. GetTempFrameBuffer reuses entries when returning
+		// to a previously visited drawable size.
+		for(tPostEffectCompositeListIt it = mlstPostEffectComposites.begin();
+			it != mlstPostEffectComposites.end(); ++it)
+		{
+			if(*it) (*it)->OnScreenSizeChanged();
+		}
+
+		for(tPostEffectListIt it = mlstPostEffects.begin();
+			it != mlstPostEffects.end(); ++it)
+		{
+			if(*it) (*it)->OnScreenSizeChanged();
 		}
 	}
 

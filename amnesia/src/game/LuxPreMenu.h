@@ -106,6 +106,7 @@ public:
 	~cLuxPreMenu();
 
 	void Update(float afTimeStep);
+	void OnScreenSizeChanged();
 
 	void OnEnterContainer(const tString& asOldContainer);
 	void OnLeaveContainer(const tString& asNewContainer);

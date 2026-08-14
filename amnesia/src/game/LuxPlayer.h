@@ -298,6 +298,7 @@ private:
 
 	void UpdateHeadPosAdd(float afTimeStep);
 	void UpdateCamera(float afTimeStep);
+	void ApplyCameraProjection();
 	void UpdateTerror(float afTimeStep);
 	void UpdateLean(float afTimeStep);
 	void UpdateFocusText(float afTimeStep);

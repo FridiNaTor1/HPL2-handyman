@@ -231,6 +231,7 @@ namespace hpl {
 		
 		bool mbBoneMatricesNeedUpdate;
 		int mlBoneMatricesTransformCount;
+		unsigned int mlBoneMatricesGeneration;
 
 		cMatrixf m_mtxInvWorldMatrix;
 		int mlInvWorldMatrixTransformCount;

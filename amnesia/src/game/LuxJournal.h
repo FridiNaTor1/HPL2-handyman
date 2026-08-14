@@ -147,6 +147,7 @@ public:
 
 	void OnStart();
 	void Reset();
+	void OnScreenSizeChanged();
 
 	void OnGameStart();
 

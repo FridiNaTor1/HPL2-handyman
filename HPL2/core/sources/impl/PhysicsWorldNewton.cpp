@@ -51,8 +51,11 @@ namespace hpl {
 	cPhysicsWorldNewton::cPhysicsWorldNewton()
 		: iPhysicsWorld()
 	{
-		//mpNewtonWorld = NewtonCreate();
+		#if NEWTON_MAJOR_VERSION > 2 || (NEWTON_MAJOR_VERSION == 2 && NEWTON_MINOR_VERSION >= 31)
+		mpNewtonWorld = NewtonCreate();
+		#else
 		mpNewtonWorld = NewtonCreate(NULL, NULL);
+		#endif
 
 		if(mpNewtonWorld==NULL){
 			Warning("Couldn't create newton world!\n");
@@ -386,19 +389,30 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	#if NEWTON_MAJOR_VERSION > 2 || (NEWTON_MAJOR_VERSION == 2 && NEWTON_MINOR_VERSION >= 31)
+	static void AddNewtonBodyToVector(const NewtonBody* apNewtonBody, void* apUserData)
+	{
+		std::vector<iPhysicsBody*> *pBodyVec = static_cast<std::vector<iPhysicsBody*>*>(apUserData);
+		cPhysicsBodyNewton* pBody = (cPhysicsBodyNewton*) NewtonBodyGetUserData(apNewtonBody);
+		pBodyVec->push_back(pBody);
+	}
+	#else
 	static std::vector<iPhysicsBody*> *gpBodyVec;
-	static void AddNewtonBodyToVector(const NewtonBody* apNewtonBody)//, void* userData)
+	static void AddNewtonBodyToVector(const NewtonBody* apNewtonBody)
 	{
 		cPhysicsBodyNewton* pBody = (cPhysicsBodyNewton*) NewtonBodyGetUserData(apNewtonBody);
 		gpBodyVec->push_back(pBody);
 	}
+	#endif
 
 	void cPhysicsWorldNewton::GetBodiesInBV(cBoundingVolume *apBV, std::vector<iPhysicsBody*> *apBodyVec)
 	{
+		#if NEWTON_MAJOR_VERSION > 2 || (NEWTON_MAJOR_VERSION == 2 && NEWTON_MINOR_VERSION >= 31)
+		NewtonWorldForEachBodyInAABBDo(mpNewtonWorld,apBV->GetMin().v, apBV->GetMax().v,AddNewtonBodyToVector, apBodyVec);
+		#else
 		gpBodyVec = apBodyVec;
-
-		//NewtonWorldForEachBodyInAABBDo(mpNewtonWorld,apBV->GetMin().v, apBV->GetMax().v,AddNewtonBodyToVector, NULL);
 		NewtonWorldForEachBodyInAABBDo(mpNewtonWorld,apBV->GetMin().v, apBV->GetMax().v,AddNewtonBodyToVector);
+		#endif
 	}
 	
 	//-----------------------------------------------------------------------

@@ -110,6 +110,7 @@ namespace hpl {
 		void GetParams(iPostEffectParams *apDestParams);
 
 		virtual void Reset(){}
+		virtual void OnScreenSizeChanged(){}
 
 	protected:
 		virtual void OnSetActive(bool abX){}

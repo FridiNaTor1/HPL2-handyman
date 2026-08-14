@@ -13,8 +13,10 @@
 #include "impl/OcclusionQueryVulkan.h"
 
 #include "impl/LowLevelGraphicsVulkan.h"
+#include "impl/VulkanRenderTargetPolicy.h"
 #include "system/LowLevelSystem.h"
 
+#include <cassert>
 #include <limits.h>
 #include <stdint.h>
 #include <string.h>
@@ -25,6 +27,7 @@ namespace hpl {
 		: mpVulkanGraphics(apLowLevelGraphics),
 		  mQueryPool(VK_NULL_HANDLE),
 		  mlLastSampleCount(0),
+		  mlEndSubmissionGeneration(0),
 		  mbActive(false),
 		  mbHasPendingResult(false),
 		  mbResultsAreFetched(true)
@@ -71,7 +74,7 @@ namespace hpl {
 		// Device idle does not submit a command buffer that is still being
 		// recorded. Submit any ended query before destroying the referenced pool.
 		if(mbHasPendingResult)
-			mpVulkanGraphics->FlushRendering();
+			mpVulkanGraphics->SubmitFrameCommandsAndWait();
 
 		mpVulkanGraphics->WaitDeviceIdle();
 		const VkDevice device = mpVulkanGraphics->GetVulkanDevice();
@@ -153,6 +156,8 @@ namespace hpl {
 		vkCmdEndQuery(commandBuffer, mQueryPool, 0);
 		mbActive = false;
 		mbHasPendingResult = true;
+		mlEndSubmissionGeneration =
+			mpVulkanGraphics->GetVulkanSubmissionGeneration();
 	}
 
 	bool cOcclusionQueryVulkan::FetchResults()
@@ -168,9 +173,18 @@ namespace hpl {
 		if(mbActive || !mbHasPendingResult)
 			return false;
 
-		// Record any deferred query draw, but never wait here. The legacy callers
-		// which require a blocking result already poll this method explicitly.
+		// A reused pool can still expose the previous use's available=1 until the
+		// queued reset/end executes. Never inspect host availability while the End
+		// recorded above belongs to the current, unsubmitted completion epoch.
 		mpVulkanGraphics->FlushRendering();
+		if(VulkanQueryEndNeedsSubmission(
+			mpVulkanGraphics->GetVulkanSubmissionGeneration(),
+			mlEndSubmissionGeneration))
+		{
+			if(!mpVulkanGraphics->SubmitFrameCommandsAndWait()) return false;
+			assert(mpVulkanGraphics->GetVulkanSubmissionGeneration() !=
+				mlEndSubmissionGeneration);
+		}
 
 		struct cQueryResult
 		{
@@ -178,10 +192,24 @@ namespace hpl {
 			uint64_t mlAvailable;
 		} queryResult = { 0, 0 };
 
-		const VkResult result = vkGetQueryPoolResults(
+		VkResult result = vkGetQueryPoolResults(
 			mpVulkanGraphics->GetVulkanDevice(), mQueryPool, 0, 1,
 			sizeof(queryResult), &queryResult, sizeof(queryResult),
 			VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+
+		if(result == VK_NOT_READY || queryResult.mlAvailable == 0)
+		{
+			// HPL has both opportunistic and synchronously-polled query consumers.
+			// One explicit submit/wait makes every query already recorded in this
+			// batch available; later FetchResults calls avoid another queue stall.
+			if(!mpVulkanGraphics->SubmitFrameCommandsAndWait()) return false;
+			queryResult.mlSamples = 0;
+			queryResult.mlAvailable = 0;
+			result = vkGetQueryPoolResults(
+				mpVulkanGraphics->GetVulkanDevice(), mQueryPool, 0, 1,
+				sizeof(queryResult), &queryResult, sizeof(queryResult),
+				VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+		}
 
 		if(result == VK_NOT_READY || queryResult.mlAvailable == 0)
 			return false;

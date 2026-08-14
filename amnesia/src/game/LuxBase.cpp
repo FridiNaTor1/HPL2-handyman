@@ -272,6 +272,24 @@ static float LuxCalcUltrawidePaniniEdgeDerivative(float afTangentHalfHorizontal,
 
 //-----------------------------------------------------------------------
 
+static float LuxCalcUltrawidePaniniEdge(float afTangentHalfHorizontal,
+	float afDistance)
+{
+	if(afTangentHalfHorizontal <= 0.0f)
+		return 0.0f;
+	if(afDistance <= 0.0f)
+		return afTangentHalfHorizontal;
+
+	const float fThetaMax = atan(afTangentHalfHorizontal);
+	const float fDenominator = afDistance + cos(fThetaMax);
+	if(fDenominator <= 0.0f)
+		return afTangentHalfHorizontal;
+
+	return (afDistance + 1.0f) * sin(fThetaMax) / fDenominator;
+}
+
+//-----------------------------------------------------------------------
+
 float LuxCalcUltrawidePaniniDistance(float afPhysicalAspect,
 	float afTangentHalfHorizontal)
 {
@@ -279,8 +297,8 @@ float LuxCalcUltrawidePaniniDistance(float afPhysicalAspect,
 	const float fFullAspect = 32.0f / 9.0f;
 	if(afPhysicalAspect <= fStartAspect || afPhysicalAspect <= 0)
 		return 0.0f;
-	if(gpBase != NULL && gpBase->mpMainConfig != NULL &&
-		gpBase->mpMainConfig->GetBool("Graphics", "UltrawideProjection", true) == false)
+	if(gpBase == NULL || gpBase->mpMainConfig == NULL ||
+		gpBase->mpMainConfig->GetBool("Graphics", "UltrawideProjection", false) == false)
 	{
 		return 0.0f;
 	}
@@ -289,18 +307,17 @@ float LuxCalcUltrawidePaniniDistance(float afPhysicalAspect,
 	fT = cMath::Clamp(fT, 0.0f, 1.0f);
 	// Smoothstep avoids a visible projection slope change when crossing 21:9.
 	fT = fT * fT * (3.0f - 2.0f * fT);
-	float fStrength = 1.0f;
-	if(gpBase != NULL && gpBase->mpMainConfig != NULL)
-		fStrength = gpBase->mpMainConfig->GetFloat(
-			"Graphics", "UltrawideProjectionStrength", fStrength);
+	float fStrength = gpBase->mpMainConfig->GetFloat(
+		"Graphics", "UltrawideProjectionStrength", 1.0f);
 	fStrength = cMath::Clamp(fStrength, 0.0f, 1.0f);
 	float fDistance = 0.1f * fT * fStrength;
 	if(fDistance <= 0.0f || afTangentHalfHorizontal <= 0.0f)
 		return 0.0f;
 
-	// Above approximately 8:1, holding d=0.1 would over-compress the final
-	// pixels. Binary-search the largest safe d; this also protects unusual
-	// scripted aspect/FOV combinations at otherwise conventional resolutions.
+	// On exceptionally wide or strongly scripted projections, holding d=0.1
+	// would over-compress the final pixels. Binary-search the largest safe d;
+	// this also protects unusual scripted aspect/FOV combinations at otherwise
+	// conventional resolutions.
 	if(LuxCalcUltrawidePaniniEdgeDerivative(
 		afTangentHalfHorizontal, fDistance) < 0.65f)
 	{
@@ -318,6 +335,82 @@ float LuxCalcUltrawidePaniniDistance(float afPhysicalAspect,
 		fDistance = fLow;
 	}
 	return fDistance;
+}
+
+//-----------------------------------------------------------------------
+
+float LuxCalcUltrawideCompensatedFOV(float afVerticalFOV,
+	float afPhysicalAspect, float afCameraAspect)
+{
+	const float fStartAspect = 21.0f / 9.0f;
+	if(afVerticalFOV <= 0.0f || afPhysicalAspect <= fStartAspect ||
+		afCameraAspect <= 0.0f || gpBase == NULL || gpBase->mpMainConfig == NULL)
+	{
+		return afVerticalFOV;
+	}
+
+	float fCompensation = gpBase->mpMainConfig->GetFloat(
+		"Graphics", "UltrawideFOVCompensation", 0.5f);
+	fCompensation = cMath::Clamp(fCompensation, 0.0f, 1.0f);
+	if(fCompensation <= 0.0f)
+		return afVerticalFOV;
+
+	const float fTangentHalfHorizontal =
+		afCameraAspect * tan(afVerticalFOV * 0.5f);
+	if(fTangentHalfHorizontal <= 0.0f)
+		return afVerticalFOV;
+
+	const float fDistance = LuxCalcUltrawidePaniniDistance(
+		afPhysicalAspect, fTangentHalfHorizontal);
+	if(fDistance <= 0.0f)
+		return afVerticalFOV;
+
+	// The endpoint-normalized Panini pass changes the center tangent scale
+	// from the authored tangent to the unnormalized Panini edge. Interpolate
+	// those final effective tangents, then find the rectilinear camera tangent
+	// that produces the requested result. Recomputing distance while searching
+	// also respects the exceptionally-wide edge-derivative safety taper.
+	const float fBasePaniniEdge = LuxCalcUltrawidePaniniEdge(
+		fTangentHalfHorizontal, fDistance);
+	const float fWantedPaniniEdge = fBasePaniniEdge +
+		(fTangentHalfHorizontal - fBasePaniniEdge) * fCompensation;
+	if(fWantedPaniniEdge <= fBasePaniniEdge)
+		return afVerticalFOV;
+
+	// Keep the rectilinear horizontal half-angle away from 90 degrees, where
+	// perspective projection and tan() diverge. Projections already beyond this
+	// limit retain their authored FOV instead of being made less stable.
+	const float fMaximumTangentHalfHorizontal = tan(cMath::ToRad(89.0f));
+	if(fTangentHalfHorizontal >= fMaximumTangentHalfHorizontal)
+		return afVerticalFOV;
+
+	float fLow = fTangentHalfHorizontal;
+	float fHigh = cMath::Min(fMaximumTangentHalfHorizontal,
+		cMath::Max(fLow * 1.25f, fLow + 0.01f));
+	float fHighEdge = LuxCalcUltrawidePaniniEdge(fHigh,
+		LuxCalcUltrawidePaniniDistance(afPhysicalAspect, fHigh));
+	for(int i = 0; i < 12 && fHighEdge < fWantedPaniniEdge &&
+		fHigh < fMaximumTangentHalfHorizontal; ++i)
+	{
+		fHigh = cMath::Min(fMaximumTangentHalfHorizontal, fHigh * 1.5f);
+		fHighEdge = LuxCalcUltrawidePaniniEdge(fHigh,
+			LuxCalcUltrawidePaniniDistance(afPhysicalAspect, fHigh));
+	}
+	if(fHighEdge < fWantedPaniniEdge)
+		return afVerticalFOV;
+
+	for(int i = 0; i < 16; ++i)
+	{
+		const float fMiddle = (fLow + fHigh) * 0.5f;
+		const float fMiddleEdge = LuxCalcUltrawidePaniniEdge(fMiddle,
+			LuxCalcUltrawidePaniniDistance(afPhysicalAspect, fMiddle));
+		if(fMiddleEdge < fWantedPaniniEdge)
+			fLow = fMiddle;
+		else
+			fHigh = fMiddle;
+	}
+
+	return 2.0f * atan(((fLow + fHigh) * 0.5f) / afCameraAspect);
 }
 
 //-----------------------------------------------------------------------
@@ -724,6 +817,17 @@ void cLuxBase::RunModuleMessage(eLuxUpdateableMessage aMessage, void * apData)
 
 		pModule->LuxRunMessage(aMessage, apData);
 	}
+}
+
+void cLuxBase::OnScreenSizeChanged()
+{
+	mvHudVirtualCenterSize = cVector2f(800, 600);
+	LuxCalcGuiSetScreenOffset(mvHudVirtualCenterSize, mvHudVirtualSize, mvHudVirtualOffset);
+	mvHudVirtualStartPos = cVector3f(-mvHudVirtualOffset.x, -mvHudVirtualOffset.y, 0);
+	if(mpGameHudSet)
+		mpGameHudSet->SetVirtualSize(mvHudVirtualSize, -1000, 1000, mvHudVirtualOffset);
+
+	RunModuleMessage(eLuxUpdateableMessage_OnScreenSizeChanged, NULL);
 }
 
 bool cLuxBase::StartGame(const tString& asFile, const tString& asFolder, const tString& asStartPos)

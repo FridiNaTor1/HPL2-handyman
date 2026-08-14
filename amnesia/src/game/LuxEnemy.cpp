@@ -1415,7 +1415,7 @@ void iLuxEnemy::UpdateCanSeePlayer(float afTimeStep)
 	// Check range
 	float fMaxRange = mfSightRange;
 
-	if(bLanternOn) mfSightRange *= 1.5f;
+	if(bLanternOn) fMaxRange *= 1.5f;
 	
 	if(bLanternOn==false && pPlayer->GetHelperLightLevel()->GetNormalLightLevel() < mfPlayerInDarknessLightLevel && pPlayer->GetAvgSpeed() < 0.05f && 
 		mbSkipVisibilityRangeHandicaps==false)
@@ -1684,6 +1684,7 @@ void iLuxEnemy::UpdateDarknessGlow(float afTimeStep)
 	if(mfDarknessGlowUpdateCount > 0)
 	{
 		mfDarknessGlowUpdateCount -=afTimeStep;
+		if(mfDarknessGlowUpdateCount > 0) return;
 	}
 	mfDarknessGlowUpdateCount = 0.3f;
 
@@ -2761,4 +2762,3 @@ void iLuxEnemy::SetupSaveData(iLuxEntity_SaveData *apSaveData)
 }
 
 //-----------------------------------------------------------------------
-

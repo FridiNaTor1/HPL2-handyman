@@ -44,6 +44,7 @@ namespace hpl {
 		cLowLevelGraphicsVulkan* mpVulkanGraphics;
 		VkQueryPool mQueryPool;
 		unsigned int mlLastSampleCount;
+		uint64_t mlEndSubmissionGeneration;
 		bool mbActive;
 		bool mbHasPendingResult;
 		bool mbResultsAreFetched;

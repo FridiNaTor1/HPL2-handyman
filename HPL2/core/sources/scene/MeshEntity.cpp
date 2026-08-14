@@ -85,6 +85,7 @@ namespace hpl {
 
 		mlInvWorldMatrixTransformCount = -1;
 		mlBoneMatricesTransformCount = -1;
+		mlBoneMatricesGeneration = 0;
 
 		mbBoneMatricesNeedUpdate = true;
 
@@ -1101,6 +1102,8 @@ namespace hpl {
 		for(size_t i=0; i< mvSubMeshes.size(); ++i)
 		{
 			mvSubMeshes[i]->mbGraphicsUpdated = false;
+			// Force one upload even if the reset happens between fixed updates.
+			mvSubMeshes[i]->mlLastSkinningGeneration = mlBoneMatricesGeneration - 1;
 		}
 		mbUpdatedBones = false;
 	}
@@ -1201,6 +1204,12 @@ namespace hpl {
 				
 				mvBoneMatrices[i] = cMath::MatrixMul(mtxLocal,pBone->GetInvWorldTransform());
 			}
+
+			// Each submesh remembers which pose it has already skinned. A render
+			// loop may run several times between 60 Hz logic updates, so changing
+			// this only when the matrices change avoids repeating all CPU skinning
+			// and dynamic-buffer uploads for identical poses.
+			++mlBoneMatricesGeneration;
 		}
 	}
 

@@ -151,6 +151,7 @@ private:
 	cWidgetComboBox *mpCBResolution;
 	cWidgetCheckBox *mpChBFullScreen;
 	cWidgetCheckBox *mpChBVSync;
+	cWidgetCheckBox *mpChBLimitFPS;
 //	cWidgetCheckBox *mpChBAdaptiveVSync;
 
 	cWidgetComboBox *mpCBTextureSizeLevel;

@@ -3,18 +3,22 @@ project(HPL2)
 
 #set(TARGET HPL2 PROPERTY CXX_STANDARD 98)
 
-# HPL2 is not compliant with C++ ISO
-add_compile_options(-fpermissive)
+# HPL2 is not compliant with strict ISO C++ mode.  GCC (including MinGW-w64)
+# needs -fpermissive; MSVC has no equivalent flag with that spelling.
+if(NOT MSVC)
+    add_compile_options(-fpermissive)
+endif()
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(BoilerPlate)
 
 set(HPL2_VERSION_MAJOR 2)
 set(HPL2_VERSION_MINOR 0)
-#if(IS_APPLE_64)
-set(BIN_LIBROOT "${PLATFORM_PREFIX}64")
-#else()
-#    set(BIN_LIBROOT ${PLATFORM_PREFIX})
-#endif()
+if(WIN32)
+    # BoilerPlate already distinguishes win32 from win64.
+    set(BIN_LIBROOT "${PLATFORM_PREFIX}")
+else()
+    set(BIN_LIBROOT "${PLATFORM_PREFIX}64")
+endif()
 
 set(DEP_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../dependencies/lib/${BIN_LIBROOT}")
 set(DEP_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../dependencies/include")
@@ -42,17 +46,41 @@ ELSEIF(LINUX)
     SET(PRIVATE_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../dependencies CACHE PATH "")
 ENDIF()
 
-add_compile_options(-L${PRIVATE_LIB_DIR}/${PRIVATE_LIB_SUFFIX})
+if(PRIVATE_LIB_DIR AND PRIVATE_LIB_SUFFIX)
+    add_link_options(-L${PRIVATE_LIB_DIR}/${PRIVATE_LIB_SUFFIX})
+endif()
 
 OPTION(USE_SDL2 "Use SDL2 instead of SDL1.2" ON)
+OPTION(HPL2_BUILD_TOOLS "Configure the HPL2 editor and viewer targets" ON)
+OPTION(HPL2_ENABLE_UPDATE_TIMING
+    "Keep the detailed per-update timing instrumentation in optimized builds"
+    OFF)
+OPTION(HPL2_ENABLE_PARALLEL_SKINNING
+    "Use persistent worker threads for CPU software skinning"
+    ON)
 
-IF(LINUX)
+if(WIN32)
+    set(HPL2_BUILD_LEGACY_DEPENDENCIES_DEFAULT ON)
+else()
+    set(HPL2_BUILD_LEGACY_DEPENDENCIES_DEFAULT OFF)
+endif()
+OPTION(HPL2_BUILD_LEGACY_DEPENDENCIES
+    "Build the matching 64-bit Newton 2.31 and AngelScript 2.19.2 sources"
+    ${HPL2_BUILD_LEGACY_DEPENDENCIES_DEFAULT})
+set(HPL2_LEGACY_DEPENDENCIES_URL
+    "https://github.com/OSS-Cosmic/AmnesiaTheDarkDescent/archive/bf41f7e0ad10ae9b6273edd57a65cc0a4bf04d3f.tar.gz"
+    CACHE STRING "Pinned source archive containing legacy Newton and AngelScript")
+set(HPL2_LEGACY_DEPENDENCIES_SHA256
+    "4ff6b57ddd81cad5223f32a378ae898b714ebf64e32023c3dca22de523eb7c3e"
+    CACHE STRING "SHA-256 for HPL2_LEGACY_DEPENDENCIES_URL")
+
+IF(LINUX OR WIN32)
     OPTION(HPL2_ENABLE_VULKAN "Build the native Vulkan graphics backend" ON)
 ELSE()
     SET(HPL2_ENABLE_VULKAN OFF)
 ENDIF()
 
-IF(LINUX)
+IF(LINUX OR WIN32)
     OPTION(HPL2_USE_SYSTEM_SDL2 "Use the system SDL2 instead of the bundled Linux SDL2" ON)
 ELSE()
     SET(HPL2_USE_SYSTEM_SDL2 OFF)
@@ -66,7 +94,7 @@ IF(HPL2_ENABLE_VULKAN AND (NOT USE_SDL2 OR NOT HPL2_USE_SYSTEM_SDL2))
     MESSAGE(FATAL_ERROR "HPL2_ENABLE_VULKAN requires USE_SDL2=ON and HPL2_USE_SYSTEM_SDL2=ON (the bundled SDL predates Vulkan/Wayland support)")
 ENDIF()
 
-IF(LINUX AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
+IF((LINUX OR WIN32) AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
     # The bundled SDL 2.0.4 only contains the X11 video backend. Prefer a
     # current distribution SDL for native Wayland support, while keeping the
     # old library available through HPL2_USE_SYSTEM_SDL2=OFF.
@@ -97,7 +125,7 @@ ENDIF()
 # OALWrapper normally resolves SDL from the bundled dependency directory. Its
 # public build variables predate imported CMake targets, so seed those names
 # here to make the system-SDL choice apply consistently to the wrapper too.
-IF(LINUX AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
+IF((LINUX OR WIN32) AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
     SET(SDL_LIBRARY ${HPL2_SDL2_LINK_TARGET})
     SET(SDL_INCLUDE_DIR ${HPL2_SDL2_INCLUDE_DIRS})
 ENDIF()
@@ -107,6 +135,8 @@ SET(HPL2_DEFINES
     PUBLIC $<$<BOOL:${USE_SDL2}>:USE_SDL2>
     PUBLIC $<$<BOOL:${HPL2_USE_SYSTEM_SDL2}>:HPL2_USE_SYSTEM_SDL2>
     PUBLIC $<$<BOOL:${HPL2_ENABLE_VULKAN}>:HPL2_ENABLE_VULKAN>
+    PUBLIC $<$<BOOL:${HPL2_ENABLE_UPDATE_TIMING}>:HPL2_ENABLE_UPDATE_TIMING>
+    PRIVATE $<$<BOOL:${HPL2_ENABLE_PARALLEL_SKINNING}>:HPL2_ENABLE_PARALLEL_SKINNING>
 )
 
 add_definitions(
@@ -220,8 +250,20 @@ file(GLOB impl_sources RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
 
 IF(HPL2_ENABLE_VULKAN)
     FIND_PACKAGE(Vulkan 1.3 REQUIRED)
-    FIND_PACKAGE(PkgConfig REQUIRED)
-    PKG_CHECK_MODULES(HPL2_SHADERC REQUIRED IMPORTED_TARGET shaderc)
+    IF(WIN32)
+        FIND_PATH(HPL2_SHADERC_INCLUDE_DIR shaderc/shaderc.hpp REQUIRED)
+        FIND_LIBRARY(HPL2_SHADERC_LIBRARY
+            NAMES shaderc_combined shaderc_shared shaderc REQUIRED)
+        ADD_LIBRARY(HPL2Shaderc UNKNOWN IMPORTED)
+        SET_TARGET_PROPERTIES(HPL2Shaderc PROPERTIES
+            IMPORTED_LOCATION "${HPL2_SHADERC_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${HPL2_SHADERC_INCLUDE_DIR}")
+        SET(HPL2_SHADERC_LINK_TARGET HPL2Shaderc)
+    ELSE()
+        FIND_PACKAGE(PkgConfig REQUIRED)
+        PKG_CHECK_MODULES(HPL2_SHADERC REQUIRED IMPORTED_TARGET shaderc)
+        SET(HPL2_SHADERC_LINK_TARGET PkgConfig::HPL2_SHADERC)
+    ENDIF()
 
     LIST(APPEND impl_sources
         sources/impl/VulkanContext.cpp
@@ -254,6 +296,12 @@ ELSEIF(LINUX)
         sources/impl/PlatformUnix.cpp
         sources/impl/PlatformSDL.cpp
     )
+ELSEIF(WIN32)
+    LIST(APPEND impl_sources
+        sources/impl/PlatformWin32.cpp
+        sources/impl/MutexWin32.cpp
+        sources/impl/ThreadWin32.cpp
+    )
 ENDIF()
 
 # Setup buildID source
@@ -262,14 +310,19 @@ IF(APPLE)
     SET(BUILDID_SUFFIX MacOSX)
 ELSEIF(LINUX)
     SET(BUILDID_SUFFIX Linux)
+ELSEIF(WIN32)
+    SET(BUILDID_SUFFIX Win32)
 ELSE()
     message(FATAL_ERROR "Unknown platform")
 ENDIF()
 SET(BUILDID_SUFFIX ${BUILDID_SUFFIX} CACHE STRING "Build ID Suffix")
-find_file(BUILDID_BIN buildcounter.pl
-    PATHS ${CMAKE_CURRENT_SOURCE_DIR}
-    NO_DEFAULT_PATH
-)
+IF(NOT BUILDID_BIN OR BUILDID_BIN MATCHES "-NOTFOUND$")
+    SET(BUILDID_BIN "${CMAKE_CURRENT_SOURCE_DIR}/buildcounter.pl" CACHE FILEPATH
+        "Host-side build ID generator" FORCE)
+ENDIF()
+IF(NOT EXISTS "${BUILDID_BIN}")
+    MESSAGE(FATAL_ERROR "Build ID generator was not found: ${BUILDID_BIN}")
+ENDIF()
 mark_as_advanced(BUILDID_SUFFIX BUILDID_BIN)
 
 function(GenerateBuildID outvar idname includedir sourcedir)
@@ -320,14 +373,69 @@ source_group("Platform" REGULAR_EXPRESSION "\\/impl\\/Platform.+")
 
 # setup libs
 
-FindPrebuiltLibrary(NEWTON_LIBRARY Newton)
-FindPrebuiltLibrary(ANGELSCRIPT_LIBRARY angelscript)
+IF(HPL2_BUILD_LEGACY_DEPENDENCIES)
+    include(FetchContent)
+    SET(HPL2_LEGACY_PATCH_ARGS)
+    IF(MINGW)
+        # Newton 2.31 predates MinGW-w64: it selects both its MSVC SEH and GNU
+        # CPU-detection implementations when cross-compiling for Windows.
+        SET(HPL2_LEGACY_PATCH_ARGS
+            PATCH_COMMAND
+                ${CMAKE_COMMAND}
+                -DHPL2_LEGACY_SOURCE_DIR=<SOURCE_DIR>
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchLegacyDependenciesMinGW.cmake")
+    ENDIF()
+    FetchContent_Declare(hpl2_legacy_dependencies
+        URL "${HPL2_LEGACY_DEPENDENCIES_URL}"
+        URL_HASH "SHA256=${HPL2_LEGACY_DEPENDENCIES_SHA256}"
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        # Populate the pinned archive without adding its unrelated top-level
+        # engine. The two matching legacy libraries are added explicitly.
+        SOURCE_SUBDIR hpl2-dependency-sources-only
+        ${HPL2_LEGACY_PATCH_ARGS}
+    )
+    FetchContent_MakeAvailable(hpl2_legacy_dependencies)
+    add_subdirectory(
+        "${hpl2_legacy_dependencies_SOURCE_DIR}/external/Newton"
+        "${CMAKE_CURRENT_BINARY_DIR}/legacy/Newton" EXCLUDE_FROM_ALL)
+    add_subdirectory(
+        "${hpl2_legacy_dependencies_SOURCE_DIR}/external/AngelScript"
+        "${CMAKE_CURRENT_BINARY_DIR}/legacy/AngelScript" EXCLUDE_FROM_ALL)
+    IF(MINGW)
+        # These pinned 2009-era sources produce tens of thousands of warnings
+        # with current MinGW GCC. Keep project warnings readable.
+        TARGET_COMPILE_OPTIONS(Newton PRIVATE -w)
+        TARGET_COMPILE_OPTIONS(AngelScript PRIVATE -w)
+    ENDIF()
+    SET(NEWTON_LIBRARY Newton)
+    SET(ANGELSCRIPT_LIBRARY AngelScript)
+    SET(HPL2_LEGACY_INCLUDE_DIRS
+        "${hpl2_legacy_dependencies_SOURCE_DIR}/external/Newton/include"
+        "${hpl2_legacy_dependencies_SOURCE_DIR}/external/AngelScript/include")
+    LIST(PREPEND HPL2_INCLUDES PUBLIC ${HPL2_LEGACY_INCLUDE_DIRS})
+ELSE()
+    FindPrebuiltLibrary(NEWTON_LIBRARY Newton)
+    FindPrebuiltLibrary(ANGELSCRIPT_LIBRARY angelscript)
+ENDIF()
 # I was unable to source this one...
 #FindPrebuiltLibrary(FBX_LIBRARY fbxsdk-2012.2-static)
 #FindPrebuiltLibrary(FBX_LIBRARY fbxsdk-2013.3-static)
-FindPrebuiltLibrary(GLEW_LIBRARY GLEW)
-FindPrebuiltLibrary(THEORA_LIBRARY theora)
-FindPrebuiltLibrary(DEVIL_LIBRARY IL)
+IF(WIN32 AND HPL2_USE_SYSTEM_SDL2)
+    FIND_PACKAGE(GLEW REQUIRED)
+    IF(TARGET GLEW::GLEW)
+        SET(GLEW_LIBRARY GLEW::GLEW)
+    ELSE()
+        SET(GLEW_LIBRARY ${GLEW_LIBRARIES})
+    ENDIF()
+    FIND_LIBRARY(THEORA_LIBRARY NAMES theora libtheora REQUIRED)
+    FIND_PATH(HPL2_DEVIL_INCLUDE_DIR IL/il.h REQUIRED)
+    FIND_LIBRARY(DEVIL_LIBRARY NAMES DevIL IL libDevIL REQUIRED)
+    LIST(APPEND HPL2_INCLUDES PUBLIC ${HPL2_DEVIL_INCLUDE_DIR})
+ELSE()
+    FindPrebuiltLibrary(GLEW_LIBRARY GLEW)
+    FindPrebuiltLibrary(THEORA_LIBRARY theora)
+    FindPrebuiltLibrary(DEVIL_LIBRARY IL)
+ENDIF()
 
 find_package(OpenGL REQUIRED)
 # With modern CMake's GLVND preference, OPENGL_gl_LIBRARY is intentionally
@@ -360,8 +468,10 @@ add_library(HPL2 STATIC
     ${impl_sources}
 )
 
-# HPL2 is not compliant with C++ ISO
-add_compile_options(-fpermissive)
+# HPL2 is not compliant with strict ISO C++ mode.
+if(NOT MSVC)
+    add_compile_options(-fpermissive)
+endif()
 
 target_include_directories(HPL2
     ${HPL2_INCLUDES}
@@ -371,11 +481,23 @@ target_compile_definitions(HPL2
     ${HPL2_DEFINES}
 )
 
+if(HPL2_ENABLE_PARALLEL_SKINNING)
+    target_compile_features(HPL2 PRIVATE cxx_std_11)
+endif()
+
 if(LINUX)
     set(PLATFORM_LIBS
         binreloc
         pthread
         dl
+    )
+elseif(WIN32)
+    set(PLATFORM_LIBS
+        winmm
+        shell32
+        shlwapi
+        ole32
+        uuid
     )
 elseif(APPLE)
     FIND_LIBRARY(SC_LIBRARY SystemConfiguration)
@@ -403,7 +525,7 @@ target_link_libraries(HPL2
 )
 
 IF(HPL2_ENABLE_VULKAN)
-    target_link_libraries(HPL2 Vulkan::Vulkan PkgConfig::HPL2_SHADERC)
+    target_link_libraries(HPL2 Vulkan::Vulkan ${HPL2_SHADERC_LINK_TARGET})
 ENDIF()
 
 
@@ -464,4 +586,6 @@ IF(HPL2_ENABLE_VULKAN)
 ENDIF()
 
 add_subdirectory(../tests tests)
-add_subdirectory(../tools tools)
+IF(HPL2_BUILD_TOOLS)
+    add_subdirectory(../tools tools)
+ENDIF()

@@ -13,11 +13,13 @@
 #include "impl/VertexBufferVulkan.h"
 
 #include "impl/LowLevelGraphicsVulkan.h"
+#include "impl/VulkanRenderTargetPolicy.h"
 
 #include "math/Math.h"
 #include "system/LowLevelSystem.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -175,10 +177,8 @@ namespace hpl {
 		: iVertexBuffer(apLowLevelGraphics, aType, aDrawType, aUsageType,
 						alReserveVtxSize, alReserveIdxSize),
 		  mpVulkanGraphics(apLowLevelGraphics),
-		  mVertexBuffer(VK_NULL_HANDLE), mVertexMemory(VK_NULL_HANDLE),
-		  mlVertexBufferSize(0),
-		  mIndexBuffer(VK_NULL_HANDLE), mIndexMemory(VK_NULL_HANDLE),
-		  mlIndexBufferSize(0), mlVertexStride(0), mlUploadedVertexNum(0),
+		  mlVertexDataGeneration(0), mlIndexDataGeneration(0),
+		  mlVertexStride(0), mlUploadedVertexNum(0),
 		  mbHasShadowDouble(false), mbCompiled(false)
 	{
 		for(int i = 0; i < eVertexBufferElement_LastEnum; ++i)
@@ -195,6 +195,11 @@ namespace hpl {
 
 	cVertexBufferVulkan::~cVertexBufferVulkan()
 	{
+		// Destruction is rare. Finish both submitted and currently recorded uses;
+		// frequent UpdateData calls are handled by per-frame buffer renaming below.
+		if(mpVulkanGraphics != NULL &&
+		   mpVulkanGraphics->GetVulkanDevice() != VK_NULL_HANDLE)
+			mpVulkanGraphics->WaitDeviceIdle();
 		DestroyGpuBuffers();
 		STLDeleteAll(mvElementArrays);
 	}
@@ -398,14 +403,19 @@ namespace hpl {
 
 	bool cVertexBufferVulkan::Compile(tVertexCompileFlag aFlags)
 	{
+		if(mUsageType == eVertexBufferUsageType_Static &&
+		   !mvFrameBackings.empty() && mpVulkanGraphics != NULL)
+			mpVulkanGraphics->WaitDeviceIdle();
 		if((aFlags & eVertexCompileFlag_CreateTangents) != 0 && !CreateTangents())
 			return false;
 
-		if(!BuildInterleavedData() || !UploadVertexData() || !UploadIndexData())
+		if(!BuildInterleavedData())
 		{
 			mbCompiled = false;
 			return false;
 		}
+		MarkVertexDataUpdated();
+		MarkIndexDataUpdated();
 
 		mbCompiled = true;
 		return true;
@@ -413,11 +423,18 @@ namespace hpl {
 
 	void cVertexBufferVulkan::UpdateData(tVertexElementFlag aTypes, bool abIndices)
 	{
+		if((aTypes != 0 || abIndices) &&
+		   mUsageType == eVertexBufferUsageType_Static &&
+		   !mvFrameBackings.empty() && mpVulkanGraphics != NULL)
+			mpVulkanGraphics->WaitDeviceIdle();
 		bool bSuccess = true;
 		if(aTypes != 0)
-			bSuccess = BuildInterleavedData() && UploadVertexData();
+		{
+			bSuccess = BuildInterleavedData();
+			if(bSuccess) MarkVertexDataUpdated();
+		}
 		if(abIndices)
-			bSuccess = UploadIndexData() && bSuccess;
+			MarkIndexDataUpdated();
 
 		if(!bSuccess)
 		{
@@ -560,20 +577,32 @@ namespace hpl {
 		return true;
 	}
 
+	void cVertexBufferVulkan::MarkVertexDataUpdated()
+	{
+		++mlVertexDataGeneration;
+		if(mlVertexDataGeneration == 0) ++mlVertexDataGeneration;
+	}
+
+	void cVertexBufferVulkan::MarkIndexDataUpdated()
+	{
+		++mlIndexDataGeneration;
+		if(mlIndexDataGeneration == 0) ++mlIndexDataGeneration;
+	}
+
 	bool cVertexBufferVulkan::CreateOrResizeBuffer(
 		VkDeviceSize alSize, VkBufferUsageFlags aUsage,
-		VkBuffer& aBuffer, VkDeviceMemory& aMemory, VkDeviceSize& alAllocatedSize)
+		cGpuBufferAllocation& aAllocation)
 	{
 		if(alSize == 0)
 		{
-			DestroyBuffer(aBuffer, aMemory, alAllocatedSize);
+			DestroyBuffer(aAllocation);
 			return true;
 		}
-		if(aBuffer != VK_NULL_HANDLE && aMemory != VK_NULL_HANDLE &&
-		   alAllocatedSize == alSize)
+		if(aAllocation.mBuffer != VK_NULL_HANDLE &&
+		   aAllocation.mMemory != VK_NULL_HANDLE && aAllocation.mlSize == alSize)
 			return true;
 
-		DestroyBuffer(aBuffer, aMemory, alAllocatedSize);
+		DestroyBuffer(aAllocation);
 		if(mpVulkanGraphics == NULL || mpVulkanGraphics->GetVulkanDevice() == VK_NULL_HANDLE)
 		{
 			Error("Cannot allocate Vulkan vertex data without a device.\n");
@@ -587,24 +616,24 @@ namespace hpl {
 		bufferInfo.size = alSize;
 		bufferInfo.usage = aUsage;
 		bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-		if(vkCreateBuffer(lDevice, &bufferInfo, NULL, &aBuffer) != VK_SUCCESS)
+		if(vkCreateBuffer(lDevice, &bufferInfo, NULL, &aAllocation.mBuffer) != VK_SUCCESS)
 		{
 			Error("Could not create a %llu-byte Vulkan buffer.\n",
 				  static_cast<unsigned long long>(alSize));
-			aBuffer = VK_NULL_HANDLE;
+			aAllocation.mBuffer = VK_NULL_HANDLE;
 			return false;
 		}
 
 		VkMemoryRequirements requirements;
-		vkGetBufferMemoryRequirements(lDevice, aBuffer, &requirements);
+		vkGetBufferMemoryRequirements(lDevice, aAllocation.mBuffer, &requirements);
 		const unsigned int lMemoryType = mpVulkanGraphics->FindMemoryType(
 			requirements.memoryTypeBits,
 			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 		if(lMemoryType == std::numeric_limits<unsigned int>::max())
 		{
 			Error("Could not find host-visible coherent Vulkan buffer memory.\n");
-			vkDestroyBuffer(lDevice, aBuffer, NULL);
-			aBuffer = VK_NULL_HANDLE;
+			vkDestroyBuffer(lDevice, aAllocation.mBuffer, NULL);
+			aAllocation.mBuffer = VK_NULL_HANDLE;
 			return false;
 		}
 
@@ -613,26 +642,27 @@ namespace hpl {
 		allocationInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
 		allocationInfo.allocationSize = requirements.size;
 		allocationInfo.memoryTypeIndex = lMemoryType;
-		if(vkAllocateMemory(lDevice, &allocationInfo, NULL, &aMemory) != VK_SUCCESS)
+		if(vkAllocateMemory(lDevice, &allocationInfo, NULL, &aAllocation.mMemory) != VK_SUCCESS)
 		{
 			Error("Could not allocate Vulkan vertex buffer memory.\n");
-			vkDestroyBuffer(lDevice, aBuffer, NULL);
-			aBuffer = VK_NULL_HANDLE;
-			aMemory = VK_NULL_HANDLE;
+			vkDestroyBuffer(lDevice, aAllocation.mBuffer, NULL);
+			aAllocation.mBuffer = VK_NULL_HANDLE;
+			aAllocation.mMemory = VK_NULL_HANDLE;
 			return false;
 		}
 
-		if(vkBindBufferMemory(lDevice, aBuffer, aMemory, 0) != VK_SUCCESS)
+		if(vkBindBufferMemory(lDevice, aAllocation.mBuffer,
+			aAllocation.mMemory, 0) != VK_SUCCESS)
 		{
 			Error("Could not bind Vulkan vertex buffer memory.\n");
-			vkFreeMemory(lDevice, aMemory, NULL);
-			vkDestroyBuffer(lDevice, aBuffer, NULL);
-			aBuffer = VK_NULL_HANDLE;
-			aMemory = VK_NULL_HANDLE;
+			vkFreeMemory(lDevice, aAllocation.mMemory, NULL);
+			vkDestroyBuffer(lDevice, aAllocation.mBuffer, NULL);
+			aAllocation.mBuffer = VK_NULL_HANDLE;
+			aAllocation.mMemory = VK_NULL_HANDLE;
 			return false;
 		}
 
-		alAllocatedSize = alSize;
+		aAllocation.mlSize = alSize;
 		return true;
 	}
 
@@ -655,45 +685,177 @@ namespace hpl {
 		return true;
 	}
 
-	bool cVertexBufferVulkan::UploadVertexData()
+	bool cVertexBufferVulkan::PrepareBufferForDraw(cFrameBacking& aFrame,
+		cGpuBufferAllocation& aAllocation, uint64_t alDataGeneration,
+		const void* apData, VkDeviceSize alSize, VkBufferUsageFlags aUsage,
+		uint64_t alRecordingGeneration)
 	{
-		const VkDeviceSize lSize = static_cast<VkDeviceSize>(mvInterleavedData.size());
-		if(!CreateOrResizeBuffer(lSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-							mVertexBuffer, mVertexMemory, mlVertexBufferSize))
+		if(aAllocation.mlDataGeneration == alDataGeneration)
+		{
+			aAllocation.mlPreparedRecordingGeneration = alRecordingGeneration;
+			return true;
+		}
+
+		// If an earlier draw in this same command-buffer recording may reference
+		// the allocation, rename it. It is retired only when this frame slot's
+		// fence has been waited on its next reuse.
+		if(VulkanBufferUpdateNeedsRename(
+			aAllocation.mlPreparedRecordingGeneration, alRecordingGeneration,
+			aAllocation.mBuffer != VK_NULL_HANDLE ||
+				aAllocation.mMemory != VK_NULL_HANDLE))
+		{
+			aFrame.mvRetired.push_back(aAllocation);
+			aAllocation = cGpuBufferAllocation();
+		}
+
+		if(!CreateOrResizeBuffer(alSize, aUsage, aAllocation)) return false;
+		if(!UploadBuffer(aAllocation.mMemory, apData, alSize))
+		{
+			aAllocation.mlDataGeneration = 0;
 			return false;
-		return UploadBuffer(mVertexMemory,
-			mvInterleavedData.empty() ? NULL : &mvInterleavedData[0], lSize);
+		}
+		aAllocation.mlDataGeneration = alDataGeneration;
+		aAllocation.mlPreparedRecordingGeneration = alRecordingGeneration;
+		return true;
 	}
 
-	bool cVertexBufferVulkan::UploadIndexData()
-	{
-		const VkDeviceSize lSize = static_cast<VkDeviceSize>(mvIndexArray.size()) *
-							   static_cast<VkDeviceSize>(sizeof(unsigned int));
-		if(!CreateOrResizeBuffer(lSize, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-							mIndexBuffer, mIndexMemory, mlIndexBufferSize))
-			return false;
-		return UploadBuffer(mIndexMemory,
-			mvIndexArray.empty() ? NULL : &mvIndexArray[0], lSize);
-	}
-
-	void cVertexBufferVulkan::DestroyBuffer(
-		VkBuffer& aBuffer, VkDeviceMemory& aMemory, VkDeviceSize& alAllocatedSize)
+	void cVertexBufferVulkan::DestroyBuffer(cGpuBufferAllocation& aAllocation)
 	{
 		if(mpVulkanGraphics != NULL && mpVulkanGraphics->GetVulkanDevice() != VK_NULL_HANDLE)
 		{
 			const VkDevice lDevice = mpVulkanGraphics->GetVulkanDevice();
-			if(aBuffer != VK_NULL_HANDLE) vkDestroyBuffer(lDevice, aBuffer, NULL);
-			if(aMemory != VK_NULL_HANDLE) vkFreeMemory(lDevice, aMemory, NULL);
+			if(aAllocation.mBuffer != VK_NULL_HANDLE)
+				vkDestroyBuffer(lDevice, aAllocation.mBuffer, NULL);
+			if(aAllocation.mMemory != VK_NULL_HANDLE)
+				vkFreeMemory(lDevice, aAllocation.mMemory, NULL);
 		}
-		aBuffer = VK_NULL_HANDLE;
-		aMemory = VK_NULL_HANDLE;
-		alAllocatedSize = 0;
+		aAllocation = cGpuBufferAllocation();
+	}
+
+	void cVertexBufferVulkan::DestroyRetired(cFrameBacking& aFrame)
+	{
+		for(size_t i = 0; i < aFrame.mvRetired.size(); ++i)
+			DestroyBuffer(aFrame.mvRetired[i]);
+		aFrame.mvRetired.clear();
 	}
 
 	void cVertexBufferVulkan::DestroyGpuBuffers()
 	{
-		DestroyBuffer(mVertexBuffer, mVertexMemory, mlVertexBufferSize);
-		DestroyBuffer(mIndexBuffer, mIndexMemory, mlIndexBufferSize);
+		for(size_t i = 0; i < mvFrameBackings.size(); ++i)
+		{
+			DestroyRetired(mvFrameBackings[i]);
+			DestroyBuffer(mvFrameBackings[i].mVertex);
+			DestroyBuffer(mvFrameBackings[i].mIndex);
+		}
+		mvFrameBackings.clear();
+	}
+
+	cVertexBufferVulkan::cFrameBacking* cVertexBufferVulkan::GetCurrentFrameBacking()
+	{
+		if(mpVulkanGraphics == NULL) return NULL;
+		cVulkanContext& context = mpVulkanGraphics->GetVulkanContext();
+		if(!context.IsFrameActive()) return NULL;
+		const unsigned int index = mUsageType == eVertexBufferUsageType_Static
+			? 0 : context.GetCurrentFrameIndex();
+		return index < mvFrameBackings.size() ? &mvFrameBackings[index] : NULL;
+	}
+
+	const cVertexBufferVulkan::cFrameBacking*
+	cVertexBufferVulkan::GetCurrentFrameBacking() const
+	{
+		if(mpVulkanGraphics == NULL) return NULL;
+		const cVulkanContext& context = mpVulkanGraphics->GetVulkanContext();
+		if(!context.IsFrameActive()) return NULL;
+		const unsigned int index = mUsageType == eVertexBufferUsageType_Static
+			? 0 : context.GetCurrentFrameIndex();
+		return index < mvFrameBackings.size() ? &mvFrameBackings[index] : NULL;
+	}
+
+	bool cVertexBufferVulkan::PrepareForDraw()
+	{
+		if(mpVulkanGraphics == NULL || !mbCompiled) return false;
+		cVulkanContext& context = mpVulkanGraphics->GetVulkanContext();
+		if(!context.IsFrameActive()) return false;
+
+		const unsigned int backingCount = mUsageType == eVertexBufferUsageType_Static
+			? 1 : context.GetFramesInFlight();
+		if(backingCount == 0) return false;
+		if(mvFrameBackings.empty()) mvFrameBackings.resize(backingCount);
+		if(mvFrameBackings.size() != backingCount)
+		{
+			// The context's frame count is immutable after initialization. Treat a
+			// mismatch defensively rather than orphaning potentially live buffers.
+			Error("Vulkan vertex backing count changed unexpectedly for buffer %p.\n",
+				static_cast<void*>(this));
+			return false;
+		}
+
+		cFrameBacking* pFrame = GetCurrentFrameBacking();
+		if(pFrame == NULL) return false;
+		const uint64_t recordingGeneration = context.GetFrameRecordingGeneration();
+		if(recordingGeneration == 0) return false;
+		if(pFrame->mlRecordingGeneration != recordingGeneration)
+		{
+			// BeginFrame has waited this slot's fence before advancing the recording
+			// generation, so allocations retired by its prior use are now reclaimable.
+			DestroyRetired(*pFrame);
+			pFrame->mlRecordingGeneration = recordingGeneration;
+		}
+
+		const VkDeviceSize vertexSize =
+			static_cast<VkDeviceSize>(mvInterleavedData.size());
+		const VkDeviceSize indexSize = static_cast<VkDeviceSize>(mvIndexArray.size()) *
+			static_cast<VkDeviceSize>(sizeof(unsigned int));
+		if(!PrepareBufferForDraw(*pFrame, pFrame->mVertex,
+			mlVertexDataGeneration,
+			mvInterleavedData.empty() ? NULL : &mvInterleavedData[0], vertexSize,
+			VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, recordingGeneration))
+			return false;
+		if(!PrepareBufferForDraw(*pFrame, pFrame->mIndex,
+			mlIndexDataGeneration,
+			mvIndexArray.empty() ? NULL : &mvIndexArray[0], indexSize,
+			VK_BUFFER_USAGE_INDEX_BUFFER_BIT, recordingGeneration))
+			return false;
+
+		assert(pFrame->mVertex.mlDataGeneration == mlVertexDataGeneration);
+		assert(pFrame->mIndex.mlDataGeneration == mlIndexDataGeneration);
+		return vertexSize == 0 || pFrame->mVertex.mBuffer != VK_NULL_HANDLE;
+	}
+
+	VkBuffer cVertexBufferVulkan::GetVulkanVertexBuffer() const
+	{
+		const cFrameBacking* pFrame = GetCurrentFrameBacking();
+		return pFrame == NULL ? VK_NULL_HANDLE : pFrame->mVertex.mBuffer;
+	}
+
+	VkBuffer cVertexBufferVulkan::GetVulkanIndexBuffer() const
+	{
+		const cFrameBacking* pFrame = GetCurrentFrameBacking();
+		return pFrame == NULL ? VK_NULL_HANDLE : pFrame->mIndex.mBuffer;
+	}
+
+	VkDeviceMemory cVertexBufferVulkan::GetVulkanVertexMemory() const
+	{
+		const cFrameBacking* pFrame = GetCurrentFrameBacking();
+		return pFrame == NULL ? VK_NULL_HANDLE : pFrame->mVertex.mMemory;
+	}
+
+	VkDeviceMemory cVertexBufferVulkan::GetVulkanIndexMemory() const
+	{
+		const cFrameBacking* pFrame = GetCurrentFrameBacking();
+		return pFrame == NULL ? VK_NULL_HANDLE : pFrame->mIndex.mMemory;
+	}
+
+	VkDeviceSize cVertexBufferVulkan::GetVulkanVertexBufferSize() const
+	{
+		const cFrameBacking* pFrame = GetCurrentFrameBacking();
+		return pFrame == NULL ? 0 : pFrame->mVertex.mlSize;
+	}
+
+	VkDeviceSize cVertexBufferVulkan::GetVulkanIndexBufferSize() const
+	{
+		const cFrameBacking* pFrame = GetCurrentFrameBacking();
+		return pFrame == NULL ? 0 : pFrame->mIndex.mlSize;
 	}
 
 	//////////////////////////////////////////////////////////////////////////

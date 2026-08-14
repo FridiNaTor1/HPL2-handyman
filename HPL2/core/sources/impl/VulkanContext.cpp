@@ -226,10 +226,42 @@ namespace hpl {
 			return chosen;
 		}
 
-		VkPresentModeKHR ChoosePresentMode(const std::vector<VkPresentModeKHR>&)
+		bool HasPresentMode(const std::vector<VkPresentModeKHR>& avModes,
+			VkPresentModeKHR aMode)
 		{
-			// FIFO is the only mode guaranteed by the Vulkan specification and maps
-			// cleanly to Wayland's compositor-controlled presentation model.
+			return std::find(avModes.begin(), avModes.end(), aMode) != avModes.end();
+		}
+
+		const char* PresentModeName(VkPresentModeKHR aMode)
+		{
+			switch(aMode)
+			{
+			case VK_PRESENT_MODE_IMMEDIATE_KHR: return "immediate";
+			case VK_PRESENT_MODE_MAILBOX_KHR: return "mailbox";
+			case VK_PRESENT_MODE_FIFO_KHR: return "FIFO";
+			case VK_PRESENT_MODE_FIFO_RELAXED_KHR: return "FIFO relaxed";
+			default: return "unknown";
+			}
+		}
+
+		VkPresentModeKHR ChoosePresentMode(const std::vector<VkPresentModeKHR>& avModes,
+			bool abVsync, bool abAdaptive)
+		{
+			if(abVsync)
+			{
+				if(abAdaptive && HasPresentMode(avModes, VK_PRESENT_MODE_FIFO_RELAXED_KHR))
+					return VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+				return VK_PRESENT_MODE_FIFO_KHR;
+			}
+
+			// Immediate is the only core mode that is genuinely decoupled from
+			// vertical blanking. Prefer it for an explicitly unlocked request;
+			// mailbox remains the low-latency tear-free fallback, followed by the
+			// specification-guaranteed FIFO mode.
+			if(HasPresentMode(avModes, VK_PRESENT_MODE_IMMEDIATE_KHR))
+				return VK_PRESENT_MODE_IMMEDIATE_KHR;
+			if(HasPresentMode(avModes, VK_PRESENT_MODE_MAILBOX_KHR))
+				return VK_PRESENT_MODE_MAILBOX_KHR;
 			return VK_PRESENT_MODE_FIFO_KHR;
 		}
 
@@ -298,13 +330,17 @@ namespace hpl {
 			: mpWindow(NULL), mbInitialized(false), mbWayland(false), mbFrameActive(false),
 			  mbAcquireWaitPending(false),
 			  mbSwapchainDirty(false), mbValidationEnabled(false), mbDeviceLost(false),
+			  mbVsyncEnabled(true), mbAdaptiveVsync(false),
 			  mlFramesInFlight(0), mlCurrentFrame(0), mlCurrentImage(0),
+			  mlFrameRecordingGeneration(0),
 			  mInstance(VK_NULL_HANDLE), mDebugMessenger(VK_NULL_HANDLE),
 			  mSurface(VK_NULL_HANDLE), mPhysicalDevice(VK_NULL_HANDLE),
 			  mDevice(VK_NULL_HANDLE), mGraphicsQueue(VK_NULL_HANDLE),
 			  mPresentQueue(VK_NULL_HANDLE), mlGraphicsQueueFamily(glInvalidQueueFamily),
 			  mlPresentQueueFamily(glInvalidQueueFamily), mCommandPool(VK_NULL_HANDLE),
 			  mSwapchain(VK_NULL_HANDLE), mSwapchainFormat(VK_FORMAT_UNDEFINED),
+			  mSwapchainImageUsage(0), mlSwapchainGeneration(0),
+			  mPresentMode(VK_PRESENT_MODE_FIFO_KHR),
 			  mSwapchainColorSpace(VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
 		{
 			mSwapchainExtent.width = 0;
@@ -826,7 +862,8 @@ namespace hpl {
 			}
 
 			const VkSurfaceFormatKHR surfaceFormat = ChooseSurfaceFormat(support.mvFormats);
-			const VkPresentModeKHR presentMode = ChoosePresentMode(support.mvPresentModes);
+			const VkPresentModeKHR presentMode = ChoosePresentMode(
+				support.mvPresentModes, mbVsyncEnabled, mbAdaptiveVsync);
 			const VkExtent2D extent = ChooseExtent(support.mCapabilities, drawableWidth, drawableHeight);
 
 			unsigned int imageCount = support.mCapabilities.minImageCount + 1;
@@ -935,18 +972,31 @@ namespace hpl {
 
 			mSwapchain = newSwapchain;
 			mSwapchainFormat = surfaceFormat.format;
+			mSwapchainImageUsage = imageUsage;
 			mSwapchainColorSpace = surfaceFormat.colorSpace;
 			mSwapchainExtent = extent;
+			mPresentMode = presentMode;
 			mvSwapchainImages.swap(newImages);
 			mvSwapchainImageViews.swap(newViews);
 			mvSwapchainImageLayouts.assign(newImageCount, VK_IMAGE_LAYOUT_UNDEFINED);
 			mvSwapchainImageFences.assign(newImageCount, VK_NULL_HANDLE);
 			mlCurrentImage = 0;
 			mbSwapchainDirty = false;
+			++mlSwapchainGeneration;
+			if(mlSwapchainGeneration == 0) ++mlSwapchainGeneration;
 
-			Log("[Vulkan] Swapchain ready: %ux%u, %u images, format %d, color space %d, FIFO presentation.\n",
+			const VkPresentModeKHR preferredMode = !mbVsyncEnabled
+				? VK_PRESENT_MODE_IMMEDIATE_KHR
+				: (mbAdaptiveVsync ? VK_PRESENT_MODE_FIFO_RELAXED_KHR
+					: VK_PRESENT_MODE_FIFO_KHR);
+			if(presentMode != preferredMode)
+			{
+				Log("[Vulkan] Requested %s presentation is unavailable; using %s.\n",
+					PresentModeName(preferredMode), PresentModeName(presentMode));
+			}
+			Log("[Vulkan] Swapchain ready: %ux%u, %u images, format %d, color space %d, %s presentation.\n",
 				extent.width, extent.height, newImageCount, (int)surfaceFormat.format,
-				(int)surfaceFormat.colorSpace);
+				(int)surfaceFormat.colorSpace, PresentModeName(presentMode));
 			return eSwapchainResult_Success;
 		}
 
@@ -976,7 +1026,6 @@ namespace hpl {
 				return false;
 
 			const VkImageLayout oldLayout = mvSwapchainImageLayouts[mlCurrentImage];
-			if (oldLayout == aNewLayout) return true;
 
 			VkImageMemoryBarrier barrier;
 			std::memset(&barrier, 0, sizeof(barrier));
@@ -1069,6 +1118,8 @@ namespace hpl {
 
 			mSwapchain = VK_NULL_HANDLE;
 			mSwapchainFormat = VK_FORMAT_UNDEFINED;
+			mSwapchainImageUsage = 0;
+			mPresentMode = VK_PRESENT_MODE_FIFO_KHR;
 			mSwapchainExtent.width = 0;
 			mSwapchainExtent.height = 0;
 			mvSwapchainImages.clear();
@@ -1128,9 +1179,13 @@ namespace hpl {
 			mbSwapchainDirty = false;
 			mbValidationEnabled = false;
 			mbDeviceLost = false;
+			mbVsyncEnabled = true;
+			mbAdaptiveVsync = false;
 			mlFramesInFlight = 0;
 			mlCurrentFrame = 0;
 			mlCurrentImage = 0;
+			mlFrameRecordingGeneration = 0;
+			mlSwapchainGeneration = 0;
 			mInstance = VK_NULL_HANDLE;
 			mDebugMessenger = VK_NULL_HANDLE;
 			mSurface = VK_NULL_HANDLE;
@@ -1141,6 +1196,7 @@ namespace hpl {
 			mlGraphicsQueueFamily = glInvalidQueueFamily;
 			mlPresentQueueFamily = glInvalidQueueFamily;
 			mCommandPool = VK_NULL_HANDLE;
+			mPresentMode = VK_PRESENT_MODE_FIFO_KHR;
 			mvFrames.clear();
 			msApplicationName.clear();
 		}
@@ -1154,9 +1210,12 @@ namespace hpl {
 		bool mbSwapchainDirty;
 		bool mbValidationEnabled;
 		bool mbDeviceLost;
+		bool mbVsyncEnabled;
+		bool mbAdaptiveVsync;
 		unsigned int mlFramesInFlight;
 		unsigned int mlCurrentFrame;
 		unsigned int mlCurrentImage;
+		uint64_t mlFrameRecordingGeneration;
 
 		VkInstance mInstance;
 		VkDebugUtilsMessengerEXT mDebugMessenger;
@@ -1171,6 +1230,9 @@ namespace hpl {
 
 		VkSwapchainKHR mSwapchain;
 		VkFormat mSwapchainFormat;
+		VkImageUsageFlags mSwapchainImageUsage;
+		uint64_t mlSwapchainGeneration;
+		VkPresentModeKHR mPresentMode;
 		VkColorSpaceKHR mSwapchainColorSpace;
 		VkExtent2D mSwapchainExtent;
 		std::vector<VkImage> mvSwapchainImages;
@@ -1265,7 +1327,7 @@ namespace hpl {
 		mpImpl->Shutdown();
 	}
 
-	bool cVulkanContext::BeginFrame(const VkClearColorValue& aClearColor)
+	bool cVulkanContext::BeginFrame()
 	{
 		if (!mpImpl->mbInitialized || mpImpl->mbDeviceLost)
 		{
@@ -1355,33 +1417,11 @@ namespace hpl {
 			return false;
 		}
 
+		++mpImpl->mlFrameRecordingGeneration;
+		if(mpImpl->mlFrameRecordingGeneration == 0)
+			++mpImpl->mlFrameRecordingGeneration;
 		mpImpl->mbFrameActive = true;
-		VkPipelineStageFlags sourceStage;
-		VkAccessFlags sourceAccess;
-		SourceMaskForLayout(mpImpl->mvSwapchainImageLayouts[mpImpl->mlCurrentImage],
-			sourceStage, sourceAccess);
-		if (!mpImpl->RecordTransition(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-			sourceStage, VK_PIPELINE_STAGE_TRANSFER_BIT, sourceAccess, VK_ACCESS_TRANSFER_WRITE_BIT))
-		{
-			mpImpl->mbFrameActive = false;
-			vkEndCommandBuffer(frame.mCommandBuffer);
-			mpImpl->ConsumeAcquireSemaphoreAfterAbort();
-			return false;
-		}
-
-		VkImageSubresourceRange range;
-		std::memset(&range, 0, sizeof(range));
-		range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		range.levelCount = 1;
-		range.layerCount = 1;
-		vkCmdClearColorImage(frame.mCommandBuffer,
-			mpImpl->mvSwapchainImages[mpImpl->mlCurrentImage],
-			VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &aClearColor, 1, &range);
-
-		return mpImpl->RecordTransition(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-			VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-			VK_ACCESS_TRANSFER_WRITE_BIT,
-			VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+		return true;
 	}
 
 	bool cVulkanContext::EndFrameAndPresent()
@@ -1422,8 +1462,11 @@ namespace hpl {
 
 		VkFence oldImageFence = mpImpl->mvSwapchainImageFences[mpImpl->mlCurrentImage];
 		mpImpl->mvSwapchainImageFences[mpImpl->mlCurrentImage] = frame.mInFlight;
-		const VkPipelineStageFlags waitStages =
-			VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+		// The first command touching an acquired WSI image is commonly an image
+		// layout transition. Its synchronization scope is not limited to the
+		// eventual transfer/color-attachment access stages, so keep the acquire
+		// semaphore wait ahead of every command in this submission.
+		const VkPipelineStageFlags waitStages = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 		VkSubmitInfo submitInfo;
 		std::memset(&submitInfo, 0, sizeof(submitInfo));
 		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -1477,7 +1520,7 @@ namespace hpl {
 		return true;
 	}
 
-	bool cVulkanContext::FlushFrameCommands()
+	bool cVulkanContext::SubmitFrameCommandsAndWait()
 	{
 		if (!mpImpl->mbInitialized || !mpImpl->mbFrameActive || mpImpl->mbDeviceLost)
 			return false;
@@ -1490,8 +1533,9 @@ namespace hpl {
 			return false;
 		}
 
-		const VkPipelineStageFlags waitStages =
-			VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+		// Match the normal present submission: an acquired swapchain image may be
+		// transitioned before its first transfer or attachment access.
+		const VkPipelineStageFlags waitStages = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 		VkSubmitInfo submitInfo;
 		std::memset(&submitInfo, 0, sizeof(submitInfo));
 		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -1527,6 +1571,9 @@ namespace hpl {
 			mpImpl->mbFrameActive = false;
 			return false;
 		}
+		++mpImpl->mlFrameRecordingGeneration;
+		if(mpImpl->mlFrameRecordingGeneration == 0)
+			++mpImpl->mlFrameRecordingGeneration;
 		return true;
 	}
 
@@ -1538,6 +1585,18 @@ namespace hpl {
 	bool cVulkanContext::RecreateSwapchain()
 	{
 		return mpImpl->mbInitialized && mpImpl->RecreateSwapchain();
+	}
+
+	void cVulkanContext::SetPresentModePreference(bool abVsync, bool abAdaptive)
+	{
+		abAdaptive = abVsync && abAdaptive;
+		if(mpImpl->mbVsyncEnabled == abVsync &&
+		   mpImpl->mbAdaptiveVsync == abAdaptive)
+			return;
+
+		mpImpl->mbVsyncEnabled = abVsync;
+		mpImpl->mbAdaptiveVsync = abAdaptive;
+		if(mpImpl->mbInitialized) mpImpl->mbSwapchainDirty = true;
 	}
 
 	void cVulkanContext::WaitIdle()
@@ -1589,7 +1648,19 @@ namespace hpl {
 	VkSwapchainKHR cVulkanContext::GetSwapchain() const { return mpImpl->mSwapchain; }
 	VkFormat cVulkanContext::GetSwapchainFormat() const { return mpImpl->mSwapchainFormat; }
 	VkColorSpaceKHR cVulkanContext::GetSwapchainColorSpace() const { return mpImpl->mSwapchainColorSpace; }
+	VkImageUsageFlags cVulkanContext::GetSwapchainImageUsage() const
+	{
+		return mpImpl->mSwapchainImageUsage;
+	}
+	VkPresentModeKHR cVulkanContext::GetPresentMode() const
+	{
+		return mpImpl->mPresentMode;
+	}
 	VkExtent2D cVulkanContext::GetSwapchainExtent() const { return mpImpl->mSwapchainExtent; }
+	uint64_t cVulkanContext::GetSwapchainGeneration() const
+	{
+		return mpImpl->mlSwapchainGeneration;
+	}
 	unsigned int cVulkanContext::GetSwapchainImageCount() const
 	{
 		return static_cast<unsigned int>(mpImpl->mvSwapchainImages.size());
@@ -1606,6 +1677,10 @@ namespace hpl {
 	}
 	unsigned int cVulkanContext::GetFramesInFlight() const { return mpImpl->mlFramesInFlight; }
 	unsigned int cVulkanContext::GetCurrentFrameIndex() const { return mpImpl->mlCurrentFrame; }
+	uint64_t cVulkanContext::GetFrameRecordingGeneration() const
+	{
+		return mpImpl->mlFrameRecordingGeneration;
+	}
 	unsigned int cVulkanContext::GetCurrentImageIndex() const { return mpImpl->mlCurrentImage; }
 	VkImage cVulkanContext::GetCurrentSwapchainImage() const
 	{

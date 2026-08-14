@@ -1,6 +1,14 @@
 cmake_minimum_required(VERSION 3.16)
 project(Lux)
 
+if(WIN32)
+    add_compile_definitions(WIN32 _WINDOWS NOMINMAX)
+    set(HPL2_BUILD_LAUNCHER_DEFAULT OFF)
+else()
+    set(HPL2_BUILD_LAUNCHER_DEFAULT ON)
+endif()
+option(HPL2_BUILD_LAUNCHER "Build the legacy graphical launcher" ${HPL2_BUILD_LAUNCHER_DEFAULT})
+
 # The bundled OALWrapper still declares a pre-3.5 policy baseline. CMake 4
 # accepts that legacy dependency when this compatibility floor is explicit.
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
@@ -39,12 +47,16 @@ set(VERSION "1.3.1")
 
 add_subdirectory(game game)
 
-if(APPLE)
-    add_subdirectory(launcher-macosx launcher)
-else()
-    add_subdirectory(launcher launcher)
+if(HPL2_BUILD_LAUNCHER)
+    if(APPLE)
+        add_subdirectory(launcher-macosx launcher)
+    else()
+        add_subdirectory(launcher launcher)
+    endif()
 endif()
 
-add_custom_target(GameRelease
-    DEPENDS Amnesia Launcher
-)
+if(HPL2_BUILD_LAUNCHER)
+    add_custom_target(GameRelease DEPENDS Amnesia Launcher)
+else()
+    add_custom_target(GameRelease DEPENDS Amnesia)
+endif()

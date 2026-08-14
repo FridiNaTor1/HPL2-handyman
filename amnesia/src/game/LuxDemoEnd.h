@@ -35,6 +35,7 @@ public:
 	void LoadFonts();
 
 	void Reset();
+	void OnScreenSizeChanged();
 
 	void Update(float afTimeStep);
 

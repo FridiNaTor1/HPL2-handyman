@@ -64,9 +64,16 @@ elseif(APPLE)
     set(CMAKE_INSTALL_RPATH                 ${BIN_RPATH})
     set(CMAKE_INSTALL_RPATH_USE_LINK_PATH   FALSE)
 elseif(WIN32)
-    set(PLATFORM_PREFIX             "win32")
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set(PLATFORM_PREFIX         "win64")
+    else()
+        set(PLATFORM_PREFIX         "win32")
+    endif()
 
-    MESSAGE(FATAL_ERROR "TODO Windows specific stuff")
+    # CMake's MinGW and Visual Studio generators already select the Windows
+    # CRT and system import libraries.  Keep the executable suffix explicit so
+    # Linux-hosted cross builds produce the same names as native builds.
+    set(CMAKE_EXECUTABLE_SUFFIX     ".exe")
 else()
     MESSAGE(FATAL_ERROR "Unhandled Platform")
 endif()

@@ -62,6 +62,20 @@ namespace hpl {
 	//////////////////////////////////////////////////////////////////////////
 
 	//-----------------------------------------------------------------------
+
+	void cPostEffectComposite::OnScreenSizeChanged()
+	{
+		SetupRenderFunctions(mpGraphics->GetLowLevel());
+
+		const cVector2l vSize = mpLowLevelGraphics->GetScreenSizeInt();
+		for(int i=0; i<2; ++i)
+		{
+			mpFinalTempBuffer[i] =
+				mpGraphics->GetTempFrameBuffer(vSize, ePixelFormat_RGBA, i);
+		}
+	}
+
+	//-----------------------------------------------------------------------
 	
 	void cPostEffectComposite::Render(float afFrameTime, cFrustum *apFrustum, iTexture *apInputTexture, cRenderTarget *apRenderTarget)
 	{

@@ -99,12 +99,14 @@ namespace hpl {
 		void ResizeArray(eVertexBufferElement aElement, int alSize);
 		void ResizeIndices(int alSize);
 
-		VkBuffer GetVulkanVertexBuffer() const { return mVertexBuffer; }
-		VkBuffer GetVulkanIndexBuffer() const { return mIndexBuffer; }
-		VkDeviceMemory GetVulkanVertexMemory() const { return mVertexMemory; }
-		VkDeviceMemory GetVulkanIndexMemory() const { return mIndexMemory; }
-		VkDeviceSize GetVulkanVertexBufferSize() const { return mlVertexBufferSize; }
-		VkDeviceSize GetVulkanIndexBufferSize() const { return mlIndexBufferSize; }
+		/** Ensure the current fence-safe frame slot contains the latest CPU data. */
+		bool PrepareForDraw();
+		VkBuffer GetVulkanVertexBuffer() const;
+		VkBuffer GetVulkanIndexBuffer() const;
+		VkDeviceMemory GetVulkanVertexMemory() const;
+		VkDeviceMemory GetVulkanIndexMemory() const;
+		VkDeviceSize GetVulkanVertexBufferSize() const;
+		VkDeviceSize GetVulkanIndexBufferSize() const;
 
 		unsigned int GetVulkanVertexStride() const { return mlVertexStride; }
 		int GetUploadedVertexNum() const { return mlUploadedVertexNum; }
@@ -160,21 +162,49 @@ namespace hpl {
 			tFloatVec mvFloatArray;
 		};
 
+		struct cGpuBufferAllocation
+		{
+			cGpuBufferAllocation()
+				: mBuffer(VK_NULL_HANDLE), mMemory(VK_NULL_HANDLE), mlSize(0),
+				  mlDataGeneration(0), mlPreparedRecordingGeneration(0) {}
+
+			VkBuffer mBuffer;
+			VkDeviceMemory mMemory;
+			VkDeviceSize mlSize;
+			uint64_t mlDataGeneration;
+			uint64_t mlPreparedRecordingGeneration;
+		};
+
+		struct cFrameBacking
+		{
+			cFrameBacking() : mlRecordingGeneration(0) {}
+
+			cGpuBufferAllocation mVertex;
+			cGpuBufferAllocation mIndex;
+			std::vector<cGpuBufferAllocation> mvRetired;
+			uint64_t mlRecordingGeneration;
+		};
+
 		cElementArray* GetElementArray(eVertexBufferElement aElement);
 		const cElementArray* GetElementArray(eVertexBufferElement aElement) const;
 
 		void AddComponents(cElementArray* apElement, const float* apValues, int alValueCount);
 		bool CreateTangents();
 		bool BuildInterleavedData();
-		bool UploadVertexData();
-		bool UploadIndexData();
+		void MarkVertexDataUpdated();
+		void MarkIndexDataUpdated();
+		bool PrepareBufferForDraw(cFrameBacking& aFrame,
+			cGpuBufferAllocation& aAllocation, uint64_t alDataGeneration,
+			const void* apData, VkDeviceSize alSize, VkBufferUsageFlags aUsage,
+			uint64_t alRecordingGeneration);
 		bool CreateOrResizeBuffer(VkDeviceSize alSize, VkBufferUsageFlags aUsage,
-								  VkBuffer& aBuffer, VkDeviceMemory& aMemory,
-								  VkDeviceSize& alAllocatedSize);
+								  cGpuBufferAllocation& aAllocation);
 		bool UploadBuffer(VkDeviceMemory aMemory, const void* apData, VkDeviceSize alSize);
-		void DestroyBuffer(VkBuffer& aBuffer, VkDeviceMemory& aMemory,
-						   VkDeviceSize& alAllocatedSize);
+		void DestroyBuffer(cGpuBufferAllocation& aAllocation);
+		void DestroyRetired(cFrameBacking& aFrame);
 		void DestroyGpuBuffers();
+		cFrameBacking* GetCurrentFrameBacking();
+		const cFrameBacking* GetCurrentFrameBacking() const;
 
 		cLowLevelGraphicsVulkan* mpVulkanGraphics;
 		int mvElementArrayIndex[eVertexBufferElement_LastEnum];
@@ -186,12 +216,9 @@ namespace hpl {
 		std::vector<VkVertexInputAttributeDescription> mvAttributeDescriptions;
 		VkVertexInputBindingDescription mBindingDescription;
 
-		VkBuffer mVertexBuffer;
-		VkDeviceMemory mVertexMemory;
-		VkDeviceSize mlVertexBufferSize;
-		VkBuffer mIndexBuffer;
-		VkDeviceMemory mIndexMemory;
-		VkDeviceSize mlIndexBufferSize;
+		std::vector<cFrameBacking> mvFrameBackings;
+		uint64_t mlVertexDataGeneration;
+		uint64_t mlIndexDataGeneration;
 
 		unsigned int mlVertexStride;
 		int mlUploadedVertexNum;

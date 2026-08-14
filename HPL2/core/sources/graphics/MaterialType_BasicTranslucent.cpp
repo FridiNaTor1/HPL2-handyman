@@ -319,7 +319,8 @@ namespace hpl {
 		//Refraction vars
 		if(bRefractionEnabled && (aRenderMode == eMaterialRenderMode_DiffuseFog || aRenderMode == eMaterialRenderMode_Diffuse) )
 		{
-			apProgram->SetFloat(kVar_afRefractionScale, pVars->mfRefractionScale * (float)apRenderer->GetRenderTargetSize().x);
+			apProgram->SetFloat(kVar_afRefractionScale, pVars->mfRefractionScale *
+				iRenderer::GetRefractionReferenceWidth(apRenderer->GetRenderTargetSize()));
 		}
 
 		////////////////////////////

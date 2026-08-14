@@ -147,6 +147,7 @@ void cLuxConfigHandler::SaveMainConfig()
 	// Engine init variables
 	gpBase->mpMainConfig->SetInt("Screen","Width", mvScreenSize.x);
 	gpBase->mpMainConfig->SetInt("Screen","Height", mvScreenSize.y);
+	gpBase->mpMainConfig->SetInt("Screen","Display", mlDisplay);
 	gpBase->mpMainConfig->SetBool("Screen","FullScreen", mbFullscreen);
 	gpBase->mpMainConfig->SetBool("Screen","Vsync", mbVSync);
 

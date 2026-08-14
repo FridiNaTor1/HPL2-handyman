@@ -843,7 +843,8 @@ namespace hpl {
 					layer < alBaseLayer + alLayerCount; ++layer)
 				{
 					const size_t index = static_cast<size_t>(mip) * mlArrayLayers + layer;
-					if (aImage.mvLayouts[index] == aNewLayout) continue;
+					// A same-layout barrier can be the memory dependency between
+					// consecutive attachment, transfer, or cross-submission uses.
 					VkImageMemoryBarrier barrier;
 					std::memset(&barrier, 0, sizeof(barrier));
 					barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;

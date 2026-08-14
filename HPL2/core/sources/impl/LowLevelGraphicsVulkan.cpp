@@ -20,6 +20,7 @@
 #include "impl/SDLFontData.h"
 #include "impl/VertexBufferVulkan.h"
 #include "impl/VulkanProgram.h"
+#include "impl/VulkanRenderTargetPolicy.h"
 #include "impl/VulkanShader.h"
 #include "impl/VulkanTexture.h"
 #include "math/Math.h"
@@ -242,11 +243,57 @@ namespace hpl {
 			cHostRing mIndexRing;
 		};
 
+		struct cGammaFrameSource
+		{
+			cGammaFrameSource()
+				: mImage(VK_NULL_HANDLE), mMemory(VK_NULL_HANDLE),
+				  mImageView(VK_NULL_HANDLE), mDescriptorSet(VK_NULL_HANDLE),
+				  mImageLayout(VK_IMAGE_LAYOUT_UNDEFINED) {}
+
+			VkImage mImage;
+			VkDeviceMemory mMemory;
+			VkImageView mImageView;
+			VkDescriptorSet mDescriptorSet;
+			VkImageLayout mImageLayout;
+		};
+
+		struct cGammaResources
+		{
+			cGammaResources()
+				: mSampler(VK_NULL_HANDLE),
+				  mDescriptorPool(VK_NULL_HANDLE),
+				  mDescriptorSetLayout(VK_NULL_HANDLE),
+				  mPipelineLayout(VK_NULL_HANDLE), mVertexShader(VK_NULL_HANDLE),
+				  mFragmentShader(VK_NULL_HANDLE), mPipeline(VK_NULL_HANDLE),
+				  mFormat(VK_FORMAT_UNDEFINED), mbAvailable(false), mbAttempted(false),
+				  mbFailureReported(false), mbExtentMismatchReported(false)
+			{
+				mExtent.width = 0;
+				mExtent.height = 0;
+			}
+
+			std::vector<cGammaFrameSource> mvSources;
+			VkSampler mSampler;
+			VkDescriptorPool mDescriptorPool;
+			VkDescriptorSetLayout mDescriptorSetLayout;
+			VkPipelineLayout mPipelineLayout;
+			VkShaderModule mVertexShader;
+			VkShaderModule mFragmentShader;
+			VkPipeline mPipeline;
+			VkFormat mFormat;
+			VkExtent2D mExtent;
+			bool mbAvailable;
+			bool mbAttempted;
+			bool mbFailureReported;
+			bool mbExtentMismatchReported;
+		};
+
 		struct cPipelineKey
 		{
 			cPipelineKey() { std::memset(this, 0, sizeof(*this)); }
 
-			uintptr_t mlProgram;
+			uint64_t mlProgramInstance;
+			uint64_t mlProgramLink;
 			uint64_t mlVertexLayoutHash;
 			unsigned int mlTopology;
 			unsigned int mlColorAttachmentCount;
@@ -285,6 +332,11 @@ namespace hpl {
 			{
 				return std::memcmp(this, &aOther, sizeof(*this)) < 0;
 			}
+
+			bool operator==(const cPipelineKey& aOther) const
+			{
+				return std::memcmp(this, &aOther, sizeof(*this)) == 0;
+			}
 		};
 
 		uint32_t FloatBits(float afValue)
@@ -321,14 +373,54 @@ namespace hpl {
 			matrix.m[2][3] = -(afFar + afNear) / (afFar - afNear);
 			return matrix;
 		}
+
+		void VulkanSourceMaskForLayout(VkImageLayout aLayout,
+			VkPipelineStageFlags& aStage, VkAccessFlags& aAccess)
+		{
+			switch(aLayout)
+			{
+			case VK_IMAGE_LAYOUT_UNDEFINED:
+				aStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+				aAccess = 0;
+				break;
+			case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+				aStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+				aAccess = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+					VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+				break;
+			case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+				aStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+				aAccess = VK_ACCESS_SHADER_READ_BIT;
+				break;
+			case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+				aStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+				aAccess = VK_ACCESS_TRANSFER_READ_BIT;
+				break;
+			case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+				aStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+				aAccess = VK_ACCESS_TRANSFER_WRITE_BIT;
+				break;
+			case VK_IMAGE_LAYOUT_PRESENT_SRC_KHR:
+				aStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+				aAccess = 0;
+				break;
+			default:
+				aStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+				aAccess = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+				break;
+			}
+		}
 	}
 
 	struct cLowLevelGraphicsVulkan::cImpl
 	{
 		cImpl()
-			: mpWindow(NULL), mlDisplay(0), mlBpp(32), mlMultisampling(0),
+			: mpWindow(NULL), mvWindowedSize(800, 600), mlDisplay(0), mlBpp(32),
+			  mlMultisampling(0), mlKnownSwapchainGeneration(0),
+			  mlSubmissionGeneration(0),
 			  mbFullscreen(false), mbVsync(true), mbAdaptiveVsync(false),
 			  mfGamma(1.0f), mbGrab(false), mbRendering(false), mbFrameResourcesReady(false),
+			  mbGammaRedirectActive(false), mbDefaultTargetNeedsClear(false),
 			  mpFrameBuffer(NULL), mvFrameBufferPos(0), mvFrameBufferSize(-1),
 			  mlDrawTargetCount(1), mpScreenDepth(NULL), mpWhiteTexture(NULL),
 			  mpFixedVertexShader(NULL), mpFixedFragmentShader(NULL), mpFixedProgram(NULL),
@@ -343,7 +435,9 @@ namespace hpl {
 			  mbBlend(false), mSrcColorBlend(eBlendFunc_One), mDstColorBlend(eBlendFunc_Zero),
 			  mSrcAlphaBlend(eBlendFunc_One), mDstAlphaBlend(eBlendFunc_Zero),
 			  mbPolygonOffset(false), mfDepthBias(0), mfSlopeBias(0),
-			  mTextureConstantColor(1, 1), mlPreparedFrame(~0u)
+			  mTextureConstantColor(1, 1), mlPreparedFrame(~0u),
+			  mbHasLastPipeline(false), mLastPipeline(VK_NULL_HANDLE),
+			  mBoundGraphicsPipeline(VK_NULL_HANDLE)
 		{
 			mvScreenSize = cVector2l(0);
 			for(int i = 0; i < kMaxDrawColorBuffers; ++i) mvDrawTargets[i] = i;
@@ -368,9 +462,12 @@ namespace hpl {
 		SDL_Window* mpWindow;
 		cVulkanContext mContext;
 		cVector2l mvScreenSize;
+		cVector2l mvWindowedSize;
 		int mlDisplay;
 		int mlBpp;
 		int mlMultisampling;
+		uint64_t mlKnownSwapchainGeneration;
+		uint64_t mlSubmissionGeneration;
 		bool mbFullscreen;
 		bool mbVsync;
 		bool mbAdaptiveVsync;
@@ -378,6 +475,9 @@ namespace hpl {
 		bool mbGrab;
 		bool mbRendering;
 		bool mbFrameResourcesReady;
+		bool mbGammaRedirectActive;
+		bool mbDefaultTargetNeedsClear;
+		cColor mFrameDefaultClearColor;
 
 		iFrameBuffer* mpFrameBuffer;
 		cVector2l mvFrameBufferPos;
@@ -438,6 +538,11 @@ namespace hpl {
 		unsigned int mlPreparedFrame;
 		VkDeviceSize mlUniformAlignment;
 		std::map<cPipelineKey, VkPipeline> mPipelines;
+		bool mbHasLastPipeline;
+		cPipelineKey mLastPipelineKey;
+		VkPipeline mLastPipeline;
+		VkPipeline mBoundGraphicsPipeline;
+		cGammaResources mGamma;
 
 		VkVertexInputBindingDescription mImmediateBinding;
 		std::vector<VkVertexInputAttributeDescription> mvImmediateAttributes;
@@ -485,8 +590,20 @@ namespace hpl {
 			aRing = cHostRing();
 		}
 
-		bool BeginRendering(cLowLevelGraphicsVulkan* apOwner);
+		bool BeginRendering(cLowLevelGraphicsVulkan* apOwner,
+			tClearFrameBufferFlag aClearFlags = 0);
 		void EndRendering(cLowLevelGraphicsVulkan* apOwner, bool abTransitionForSampling);
+		cGammaFrameSource* GetCurrentGammaSource();
+		const cGammaFrameSource* GetCurrentGammaSource() const;
+		bool TransitionGammaImage(VkImageLayout aNewLayout,
+			VkPipelineStageFlags aDestinationStage, VkAccessFlags aDestinationAccess);
+		bool TransitionDefaultColorTarget(VkImageLayout aNewLayout,
+			VkPipelineStageFlags aDestinationStage, VkAccessFlags aDestinationAccess);
+		VkImage GetDefaultColorImage() const;
+		VkImageView GetDefaultColorImageView() const;
+		VkImageLayout GetDefaultColorImageLayout() const;
+		bool MaterializeDefaultTargetClear();
+		bool CopyRedirectedSourceToSwapchain();
 		bool PrepareSampledTextures(cLowLevelGraphicsVulkan* apOwner);
 		bool AllocateRing(cHostRing& aRing, VkDeviceSize alSize, VkDeviceSize alAlignment,
 					  VkDeviceSize& alOffset, void*& apMapped);
@@ -509,6 +626,10 @@ namespace hpl {
 		void DrawQuadVertexVector(cLowLevelGraphicsVulkan* apOwner,
 			const tVertexVec& avVtx, const cColor* apOverrideColor,
 			const float* apOverrideTexZ, const tVector3fVec* apExtraUvs);
+		bool CreateGammaResources(cLowLevelGraphicsVulkan* apOwner);
+		void DestroyGammaResources();
+		bool ApplyGammaPass(cLowLevelGraphicsVulkan* apOwner,
+			eVulkanGammaPresentationPath aPath);
 	};
 
 	cLowLevelGraphicsVulkan::cLowLevelGraphicsVulkan()
@@ -521,13 +642,15 @@ namespace hpl {
 	cLowLevelGraphicsVulkan::~cLowLevelGraphicsVulkan()
 	{
 		if(mpImpl == NULL) return;
-		mpImpl->mContext.WaitIdle();
+		WaitDeviceIdle();
 		VkDevice device = mpImpl->mContext.GetDevice();
 		if(device != VK_NULL_HANDLE)
 		{
+			mpImpl->DestroyGammaResources();
 			for(std::map<cPipelineKey, VkPipeline>::iterator it = mpImpl->mPipelines.begin();
 				it != mpImpl->mPipelines.end(); ++it)
 				vkDestroyPipeline(device, it->second, NULL);
+			mpImpl->mPipelines.clear();
 			for(size_t i = 0; i < mpImpl->mvFrameResources.size(); ++i)
 			{
 				cFrameResources& frame = mpImpl->mvFrameResources[i];
@@ -551,20 +674,631 @@ namespace hpl {
 		mpImpl = NULL;
 	}
 
+	void cLowLevelGraphicsVulkan::cImpl::DestroyGammaResources()
+	{
+		const VkDevice device = mContext.GetDevice();
+		if(device != VK_NULL_HANDLE)
+		{
+			if(mGamma.mPipeline != VK_NULL_HANDLE)
+				vkDestroyPipeline(device, mGamma.mPipeline, NULL);
+			if(mGamma.mVertexShader != VK_NULL_HANDLE)
+				vkDestroyShaderModule(device, mGamma.mVertexShader, NULL);
+			if(mGamma.mFragmentShader != VK_NULL_HANDLE)
+				vkDestroyShaderModule(device, mGamma.mFragmentShader, NULL);
+			if(mGamma.mPipelineLayout != VK_NULL_HANDLE)
+				vkDestroyPipelineLayout(device, mGamma.mPipelineLayout, NULL);
+			if(mGamma.mDescriptorPool != VK_NULL_HANDLE)
+				vkDestroyDescriptorPool(device, mGamma.mDescriptorPool, NULL);
+			if(mGamma.mDescriptorSetLayout != VK_NULL_HANDLE)
+				vkDestroyDescriptorSetLayout(device, mGamma.mDescriptorSetLayout, NULL);
+			if(mGamma.mSampler != VK_NULL_HANDLE)
+				vkDestroySampler(device, mGamma.mSampler, NULL);
+			for(size_t i = 0; i < mGamma.mvSources.size(); ++i)
+			{
+				cGammaFrameSource& source = mGamma.mvSources[i];
+				if(source.mImageView != VK_NULL_HANDLE)
+					vkDestroyImageView(device, source.mImageView, NULL);
+				if(source.mImage != VK_NULL_HANDLE)
+					vkDestroyImage(device, source.mImage, NULL);
+				if(source.mMemory != VK_NULL_HANDLE)
+					vkFreeMemory(device, source.mMemory, NULL);
+			}
+		}
+		mGamma = cGammaResources();
+	}
+
+	cGammaFrameSource* cLowLevelGraphicsVulkan::cImpl::GetCurrentGammaSource()
+	{
+		if(!mContext.IsFrameActive()) return NULL;
+		const unsigned int index = mContext.GetCurrentFrameIndex();
+		return index < mGamma.mvSources.size() ? &mGamma.mvSources[index] : NULL;
+	}
+
+	const cGammaFrameSource*
+	cLowLevelGraphicsVulkan::cImpl::GetCurrentGammaSource() const
+	{
+		if(!mContext.IsFrameActive()) return NULL;
+		const unsigned int index = mContext.GetCurrentFrameIndex();
+		return index < mGamma.mvSources.size() ? &mGamma.mvSources[index] : NULL;
+	}
+
+	bool cLowLevelGraphicsVulkan::cImpl::TransitionGammaImage(
+		VkImageLayout aNewLayout, VkPipelineStageFlags aDestinationStage,
+		VkAccessFlags aDestinationAccess)
+	{
+		if(!mGamma.mbAvailable || !mContext.IsFrameActive()) return false;
+		cGammaFrameSource* pSource = GetCurrentGammaSource();
+		if(pSource == NULL || pSource->mImage == VK_NULL_HANDLE) return false;
+		VkPipelineStageFlags sourceStage;
+		VkAccessFlags sourceAccess;
+		VulkanSourceMaskForLayout(pSource->mImageLayout, sourceStage, sourceAccess);
+		VkImageMemoryBarrier barrier;
+		std::memset(&barrier, 0, sizeof(barrier));
+		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		barrier.srcAccessMask = sourceAccess;
+		barrier.dstAccessMask = aDestinationAccess;
+		barrier.oldLayout = pSource->mImageLayout;
+		barrier.newLayout = aNewLayout;
+		barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.image = pSource->mImage;
+		barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		barrier.subresourceRange.levelCount = 1;
+		barrier.subresourceRange.layerCount = 1;
+		vkCmdPipelineBarrier(mContext.GetCurrentCommandBuffer(), sourceStage,
+			aDestinationStage, 0, 0, NULL, 0, NULL, 1, &barrier);
+		pSource->mImageLayout = aNewLayout;
+		return true;
+	}
+
+	bool cLowLevelGraphicsVulkan::cImpl::TransitionDefaultColorTarget(
+		VkImageLayout aNewLayout, VkPipelineStageFlags aDestinationStage,
+		VkAccessFlags aDestinationAccess)
+	{
+		if(mbGammaRedirectActive)
+			return TransitionGammaImage(aNewLayout, aDestinationStage,
+				aDestinationAccess);
+		VkPipelineStageFlags sourceStage;
+		VkAccessFlags sourceAccess;
+		VulkanSourceMaskForLayout(mContext.GetCurrentSwapchainImageLayout(),
+			sourceStage, sourceAccess);
+		return mContext.TransitionCurrentSwapchainImage(aNewLayout, sourceStage,
+			aDestinationStage, sourceAccess, aDestinationAccess);
+	}
+
+	VkImage cLowLevelGraphicsVulkan::cImpl::GetDefaultColorImage() const
+	{
+		if(!mbGammaRedirectActive) return mContext.GetCurrentSwapchainImage();
+		const cGammaFrameSource* pSource = GetCurrentGammaSource();
+		return pSource == NULL ? VK_NULL_HANDLE : pSource->mImage;
+	}
+
+	VkImageView cLowLevelGraphicsVulkan::cImpl::GetDefaultColorImageView() const
+	{
+		if(!mbGammaRedirectActive) return mContext.GetCurrentSwapchainImageView();
+		const cGammaFrameSource* pSource = GetCurrentGammaSource();
+		return pSource == NULL ? VK_NULL_HANDLE : pSource->mImageView;
+	}
+
+	VkImageLayout cLowLevelGraphicsVulkan::cImpl::GetDefaultColorImageLayout() const
+	{
+		if(!mbGammaRedirectActive) return mContext.GetCurrentSwapchainImageLayout();
+		const cGammaFrameSource* pSource = GetCurrentGammaSource();
+		return pSource == NULL ? VK_IMAGE_LAYOUT_UNDEFINED : pSource->mImageLayout;
+	}
+
+	bool cLowLevelGraphicsVulkan::cImpl::MaterializeDefaultTargetClear()
+	{
+		if(!mbDefaultTargetNeedsClear) return true;
+		if(!mContext.IsFrameActive() || mbRendering) return false;
+		assert(!mbGammaRedirectActive || (mGamma.mbAvailable &&
+			GetCurrentGammaSource() != NULL &&
+			mGamma.mFormat == mContext.GetSwapchainFormat() &&
+			mGamma.mExtent.width == mContext.GetSwapchainExtent().width &&
+			mGamma.mExtent.height == mContext.GetSwapchainExtent().height));
+		if(!TransitionDefaultColorTarget(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+			VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT)) return false;
+
+		VkRenderingAttachmentInfo colorAttachment;
+		std::memset(&colorAttachment, 0, sizeof(colorAttachment));
+		colorAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+		colorAttachment.imageView = GetDefaultColorImageView();
+		colorAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+		colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+		colorAttachment.clearValue.color.float32[0] = mFrameDefaultClearColor.r;
+		colorAttachment.clearValue.color.float32[1] = mFrameDefaultClearColor.g;
+		colorAttachment.clearValue.color.float32[2] = mFrameDefaultClearColor.b;
+		colorAttachment.clearValue.color.float32[3] = mFrameDefaultClearColor.a;
+		assert(colorAttachment.imageView != VK_NULL_HANDLE);
+
+		VkRenderingInfo renderingInfo;
+		std::memset(&renderingInfo, 0, sizeof(renderingInfo));
+		renderingInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+		renderingInfo.renderArea.extent = mContext.GetSwapchainExtent();
+		renderingInfo.layerCount = 1;
+		renderingInfo.colorAttachmentCount = 1;
+		renderingInfo.pColorAttachments = &colorAttachment;
+		VkCommandBuffer commandBuffer = mContext.GetCurrentCommandBuffer();
+		vkCmdBeginRendering(commandBuffer, &renderingInfo);
+		vkCmdEndRendering(commandBuffer);
+		mbDefaultTargetNeedsClear = false;
+		mBoundGraphicsPipeline = VK_NULL_HANDLE;
+		return true;
+	}
+
+	bool cLowLevelGraphicsVulkan::cImpl::CopyRedirectedSourceToSwapchain()
+	{
+		if(!mbGammaRedirectActive || !mGamma.mbAvailable ||
+		   !mContext.IsFrameActive()) return false;
+		const cGammaFrameSource* pSource = GetCurrentGammaSource();
+		if(pSource == NULL) return false;
+		if(mbDefaultTargetNeedsClear && !MaterializeDefaultTargetClear())
+			return false;
+		if(!TransitionGammaImage(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+			VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT))
+			return false;
+		VkPipelineStageFlags sourceStage;
+		VkAccessFlags sourceAccess;
+		VulkanSourceMaskForLayout(mContext.GetCurrentSwapchainImageLayout(),
+			sourceStage, sourceAccess);
+		if(!mContext.TransitionCurrentSwapchainImage(
+			VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, sourceStage,
+			VK_PIPELINE_STAGE_TRANSFER_BIT, sourceAccess,
+			VK_ACCESS_TRANSFER_WRITE_BIT)) return false;
+
+		VkImageCopy copyRegion;
+		std::memset(&copyRegion, 0, sizeof(copyRegion));
+		copyRegion.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		copyRegion.srcSubresource.layerCount = 1;
+		copyRegion.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		copyRegion.dstSubresource.layerCount = 1;
+		copyRegion.extent.width = mGamma.mExtent.width;
+		copyRegion.extent.height = mGamma.mExtent.height;
+		copyRegion.extent.depth = 1;
+		vkCmdCopyImage(mContext.GetCurrentCommandBuffer(), pSource->mImage,
+			VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+			mContext.GetCurrentSwapchainImage(),
+			VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copyRegion);
+		return true;
+	}
+
+	bool cLowLevelGraphicsVulkan::cImpl::CreateGammaResources(
+		cLowLevelGraphicsVulkan* apOwner)
+	{
+		DestroyGammaResources();
+		mGamma.mbAttempted = true;
+		const VkDevice device = mContext.GetDevice();
+		if(device == VK_NULL_HANDLE) return false;
+
+		mGamma.mFormat = mContext.GetSwapchainFormat();
+		mGamma.mExtent = mContext.GetSwapchainExtent();
+		if(mGamma.mFormat == VK_FORMAT_UNDEFINED ||
+		   mGamma.mExtent.width == 0 || mGamma.mExtent.height == 0)
+			return false;
+
+		VkFormatProperties formatProperties;
+		vkGetPhysicalDeviceFormatProperties(mContext.GetPhysicalDevice(),
+			mGamma.mFormat, &formatProperties);
+		const VkFormatFeatureFlags requiredFormatFeatures =
+			VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+			VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+			VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
+			VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+		if((formatProperties.optimalTilingFeatures & requiredFormatFeatures) !=
+		   requiredFormatFeatures)
+		{
+			Warning("[Vulkan] Swapchain format %d cannot back the sampled gamma image "
+				"(features 0x%x).\n", (int)mGamma.mFormat,
+				(unsigned int)formatProperties.optimalTilingFeatures);
+			return false;
+		}
+
+		VkImageCreateInfo imageInfo;
+		std::memset(&imageInfo, 0, sizeof(imageInfo));
+		imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+		imageInfo.imageType = VK_IMAGE_TYPE_2D;
+		imageInfo.format = mGamma.mFormat;
+		imageInfo.extent.width = mGamma.mExtent.width;
+		imageInfo.extent.height = mGamma.mExtent.height;
+		imageInfo.extent.depth = 1;
+		imageInfo.mipLevels = 1;
+		imageInfo.arrayLayers = 1;
+		imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+		imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+		imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+			VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+			VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+		imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		const unsigned int sourceCount = mContext.GetFramesInFlight();
+		if(sourceCount == 0) return false;
+		mGamma.mvSources.resize(sourceCount);
+		for(unsigned int i = 0; i < sourceCount; ++i)
+		{
+			cGammaFrameSource& source = mGamma.mvSources[i];
+			if(vkCreateImage(device, &imageInfo, NULL, &source.mImage) != VK_SUCCESS)
+				return false;
+
+			VkMemoryRequirements memoryRequirements;
+			vkGetImageMemoryRequirements(device, source.mImage, &memoryRequirements);
+			const unsigned int memoryType = apOwner->FindMemoryType(
+				memoryRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+			if(memoryType == std::numeric_limits<unsigned int>::max()) return false;
+			VkMemoryAllocateInfo memoryInfo;
+			std::memset(&memoryInfo, 0, sizeof(memoryInfo));
+			memoryInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+			memoryInfo.allocationSize = memoryRequirements.size;
+			memoryInfo.memoryTypeIndex = memoryType;
+			if(vkAllocateMemory(device, &memoryInfo, NULL, &source.mMemory) != VK_SUCCESS ||
+			   vkBindImageMemory(device, source.mImage, source.mMemory, 0) != VK_SUCCESS)
+				return false;
+
+			VkImageViewCreateInfo viewInfo;
+			std::memset(&viewInfo, 0, sizeof(viewInfo));
+			viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+			viewInfo.image = source.mImage;
+			viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+			viewInfo.format = mGamma.mFormat;
+			viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			viewInfo.subresourceRange.levelCount = 1;
+			viewInfo.subresourceRange.layerCount = 1;
+			if(vkCreateImageView(device, &viewInfo, NULL, &source.mImageView) != VK_SUCCESS)
+				return false;
+		}
+
+		VkSamplerCreateInfo samplerInfo;
+		std::memset(&samplerInfo, 0, sizeof(samplerInfo));
+		samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+		samplerInfo.magFilter = VK_FILTER_NEAREST;
+		samplerInfo.minFilter = VK_FILTER_NEAREST;
+		samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+		samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+		samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+		samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+		samplerInfo.maxLod = 0.0f;
+		if(vkCreateSampler(device, &samplerInfo, NULL, &mGamma.mSampler) != VK_SUCCESS)
+			return false;
+
+		VkDescriptorSetLayoutBinding descriptorBinding;
+		std::memset(&descriptorBinding, 0, sizeof(descriptorBinding));
+		descriptorBinding.binding = 0;
+		descriptorBinding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		descriptorBinding.descriptorCount = 1;
+		descriptorBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+		VkDescriptorSetLayoutCreateInfo descriptorLayoutInfo;
+		std::memset(&descriptorLayoutInfo, 0, sizeof(descriptorLayoutInfo));
+		descriptorLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+		descriptorLayoutInfo.bindingCount = 1;
+		descriptorLayoutInfo.pBindings = &descriptorBinding;
+		if(vkCreateDescriptorSetLayout(device, &descriptorLayoutInfo, NULL,
+			&mGamma.mDescriptorSetLayout) != VK_SUCCESS) return false;
+
+		VkDescriptorPoolSize poolSize;
+		poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		poolSize.descriptorCount = sourceCount;
+		VkDescriptorPoolCreateInfo poolInfo;
+		std::memset(&poolInfo, 0, sizeof(poolInfo));
+		poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+		poolInfo.maxSets = sourceCount;
+		poolInfo.poolSizeCount = 1;
+		poolInfo.pPoolSizes = &poolSize;
+		if(vkCreateDescriptorPool(device, &poolInfo, NULL,
+			&mGamma.mDescriptorPool) != VK_SUCCESS) return false;
+
+		VkDescriptorSetAllocateInfo descriptorAllocateInfo;
+		std::memset(&descriptorAllocateInfo, 0, sizeof(descriptorAllocateInfo));
+		descriptorAllocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+		descriptorAllocateInfo.descriptorPool = mGamma.mDescriptorPool;
+		std::vector<VkDescriptorSetLayout> descriptorLayouts(sourceCount,
+			mGamma.mDescriptorSetLayout);
+		std::vector<VkDescriptorSet> descriptorSets(sourceCount, VK_NULL_HANDLE);
+		descriptorAllocateInfo.descriptorSetCount = sourceCount;
+		descriptorAllocateInfo.pSetLayouts = &descriptorLayouts[0];
+		if(vkAllocateDescriptorSets(device, &descriptorAllocateInfo,
+			&descriptorSets[0]) != VK_SUCCESS) return false;
+
+		std::vector<VkDescriptorImageInfo> descriptorImages(sourceCount);
+		std::vector<VkWriteDescriptorSet> descriptorWrites(sourceCount);
+		for(unsigned int i = 0; i < sourceCount; ++i)
+		{
+			mGamma.mvSources[i].mDescriptorSet = descriptorSets[i];
+			descriptorImages[i].sampler = mGamma.mSampler;
+			descriptorImages[i].imageView = mGamma.mvSources[i].mImageView;
+			descriptorImages[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			std::memset(&descriptorWrites[i], 0, sizeof(descriptorWrites[i]));
+			descriptorWrites[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			descriptorWrites[i].dstSet = descriptorSets[i];
+			descriptorWrites[i].dstBinding = 0;
+			descriptorWrites[i].descriptorCount = 1;
+			descriptorWrites[i].descriptorType =
+				VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			descriptorWrites[i].pImageInfo = &descriptorImages[i];
+		}
+		vkUpdateDescriptorSets(device, sourceCount, &descriptorWrites[0], 0, NULL);
+
+		VkPushConstantRange gammaPushConstant;
+		gammaPushConstant.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+		gammaPushConstant.offset = 0;
+		gammaPushConstant.size = sizeof(float);
+		VkPipelineLayoutCreateInfo pipelineLayoutInfo;
+		std::memset(&pipelineLayoutInfo, 0, sizeof(pipelineLayoutInfo));
+		pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+		pipelineLayoutInfo.setLayoutCount = 1;
+		pipelineLayoutInfo.pSetLayouts = &mGamma.mDescriptorSetLayout;
+		pipelineLayoutInfo.pushConstantRangeCount = 1;
+		pipelineLayoutInfo.pPushConstantRanges = &gammaPushConstant;
+		if(vkCreatePipelineLayout(device, &pipelineLayoutInfo, NULL,
+			&mGamma.mPipelineLayout) != VK_SUCCESS) return false;
+
+		static const char* gammaVertexSource =
+			"#version 450\n"
+			"layout(location=0) out vec2 hplGammaTexCoord;\n"
+			"void main(){\n"
+			" vec2 p = gl_VertexIndex == 0 ? vec2(-1.0,-1.0) : "
+			"(gl_VertexIndex == 1 ? vec2(3.0,-1.0) : vec2(-1.0,3.0));\n"
+			" gl_Position=vec4(p,0.0,1.0); hplGammaTexCoord=p*0.5+0.5;\n"
+			"}\n";
+		static const char* gammaFragmentSource =
+			"#version 450\n"
+			"layout(set=0,binding=0) uniform sampler2D hplGammaSource;\n"
+			"layout(push_constant) uniform HplGammaPush { float inverseGamma; } hplGamma;\n"
+			"layout(location=0) in vec2 hplGammaTexCoord;\n"
+			"layout(location=0) out vec4 hplGammaOutput;\n"
+			"void main(){ vec4 c=texture(hplGammaSource,hplGammaTexCoord); "
+			"hplGammaOutput=vec4(pow(max(c.rgb,vec3(0.0)),"
+			"vec3(hplGamma.inverseGamma)),c.a); }\n";
+
+		std::vector<uint32_t> shaderCode;
+		tString shaderDiagnostics;
+		if(!cVulkanShaderTranslator::CompileToSpirV(gammaVertexSource, true,
+			"HPL Vulkan final gamma vertex", shaderCode, shaderDiagnostics))
+		{
+			Error("[Vulkan] Could not compile the final gamma vertex shader:\n%s\n",
+				shaderDiagnostics.c_str());
+			return false;
+		}
+		VkShaderModuleCreateInfo shaderInfo;
+		std::memset(&shaderInfo, 0, sizeof(shaderInfo));
+		shaderInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+		shaderInfo.codeSize = shaderCode.size() * sizeof(uint32_t);
+		shaderInfo.pCode = shaderCode.empty() ? NULL : &shaderCode[0];
+		if(vkCreateShaderModule(device, &shaderInfo, NULL,
+			&mGamma.mVertexShader) != VK_SUCCESS) return false;
+
+		shaderCode.clear();
+		shaderDiagnostics.clear();
+		if(!cVulkanShaderTranslator::CompileToSpirV(gammaFragmentSource, false,
+			"HPL Vulkan final gamma fragment", shaderCode, shaderDiagnostics))
+		{
+			Error("[Vulkan] Could not compile the final gamma fragment shader:\n%s\n",
+				shaderDiagnostics.c_str());
+			return false;
+		}
+		shaderInfo.codeSize = shaderCode.size() * sizeof(uint32_t);
+		shaderInfo.pCode = shaderCode.empty() ? NULL : &shaderCode[0];
+		if(vkCreateShaderModule(device, &shaderInfo, NULL,
+			&mGamma.mFragmentShader) != VK_SUCCESS) return false;
+
+		VkPipelineShaderStageCreateInfo shaderStages[2];
+		std::memset(shaderStages, 0, sizeof(shaderStages));
+		shaderStages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+		shaderStages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+		shaderStages[0].module = mGamma.mVertexShader;
+		shaderStages[0].pName = "main";
+		shaderStages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+		shaderStages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+		shaderStages[1].module = mGamma.mFragmentShader;
+		shaderStages[1].pName = "main";
+
+		VkPipelineVertexInputStateCreateInfo vertexInput;
+		std::memset(&vertexInput, 0, sizeof(vertexInput));
+		vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+		VkPipelineInputAssemblyStateCreateInfo inputAssembly;
+		std::memset(&inputAssembly, 0, sizeof(inputAssembly));
+		inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+		inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+		VkPipelineViewportStateCreateInfo viewportState;
+		std::memset(&viewportState, 0, sizeof(viewportState));
+		viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+		viewportState.viewportCount = 1;
+		viewportState.scissorCount = 1;
+		VkPipelineRasterizationStateCreateInfo rasterization;
+		std::memset(&rasterization, 0, sizeof(rasterization));
+		rasterization.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+		rasterization.polygonMode = VK_POLYGON_MODE_FILL;
+		rasterization.cullMode = VK_CULL_MODE_NONE;
+		rasterization.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+		rasterization.lineWidth = 1.0f;
+		VkPipelineMultisampleStateCreateInfo multisample;
+		std::memset(&multisample, 0, sizeof(multisample));
+		multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+		multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+		VkPipelineDepthStencilStateCreateInfo depthStencil;
+		std::memset(&depthStencil, 0, sizeof(depthStencil));
+		depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+		VkPipelineColorBlendAttachmentState blendAttachment;
+		std::memset(&blendAttachment, 0, sizeof(blendAttachment));
+		blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT |
+			VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+		VkPipelineColorBlendStateCreateInfo blendState;
+		std::memset(&blendState, 0, sizeof(blendState));
+		blendState.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+		blendState.attachmentCount = 1;
+		blendState.pAttachments = &blendAttachment;
+		const VkDynamicState dynamicStates[2] = {
+			VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR
+		};
+		VkPipelineDynamicStateCreateInfo dynamicState;
+		std::memset(&dynamicState, 0, sizeof(dynamicState));
+		dynamicState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+		dynamicState.dynamicStateCount = 2;
+		dynamicState.pDynamicStates = dynamicStates;
+		VkPipelineRenderingCreateInfo renderingInfo;
+		std::memset(&renderingInfo, 0, sizeof(renderingInfo));
+		renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+		renderingInfo.colorAttachmentCount = 1;
+		renderingInfo.pColorAttachmentFormats = &mGamma.mFormat;
+		VkGraphicsPipelineCreateInfo pipelineInfo;
+		std::memset(&pipelineInfo, 0, sizeof(pipelineInfo));
+		pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+		pipelineInfo.pNext = &renderingInfo;
+		pipelineInfo.stageCount = 2;
+		pipelineInfo.pStages = shaderStages;
+		pipelineInfo.pVertexInputState = &vertexInput;
+		pipelineInfo.pInputAssemblyState = &inputAssembly;
+		pipelineInfo.pViewportState = &viewportState;
+		pipelineInfo.pRasterizationState = &rasterization;
+		pipelineInfo.pMultisampleState = &multisample;
+		pipelineInfo.pDepthStencilState = &depthStencil;
+		pipelineInfo.pColorBlendState = &blendState;
+		pipelineInfo.pDynamicState = &dynamicState;
+		pipelineInfo.layout = mGamma.mPipelineLayout;
+		if(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo,
+			NULL, &mGamma.mPipeline) != VK_SUCCESS) return false;
+
+		mGamma.mbAvailable = true;
+		assert(mGamma.mvSources.size() == mContext.GetFramesInFlight());
+		for(size_t i = 0; i < mGamma.mvSources.size(); ++i)
+			assert(mGamma.mvSources[i].mImage != VK_NULL_HANDLE &&
+				mGamma.mvSources[i].mDescriptorSet != VK_NULL_HANDLE);
+		Log(" [Vulkan] Final gamma pass ready at %ux%u with %u frame sources "
+			"(live range 0.30-2.00).\n", mGamma.mExtent.width,
+			mGamma.mExtent.height, sourceCount);
+		return true;
+	}
+
+	bool cLowLevelGraphicsVulkan::cImpl::ApplyGammaPass(
+		cLowLevelGraphicsVulkan*, eVulkanGammaPresentationPath aPath)
+	{
+		if(aPath == eVulkanGammaPresentationPath_None ||
+		   !mGamma.mbAvailable || !mContext.IsFrameActive()) return false;
+		cGammaFrameSource* pSource = GetCurrentGammaSource();
+		if(pSource == NULL || pSource->mImage == VK_NULL_HANDLE ||
+		   pSource->mDescriptorSet == VK_NULL_HANDLE) return false;
+		const bool copySwapchain =
+			aPath == eVulkanGammaPresentationPath_CopySwapchain;
+		if(copySwapchain &&
+		   (mContext.GetSwapchainImageUsage() & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) == 0)
+			return false;
+		assert(copySwapchain ? !mbGammaRedirectActive : mbGammaRedirectActive);
+		const VkExtent2D extent = mContext.GetSwapchainExtent();
+		if(mContext.GetSwapchainFormat() != mGamma.mFormat ||
+		   extent.width != mGamma.mExtent.width || extent.height != mGamma.mExtent.height)
+		{
+			if(!mGamma.mbExtentMismatchReported)
+			{
+				Warning("[Vulkan] Skipping gamma after an unsupported live swapchain "
+					"change (%ux%u format %d; gamma image is %ux%u format %d).\n",
+					extent.width, extent.height, (int)mContext.GetSwapchainFormat(),
+					mGamma.mExtent.width, mGamma.mExtent.height, (int)mGamma.mFormat);
+				mGamma.mbExtentMismatchReported = true;
+			}
+			return false;
+		}
+
+		VkCommandBuffer commandBuffer = mContext.GetCurrentCommandBuffer();
+		if(commandBuffer == VK_NULL_HANDLE) return false;
+		if(copySwapchain)
+		{
+			VkPipelineStageFlags swapchainSourceStage;
+			VkAccessFlags swapchainSourceAccess;
+			VulkanSourceMaskForLayout(mContext.GetCurrentSwapchainImageLayout(),
+				swapchainSourceStage, swapchainSourceAccess);
+			if(!mContext.TransitionCurrentSwapchainImage(
+				VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, swapchainSourceStage,
+				VK_PIPELINE_STAGE_TRANSFER_BIT, swapchainSourceAccess,
+				VK_ACCESS_TRANSFER_READ_BIT) ||
+			   !TransitionGammaImage(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+				VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT))
+				return false;
+
+			VkImageCopy copyRegion;
+			std::memset(&copyRegion, 0, sizeof(copyRegion));
+			copyRegion.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			copyRegion.srcSubresource.layerCount = 1;
+			copyRegion.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			copyRegion.dstSubresource.layerCount = 1;
+			copyRegion.extent.width = extent.width;
+			copyRegion.extent.height = extent.height;
+			copyRegion.extent.depth = 1;
+			vkCmdCopyImage(commandBuffer, mContext.GetCurrentSwapchainImage(),
+				VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, pSource->mImage,
+				VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copyRegion);
+		}
+		else if(mbDefaultTargetNeedsClear && !MaterializeDefaultTargetClear())
+		{
+			return false;
+		}
+
+		if(!TransitionGammaImage(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+			VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT))
+			return false;
+		VkPipelineStageFlags swapchainSourceStage;
+		VkAccessFlags swapchainSourceAccess;
+		VulkanSourceMaskForLayout(mContext.GetCurrentSwapchainImageLayout(),
+			swapchainSourceStage, swapchainSourceAccess);
+		if(!mContext.TransitionCurrentSwapchainImage(
+			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, swapchainSourceStage,
+			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, swapchainSourceAccess,
+			VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT)) return false;
+
+		VkRenderingAttachmentInfo colorAttachment;
+		std::memset(&colorAttachment, 0, sizeof(colorAttachment));
+		colorAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+		colorAttachment.imageView = mContext.GetCurrentSwapchainImageView();
+		colorAttachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+		colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+		VkRenderingInfo renderingInfo;
+		std::memset(&renderingInfo, 0, sizeof(renderingInfo));
+		renderingInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+		renderingInfo.renderArea.extent = extent;
+		renderingInfo.layerCount = 1;
+		renderingInfo.colorAttachmentCount = 1;
+		renderingInfo.pColorAttachments = &colorAttachment;
+		vkCmdBeginRendering(commandBuffer, &renderingInfo);
+
+		vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+			mGamma.mPipeline);
+		vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+			mGamma.mPipelineLayout, 0, 1, &pSource->mDescriptorSet, 0, NULL);
+		const float gamma = std::max(0.3f, std::min(2.0f, mfGamma));
+		const float inverseGamma = 1.0f / gamma;
+		vkCmdPushConstants(commandBuffer, mGamma.mPipelineLayout,
+			VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(inverseGamma), &inverseGamma);
+		VkViewport viewport;
+		viewport.x = 0.0f;
+		viewport.y = 0.0f;
+		viewport.width = (float)extent.width;
+		viewport.height = (float)extent.height;
+		viewport.minDepth = 0.0f;
+		viewport.maxDepth = 1.0f;
+		vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+		VkRect2D scissor;
+		std::memset(&scissor, 0, sizeof(scissor));
+		scissor.extent = extent;
+		vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+		vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+		vkCmdEndRendering(commandBuffer);
+		return true;
+	}
+
 	bool cLowLevelGraphicsVulkan::Init(int alWidth, int alHeight, int alDisplay, int alBpp,
 		int abFullscreen, int alMultisampling, eGpuProgramFormat,
 		const tString& asWindowCaption, const cVector2l& avWindowPos)
 	{
+		mpImpl->mvWindowedSize = cVector2l(
+			alWidth > 0 ? alWidth : 800, alHeight > 0 ? alHeight : 600);
 		mpImpl->mlDisplay = alDisplay;
 		mpImpl->mlBpp = alBpp;
 		mpImpl->mlMultisampling = std::max(0, alMultisampling);
 		mpImpl->mbFullscreen = false;
 
-		// HPL2 allocates its deferred and post-effect render targets once at
-		// startup. Do not advertise arbitrary interactive resizing until those
-		// resources have an engine-level recreation contract. Wayland can still
-		// configure a different drawable extent at startup/fullscreen transitions;
-		// that compositor-owned extent is handled below.
+		// Keep the startup window non-resizable: user-selected live mode changes go
+		// through SetDisplayMode, which provides a frame boundary and lets cGraphics
+		// rebuild every screen-sized renderer and post-effect resource atomically.
 		const cSDLWindowStartupMode startupMode = ResolveSDLWindowStartupMode(
 			alWidth, alHeight, alDisplay, abFullscreen != 0);
 		mpImpl->mlDisplay = startupMode.mlDisplay;
@@ -602,6 +1336,14 @@ namespace hpl {
 			SDL_SetWindowSize(mpImpl->mpWindow, startupMode.mlWidth, startupMode.mlHeight);
 		}
 		mpImpl->mbFullscreen = SDLWindowFullscreenActive(mpImpl->mpWindow);
+		if(!mpImpl->mbFullscreen)
+		{
+			int windowWidth = 0;
+			int windowHeight = 0;
+			SDL_GetWindowSize(mpImpl->mpWindow, &windowWidth, &windowHeight);
+			if(windowWidth > 0 && windowHeight > 0)
+				mpImpl->mvWindowedSize = cVector2l(windowWidth, windowHeight);
+		}
 
 		int drawableWidth = 0;
 		int drawableHeight = 0;
@@ -765,13 +1507,24 @@ namespace hpl {
 			("__hpl_fixed_fragment", eGpuShaderType_Fragment, this));
 		mpImpl->mpFixedFragmentShader->AddSamplerUnit("hplFixedTexture", 0);
 		mpImpl->mpFixedProgram = hplNew(cVulkanProgram,
-			("__hpl_fixed_program", GetVulkanDevice()));
+			("__hpl_fixed_program", GetVulkanDevice(), this));
 		mpImpl->mpFixedProgram->SetAutoDestroyShaders(false);
 		if(!mpImpl->mpFixedVertexShader->CreateFromString(fixedVertexSource) ||
 		   !mpImpl->mpFixedFragmentShader->CreateFromString(fixedFragmentSource)) return false;
 		mpImpl->mpFixedProgram->SetShader(eGpuShaderType_Vertex, mpImpl->mpFixedVertexShader);
 		mpImpl->mpFixedProgram->SetShader(eGpuShaderType_Fragment, mpImpl->mpFixedFragmentShader);
 		if(!mpImpl->mpFixedProgram->Link()) return false;
+
+		if(!mpImpl->CreateGammaResources(this))
+		{
+			mpImpl->DestroyGammaResources();
+			mpImpl->mGamma.mbAttempted = true;
+			mpImpl->mGamma.mbFailureReported = true;
+			Warning("[Vulkan] Final gamma resources are unavailable; gamma 1.00 will "
+				"remain neutral, but other gamma values cannot be displayed.\n");
+		}
+		mpImpl->mlKnownSwapchainGeneration =
+			mpImpl->mContext.GetSwapchainGeneration();
 
 		ShowCursor(false);
 		Log(" [Vulkan] Native %s renderer initialized at %dx%d.\n",
@@ -869,21 +1622,303 @@ namespace hpl {
 	const cVector2l& cLowLevelGraphicsVulkan::GetScreenSizeInt() { return mpImpl->mvScreenSize; }
 	bool cLowLevelGraphicsVulkan::GetFullscreenModeActive() { return mpImpl->mbFullscreen; }
 
+	bool cLowLevelGraphicsVulkan::SynchronizeSwapchainResources()
+	{
+		const uint64_t generation = mpImpl->mContext.GetSwapchainGeneration();
+		if(generation == 0 || !mpImpl->mContext.HasSwapchain()) return false;
+		if(generation == mpImpl->mlKnownSwapchainGeneration) return true;
+
+		const VkExtent2D extent = mpImpl->mContext.GetSwapchainExtent();
+		if(extent.width == 0 || extent.height == 0 ||
+		   extent.width > (unsigned int)std::numeric_limits<int>::max() ||
+		   extent.height > (unsigned int)std::numeric_limits<int>::max())
+		{
+			Error("[Vulkan] Refusing invalid replacement swapchain extent %ux%u.\n",
+				extent.width, extent.height);
+			return false;
+		}
+
+		const cVector2l oldSize = mpImpl->mvScreenSize;
+		const cVector2l newSize((int)extent.width, (int)extent.height);
+		const bool sizeChanged = oldSize.x != newSize.x || oldSize.y != newSize.y;
+		if(sizeChanged)
+		{
+			cDepthStencilBufferVulkan* pNewScreenDepth =
+				hplNew(cDepthStencilBufferVulkan, (this, newSize, 24, 8));
+			if(pNewScreenDepth == NULL || !pNewScreenDepth->IsValid())
+			{
+				hplDelete(pNewScreenDepth);
+				Error("[Vulkan] Could not create the %dx%d screen depth/stencil "
+					"attachment for the new display mode.\n", newSize.x, newSize.y);
+				return false;
+			}
+
+			mpImpl->mContext.WaitIdle();
+			cDepthStencilBufferVulkan* pOldScreenDepth = mpImpl->mpScreenDepth;
+			mpImpl->mpScreenDepth = pNewScreenDepth;
+			hplDelete(pOldScreenDepth);
+		}
+
+		const bool gammaDescriptionChanged =
+			mpImpl->mGamma.mFormat != mpImpl->mContext.GetSwapchainFormat() ||
+			mpImpl->mGamma.mExtent.width != extent.width ||
+			mpImpl->mGamma.mExtent.height != extent.height;
+		const bool gammaResourcesChanged = gammaDescriptionChanged;
+		if(gammaResourcesChanged)
+		{
+			mpImpl->mContext.WaitIdle();
+			if(!mpImpl->CreateGammaResources(this))
+			{
+				mpImpl->DestroyGammaResources();
+				mpImpl->mGamma.mbAttempted = true;
+				mpImpl->mGamma.mbFailureReported = true;
+				Warning("[Vulkan] Gamma resources could not be rebuilt for the "
+					"%dx%d display mode; presenting with neutral output gamma.\n",
+					newSize.x, newSize.y);
+			}
+		}
+
+		mpImpl->mvScreenSize = newSize;
+		if(sizeChanged)
+		{
+			if(mpImpl->mvScissorSize.x == oldSize.x &&
+			   mpImpl->mvScissorSize.y == oldSize.y)
+				mpImpl->mvScissorSize = newSize;
+			if(mpImpl->mpFrameBuffer == NULL)
+			{
+				mpImpl->mvFrameBufferPos = cVector2l(0, 0);
+				mpImpl->mvFrameBufferSize = cVector2l(-1, -1);
+			}
+		}
+
+		mpImpl->mbFullscreen = SDLWindowFullscreenActive(mpImpl->mpWindow);
+		const int actualDisplay = SDL_GetWindowDisplayIndex(mpImpl->mpWindow);
+		if(actualDisplay >= 0) mpImpl->mlDisplay = actualDisplay;
+		if(!mpImpl->mbFullscreen)
+		{
+			int windowWidth = 0;
+			int windowHeight = 0;
+			SDL_GetWindowSize(mpImpl->mpWindow, &windowWidth, &windowHeight);
+			if(windowWidth > 0 && windowHeight > 0)
+				mpImpl->mvWindowedSize = cVector2l(windowWidth, windowHeight);
+		}
+		mpImpl->mlKnownSwapchainGeneration = generation;
+		return true;
+	}
+
+	bool cLowLevelGraphicsVulkan::PresentActiveFrame()
+	{
+		if(!mpImpl->mContext.IsFrameActive())
+			return SynchronizeSwapchainResources();
+
+		mpImpl->EndRendering(this, true);
+		if(mpImpl->mbDefaultTargetNeedsClear &&
+		   !mpImpl->MaterializeDefaultTargetClear())
+		{
+			Error("[Vulkan] Could not materialize the default-target clear before present.\n");
+			return false;
+		}
+		const eVulkanGammaPresentationPath gammaPath =
+			VulkanChooseGammaPresentationPath(mpImpl->mbGammaRedirectActive,
+				mpImpl->mfGamma, mpImpl->mGamma.mbAvailable,
+				(mpImpl->mContext.GetSwapchainImageUsage() &
+					VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0);
+		if(gammaPath != eVulkanGammaPresentationPath_None &&
+		   !mpImpl->ApplyGammaPass(this, gammaPath))
+		{
+			if(!mpImpl->mbGammaRedirectActive ||
+			   !mpImpl->CopyRedirectedSourceToSwapchain())
+			{
+				Error("[Vulkan] The final gamma pass and safe presentation fallback both failed.\n");
+				return false;
+			}
+			if(!mpImpl->mGamma.mbFailureReported)
+			{
+				Warning("[Vulkan] The final gamma pass could not be recorded; "
+					"presenting this frame without gamma correction.\n");
+				mpImpl->mGamma.mbFailureReported = true;
+			}
+		}
+		else if(gammaPath == eVulkanGammaPresentationPath_None &&
+			VulkanGammaCorrectionRequired(mpImpl->mfGamma) &&
+			!mpImpl->mGamma.mbFailureReported)
+		{
+			Warning("[Vulkan] Gamma correction is unavailable for this frame; "
+				"presenting neutral output.\n");
+			mpImpl->mGamma.mbFailureReported = true;
+		}
+		const bool presented = mpImpl->mContext.EndFrameAndPresent();
+		if(presented) ++mpImpl->mlSubmissionGeneration;
+		mpImpl->mBoundGraphicsPipeline = VK_NULL_HANDLE;
+		mpImpl->mlPreparedFrame = ~0u;
+		mpImpl->mbGammaRedirectActive = false;
+		mpImpl->mbDefaultTargetNeedsClear = false;
+		if(!presented) return false;
+		return SynchronizeSwapchainResources();
+	}
+
+	bool cLowLevelGraphicsVulkan::SetDisplayMode(const cVideoMode& aVideoMode,
+		bool abFullscreen)
+	{
+		if(mpImpl->mpWindow == NULL || !mpImpl->mContext.HasSwapchain())
+		{
+			Error("[Vulkan] Cannot change display mode before window initialization.\n");
+			return false;
+		}
+
+		// cGraphics normally arrives here after WaitAndFinishRendering(), whose
+		// partial flush intentionally retains the acquired image. Present that
+		// image before changing the WSI objects so its acquire semaphore and image
+		// ownership have a normal frame boundary.
+		if(!PresentActiveFrame())
+		{
+			Error("[Vulkan] Could not finish the active frame before changing mode.\n");
+			return false;
+		}
+		mpImpl->mContext.WaitIdle();
+
+		const bool oldFullscreen = SDLWindowFullscreenActive(mpImpl->mpWindow);
+		const Uint32 oldWindowFlags = SDL_GetWindowFlags(mpImpl->mpWindow);
+		const bool oldDesktopFullscreen = oldFullscreen &&
+			(oldWindowFlags & SDL_WINDOW_FULLSCREEN_DESKTOP) ==
+				SDL_WINDOW_FULLSCREEN_DESKTOP;
+		const int oldDisplay = mpImpl->mlDisplay;
+		const cVector2l oldScreenSize = mpImpl->mvScreenSize;
+		cVector2l oldWindowedSize = mpImpl->mvWindowedSize;
+		if(!oldFullscreen)
+		{
+			int windowWidth = 0;
+			int windowHeight = 0;
+			SDL_GetWindowSize(mpImpl->mpWindow, &windowWidth, &windowHeight);
+			if(windowWidth > 0 && windowHeight > 0)
+				oldWindowedSize = cVector2l(windowWidth, windowHeight);
+		}
+		mpImpl->mvWindowedSize = oldWindowedSize;
+
+		cVector2l requestedSize = aVideoMode.mvScreenSize;
+		if(!abFullscreen && (requestedSize.x <= 0 || requestedSize.y <= 0))
+			requestedSize = oldWindowedSize;
+		const cSDLWindowStartupMode targetMode = ResolveSDLWindowStartupMode(
+			requestedSize.x, requestedSize.y, aVideoMode.mlDisplay, abFullscreen);
+
+		const cSDLWindowStartupMode rollbackMode = ResolveSDLWindowStartupMode(
+			oldFullscreen && oldDesktopFullscreen ? 0 :
+				(oldFullscreen ? oldScreenSize.x : oldWindowedSize.x),
+			oldFullscreen && oldDesktopFullscreen ? 0 :
+				(oldFullscreen ? oldScreenSize.y : oldWindowedSize.y),
+			oldDisplay, oldFullscreen);
+
+		const cSDLWindowStartupMode fallbackMode = ResolveSDLWindowStartupMode(
+			oldWindowedSize.x > 0 ? oldWindowedSize.x : 800,
+			oldWindowedSize.y > 0 ? oldWindowedSize.y : 600,
+			oldDisplay, false);
+
+		// The supplied mode has already been validated by SDL's resolver. This
+		// lambda additionally waits for a nonzero Vulkan drawable, replaces the
+		// swapchain, and only then publishes the matching low-level resources.
+		const std::function<bool (const cSDLWindowStartupMode&)> applyMode =
+			[this](const cSDLWindowStartupMode& mode) -> bool
+		{
+			SDL_ClearError();
+			if(!ApplySDLWindowMode(mpImpl->mpWindow, mode)) return false;
+			int drawableWidth = 0;
+			int drawableHeight = 0;
+			// ApplySDLWindowMode already accepted the compositor's stable logical
+			// geometry (including SDL's closest exclusive mode). Match that actual
+			// result rather than assuming a custom request was available verbatim.
+			int expectedWidth = 0;
+			int expectedHeight = 0;
+			SDL_GetWindowSize(mpImpl->mpWindow, &expectedWidth, &expectedHeight);
+			if(!WaitForVulkanDrawable(mpImpl->mpWindow, drawableWidth, drawableHeight,
+				expectedWidth, expectedHeight)) return false;
+
+			const uint64_t oldGeneration =
+				mpImpl->mContext.GetSwapchainGeneration();
+			mpImpl->mContext.NotifyResize();
+			if(!mpImpl->mContext.RecreateSwapchain() ||
+			   mpImpl->mContext.GetSwapchainGeneration() == oldGeneration)
+				return false;
+			return SynchronizeSwapchainResources();
+		};
+
+		if(applyMode(targetMode))
+		{
+			Log("[Vulkan] Display mode active: %dx%d on display %d (%s).\n",
+				mpImpl->mvScreenSize.x, mpImpl->mvScreenSize.y, mpImpl->mlDisplay,
+				mpImpl->mbFullscreen ? "fullscreen" : "windowed");
+			return true;
+		}
+
+		const char* pTargetError = SDL_GetError();
+		Warning("[Vulkan] Display mode request failed%s%s; restoring the previous mode.\n",
+			pTargetError != NULL && pTargetError[0] != '\0' ? ": " : "",
+			pTargetError != NULL ? pTargetError : "");
+		if(applyMode(rollbackMode))
+		{
+			mpImpl->mvWindowedSize = oldWindowedSize;
+			return false;
+		}
+
+		Error("[Vulkan] Previous display mode could not be restored; falling back "
+			"to a safe window.\n");
+		if(applyMode(fallbackMode))
+		{
+			mpImpl->mvWindowedSize = cVector2l(fallbackMode.mlWidth,
+				fallbackMode.mlHeight);
+			return false;
+		}
+
+		// Publish the observable state even after a catastrophic compositor/WSI
+		// failure so callers never retain a stale fullscreen flag.
+		mpImpl->mbFullscreen = SDLWindowFullscreenActive(mpImpl->mpWindow);
+		const int actualDisplay = SDL_GetWindowDisplayIndex(mpImpl->mpWindow);
+		if(actualDisplay >= 0) mpImpl->mlDisplay = actualDisplay;
+		Error("[Vulkan] Safe-window fallback also failed; the current drawable may "
+			"be unusable.\n");
+		return false;
+	}
+
 	void cLowLevelGraphicsVulkan::SetVsyncActive(bool abX, bool abAdaptive)
 	{
+		abAdaptive = abX && abAdaptive;
+		if(mpImpl->mbVsync == abX && mpImpl->mbAdaptiveVsync == abAdaptive)
+			return;
 		mpImpl->mbVsync = abX;
 		mpImpl->mbAdaptiveVsync = abAdaptive;
-		// FIFO is deliberately used on Wayland. The swapchain implementation can
-		// grow mailbox/immediate selection without changing this public contract.
+		mpImpl->mContext.SetPresentModePreference(abX, abAdaptive);
+
+		if(!mpImpl->mContext.HasSwapchain() || mpImpl->mContext.IsFrameActive())
+			return;
+		if(!mpImpl->mContext.RecreateSwapchain())
+		{
+			Warning("[Vulkan] Could not immediately apply the requested presentation "
+				"mode; it will be retried at the next swapchain recreation.\n");
+			return;
+		}
+		if(!SynchronizeSwapchainResources())
+			Error("[Vulkan] Could not synchronize resources after changing the "
+				"presentation mode.\n");
 	}
 
 	void cLowLevelGraphicsVulkan::SetMultisamplingActive(bool) {}
 
 	void cLowLevelGraphicsVulkan::SetGammaCorrection(float afX)
 	{
-		// Wayland does not expose a per-window gamma ramp. Retain the setting so a
-		// final-present gamma pass can consume it without pretending SDL applied it.
-		mpImpl->mfGamma = afX;
+		// Native Wayland has no per-window hardware gamma ramp. Match SDL's gamma
+		// response in the Vulkan final-present pass, clamped to the game's UI range.
+		mpImpl->mfGamma = std::isfinite(afX)
+			? std::max(0.3f, std::min(2.0f, afX)) : 1.0f;
+		// The frame policy is immutable once the logical default target has been
+		// touched. Before that point a menu slider change can still choose the
+		// zero-copy source (or return to the neutral swapchain path) safely.
+		if(mpImpl->mContext.IsFrameActive() &&
+		   mpImpl->mbDefaultTargetNeedsClear)
+		{
+			mpImpl->mbGammaRedirectActive = VulkanShouldRedirectDefaultTarget(
+				mpImpl->mfGamma, mpImpl->mGamma.mbAvailable,
+				(mpImpl->mContext.GetSwapchainImageUsage() &
+				 VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0);
+		}
 	}
 
 	float cLowLevelGraphicsVulkan::GetGammaCorrection() { return mpImpl->mfGamma; }
@@ -895,7 +1930,7 @@ namespace hpl {
 
 	iGpuProgram* cLowLevelGraphicsVulkan::CreateGpuProgram(const tString& asName)
 	{
-		return hplNew(cVulkanProgram, (asName, GetVulkanDevice()));
+		return hplNew(cVulkanProgram, (asName, GetVulkanDevice(), this));
 	}
 
 	iGpuShader* cLowLevelGraphicsVulkan::CreateGpuShader(const tString& asName,
@@ -955,12 +1990,17 @@ namespace hpl {
 	bool cLowLevelGraphicsVulkan::EnsureFrameActive()
 	{
 		if(mpImpl->mContext.IsFrameActive()) return true;
-		VkClearColorValue clear;
-		clear.float32[0] = mpImpl->mClearColor.r;
-		clear.float32[1] = mpImpl->mClearColor.g;
-		clear.float32[2] = mpImpl->mClearColor.b;
-		clear.float32[3] = mpImpl->mClearColor.a;
-		if(!mpImpl->mContext.BeginFrame(clear)) return false;
+		if(!mpImpl->mContext.BeginFrame()) return false;
+		mpImpl->mBoundGraphicsPipeline = VK_NULL_HANDLE;
+		mpImpl->mbGammaRedirectActive = VulkanShouldRedirectDefaultTarget(
+			mpImpl->mfGamma, mpImpl->mGamma.mbAvailable,
+			(mpImpl->mContext.GetSwapchainImageUsage() &
+			 VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0);
+		mpImpl->mbDefaultTargetNeedsClear = true;
+		mpImpl->mFrameDefaultClearColor = mpImpl->mClearColor;
+		assert(!mpImpl->mbGammaRedirectActive ||
+			(mpImpl->mGamma.mbAvailable &&
+			 mpImpl->GetCurrentGammaSource() != NULL));
 
 		const unsigned int frameIndex = mpImpl->mContext.GetCurrentFrameIndex();
 		if(frameIndex >= mpImpl->mvFrameResources.size()) return false;
@@ -986,12 +2026,40 @@ namespace hpl {
 		return mpImpl->PrepareSampledTextures(this);
 	}
 
-	bool cLowLevelGraphicsVulkan::cImpl::BeginRendering(cLowLevelGraphicsVulkan* apOwner)
+	bool cLowLevelGraphicsVulkan::cImpl::BeginRendering(cLowLevelGraphicsVulkan* apOwner,
+		tClearFrameBufferFlag aClearFlags)
 	{
-		if(mbRendering) return true;
+		if(mbRendering)
+		{
+			assert(aClearFlags == 0);
+			return aClearFlags == 0;
+		}
 		if(!apOwner->EnsureFrameActive()) return false;
 		VkCommandBuffer commandBuffer = mContext.GetCurrentCommandBuffer();
 		if(commandBuffer == VK_NULL_HANDLE) return false;
+		const bool defaultTarget = mpFrameBuffer == NULL;
+
+		cVector2l targetSize = defaultTarget
+			? cVector2l((int)mContext.GetSwapchainExtent().width,
+				(int)mContext.GetSwapchainExtent().height)
+			: mpFrameBuffer->GetSize();
+		cVector2l renderPos = mvFrameBufferPos;
+		cVector2l renderSize = mvFrameBufferSize;
+		if(renderSize.x < 0 || renderSize.y < 0) renderSize = targetSize;
+		renderPos.x = std::max(0, std::min(renderPos.x, targetSize.x));
+		renderPos.y = std::max(0, std::min(renderPos.y, targetSize.y));
+		renderSize.x = std::max(0, std::min(renderSize.x, targetSize.x - renderPos.x));
+		renderSize.y = std::max(0, std::min(renderSize.y, targetSize.y - renderPos.y));
+		const bool fullRenderArea = VulkanRenderAreaCoversTarget(renderPos.x,
+			renderPos.y, renderSize.x, renderSize.y, targetSize.x, targetSize.y);
+		if(defaultTarget && mbDefaultTargetNeedsClear && !fullRenderArea &&
+		   !MaterializeDefaultTargetClear()) return false;
+		const bool foldDefaultClear = defaultTarget && mbDefaultTargetNeedsClear;
+		const bool clearColor = foldDefaultClear ||
+			(aClearFlags & eClearFrameBufferFlag_Color) != 0;
+		const cColor& colorClearValue =
+			(aClearFlags & eClearFrameBufferFlag_Color) != 0
+				? mClearColor : mFrameDefaultClearColor;
 
 		VkRenderingAttachmentInfo colorAttachments[kMaxDrawColorBuffers];
 		std::memset(colorAttachments, 0, sizeof(colorAttachments));
@@ -1004,16 +2072,23 @@ namespace hpl {
 		renderingInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
 		renderingInfo.layerCount = 1;
 
-		cVector2l targetSize;
-		if(mpFrameBuffer == NULL)
+		if(defaultTarget)
 		{
-			targetSize = cVector2l((int)mContext.GetSwapchainExtent().width,
-				(int)mContext.GetSwapchainExtent().height);
+			if(!TransitionDefaultColorTarget(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+				VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+				VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+					VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT)) return false;
 			colorAttachments[0].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-			colorAttachments[0].imageView = mContext.GetCurrentSwapchainImageView();
+			colorAttachments[0].imageView = GetDefaultColorImageView();
 			colorAttachments[0].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-			colorAttachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+			colorAttachments[0].loadOp = clearColor
+				? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
 			colorAttachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+			colorAttachments[0].clearValue.color.float32[0] = colorClearValue.r;
+			colorAttachments[0].clearValue.color.float32[1] = colorClearValue.g;
+			colorAttachments[0].clearValue.color.float32[2] = colorClearValue.b;
+			colorAttachments[0].clearValue.color.float32[3] = colorClearValue.a;
+			assert(colorAttachments[0].imageView != VK_NULL_HANDLE);
 			renderingInfo.colorAttachmentCount = 1;
 			renderingInfo.pColorAttachments = colorAttachments;
 
@@ -1029,12 +2104,20 @@ namespace hpl {
 				depthAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
 				depthAttachment.imageView = mpScreenDepth->GetVulkanImageView();
 				depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-				depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+				depthAttachment.loadOp =
+					(aClearFlags & eClearFrameBufferFlag_Depth) != 0
+						? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
 				depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+				depthAttachment.clearValue.depthStencil.depth = mfClearDepth;
+				depthAttachment.clearValue.depthStencil.stencil =
+					(unsigned int)mlClearStencil;
 				renderingInfo.pDepthAttachment = &depthAttachment;
 				if((mpScreenDepth->GetVulkanAspectMask() & VK_IMAGE_ASPECT_STENCIL_BIT) != 0)
 				{
 					stencilAttachment = depthAttachment;
+					stencilAttachment.loadOp =
+						(aClearFlags & eClearFrameBufferFlag_Stencil) != 0
+							? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
 					renderingInfo.pStencilAttachment = &stencilAttachment;
 				}
 			}
@@ -1048,7 +2131,6 @@ namespace hpl {
 				return false;
 			}
 			if(!pFrameBuffer->TransitionForRendering(commandBuffer)) return false;
-			targetSize = pFrameBuffer->GetSize();
 			const int outputCount = std::max(0, std::min(kMaxDrawColorBuffers, mlDrawTargetCount));
 			for(int output = 0; output < outputCount; ++output)
 			{
@@ -1061,9 +2143,15 @@ namespace hpl {
 					info.imageLayout = info.imageView == VK_NULL_HANDLE
 						? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 					info.loadOp = info.imageView == VK_NULL_HANDLE
-						? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
+						? VK_ATTACHMENT_LOAD_OP_DONT_CARE
+						: (clearColor ? VK_ATTACHMENT_LOAD_OP_CLEAR
+							: VK_ATTACHMENT_LOAD_OP_LOAD);
 					info.storeOp = info.imageView == VK_NULL_HANDLE
 						? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+					info.clearValue.color.float32[0] = colorClearValue.r;
+					info.clearValue.color.float32[1] = colorClearValue.g;
+					info.clearValue.color.float32[2] = colorClearValue.b;
+					info.clearValue.color.float32[3] = colorClearValue.a;
 				}
 			}
 			renderingInfo.colorAttachmentCount = outputCount;
@@ -1074,31 +2162,33 @@ namespace hpl {
 				depthAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
 				depthAttachment.imageView = pFrameBuffer->GetDepthImageView();
 				depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-				depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+				depthAttachment.loadOp =
+					(aClearFlags & eClearFrameBufferFlag_Depth) != 0
+						? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
 				depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+				depthAttachment.clearValue.depthStencil.depth = mfClearDepth;
+				depthAttachment.clearValue.depthStencil.stencil =
+					(unsigned int)mlClearStencil;
 				if((pFrameBuffer->GetDepthAspect() & VK_IMAGE_ASPECT_DEPTH_BIT) != 0)
 					renderingInfo.pDepthAttachment = &depthAttachment;
 				if((pFrameBuffer->GetDepthAspect() & VK_IMAGE_ASPECT_STENCIL_BIT) != 0)
 				{
 					stencilAttachment = depthAttachment;
+					stencilAttachment.loadOp =
+						(aClearFlags & eClearFrameBufferFlag_Stencil) != 0
+							? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
 					renderingInfo.pStencilAttachment = &stencilAttachment;
 				}
 			}
 		}
 
-		cVector2l renderPos = mvFrameBufferPos;
-		cVector2l renderSize = mvFrameBufferSize;
-		if(renderSize.x < 0 || renderSize.y < 0) renderSize = targetSize;
-		renderPos.x = std::max(0, std::min(renderPos.x, targetSize.x));
-		renderPos.y = std::max(0, std::min(renderPos.y, targetSize.y));
-		renderSize.x = std::max(0, std::min(renderSize.x, targetSize.x - renderPos.x));
-		renderSize.y = std::max(0, std::min(renderSize.y, targetSize.y - renderPos.y));
 		renderingInfo.renderArea.offset.x = renderPos.x;
 		renderingInfo.renderArea.offset.y = renderPos.y;
 		renderingInfo.renderArea.extent.width = (unsigned int)renderSize.x;
 		renderingInfo.renderArea.extent.height = (unsigned int)renderSize.y;
 		vkCmdBeginRendering(commandBuffer, &renderingInfo);
 		mbRendering = true;
+		if(foldDefaultClear) mbDefaultTargetNeedsClear = false;
 		return true;
 	}
 
@@ -1164,7 +2254,10 @@ namespace hpl {
 		if(apProgram == NULL || !apProgram->IsLinked()) return VK_NULL_HANDLE;
 
 		cPipelineKey key;
-		key.mlProgram = reinterpret_cast<uintptr_t>(apProgram);
+		const cVulkanProgramCacheIdentity programIdentity =
+			apProgram->GetCacheIdentity();
+		key.mlProgramInstance = programIdentity.mlInstance;
+		key.mlProgramLink = programIdentity.mlLink;
 		key.mlVertexLayoutHash = HashVertexLayout(aBinding, avAttributes);
 		key.mlTopology = (unsigned int)ToVulkanTopology(aDrawType);
 		unsigned int actualVertexInputMask = 0;
@@ -1182,24 +2275,6 @@ namespace hpl {
 			return VK_NULL_HANDLE;
 		}
 
-		std::vector<VkVertexInputAttributeDescription> pipelineAttributes = avAttributes;
-		for(unsigned int location = 1; location < 32; ++location)
-		{
-			if((missingVertexInputMask & (1u << location)) == 0) continue;
-			VkVertexInputAttributeDescription defaultAttribute;
-			if(!GetDefaultVertexAttribute(location, defaultAttribute))
-			{
-				Error("[Vulkan] Program '%s' requires unsupported default vertex input %u.\n",
-					apProgram->GetName().c_str(), location);
-				return VK_NULL_HANDLE;
-			}
-			pipelineAttributes.push_back(defaultAttribute);
-		}
-		VkVertexInputBindingDescription pipelineBindings[2];
-		pipelineBindings[0] = aBinding;
-		pipelineBindings[1].binding = 1;
-		pipelineBindings[1].stride = sizeof(cDefaultVertexAttributes);
-		pipelineBindings[1].inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
 		if(mpFrameBuffer == NULL)
 		{
 			key.mlColorAttachmentCount = 1;
@@ -1264,8 +2339,15 @@ namespace hpl {
 		key.mlDepthBiasBits = FloatBits(mfDepthBias);
 		key.mlSlopeBiasBits = FloatBits(mfSlopeBias);
 
+		if(mbHasLastPipeline && key == mLastPipelineKey) return mLastPipeline;
 		std::map<cPipelineKey, VkPipeline>::const_iterator found = mPipelines.find(key);
-		if(found != mPipelines.end()) return found->second;
+		if(found != mPipelines.end())
+		{
+			mbHasLastPipeline = true;
+			mLastPipelineKey = key;
+			mLastPipeline = found->second;
+			return found->second;
+		}
 		if(missingVertexInputMask != 0)
 		{
 			Log("[Vulkan] Program '%s' requires vertex inputs 0x%04x; layout "
@@ -1273,6 +2355,28 @@ namespace hpl {
 				apProgram->GetName().c_str(), requiredVertexInputMask,
 				actualVertexInputMask, missingVertexInputMask);
 		}
+
+		// The attribute copy and compatibility-default expansion are needed only
+		// when a new VkPipeline is actually created. Keeping them below both cache
+		// hit paths avoids a heap allocation on ordinary draws.
+		std::vector<VkVertexInputAttributeDescription> pipelineAttributes = avAttributes;
+		for(unsigned int location = 1; location < 32; ++location)
+		{
+			if((missingVertexInputMask & (1u << location)) == 0) continue;
+			VkVertexInputAttributeDescription defaultAttribute;
+			if(!GetDefaultVertexAttribute(location, defaultAttribute))
+			{
+				Error("[Vulkan] Program '%s' requires unsupported default vertex input %u.\n",
+					apProgram->GetName().c_str(), location);
+				return VK_NULL_HANDLE;
+			}
+			pipelineAttributes.push_back(defaultAttribute);
+		}
+		VkVertexInputBindingDescription pipelineBindings[2];
+		pipelineBindings[0] = aBinding;
+		pipelineBindings[1].binding = 1;
+		pipelineBindings[1].stride = sizeof(cDefaultVertexAttributes);
+		pipelineBindings[1].inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
 
 		VkPipelineShaderStageCreateInfo stages[2];
 		std::memset(stages, 0, sizeof(stages));
@@ -1409,6 +2513,9 @@ namespace hpl {
 			return VK_NULL_HANDLE;
 		}
 		mPipelines[key] = pipeline;
+		mbHasLastPipeline = true;
+		mLastPipelineKey = key;
+		mLastPipeline = pipeline;
 		return pipeline;
 	}
 
@@ -1434,7 +2541,11 @@ namespace hpl {
 		VkPipeline pipeline = GetOrCreatePipeline(apOwner, apProgram, aDrawType,
 			aBinding, avAttributes);
 		if(pipeline == VK_NULL_HANDLE) return false;
-		vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+		if(mBoundGraphicsPipeline != pipeline)
+		{
+			vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+			mBoundGraphicsPipeline = pipeline;
+		}
 
 		UpdateCompatibilityUniforms(apProgram, abHasVertexColor);
 		if(apProgram == mpFixedProgram)
@@ -1616,6 +2727,7 @@ namespace hpl {
 		int alOverrideCount)
 	{
 		if(apBuffer == NULL || !apBuffer->IsCompiled()) return false;
+		if(!EnsureFrameActive() || !apBuffer->PrepareForDraw()) return false;
 		cVulkanProgram* pProgram = mpImpl->GetDrawProgram();
 		const bool hasVertexColor =
 			(apBuffer->GetVertexElementFlags() & eVertexElementFlag_Color0) != 0;
@@ -1693,6 +2805,7 @@ namespace hpl {
 			apBuffer->GetVulkanBindingDescription(),
 			apBuffer->GetVulkanAttributeDescriptions(), hasVertexColor)) return false;
 		VkCommandBuffer commandBuffer = GetCurrentCommandBuffer();
+		if(apBuffer->GetVulkanVertexBuffer() == VK_NULL_HANDLE) return false;
 		const VkBuffer vertexBuffers[2] = {
 			apBuffer->GetVulkanVertexBuffer(),
 			mpImpl->mDefaultVertexAttributes.mBuffer
@@ -1735,17 +2848,27 @@ namespace hpl {
 	{
 		if(!EnsureFrameActive()) return;
 		mpImpl->EndRendering(this, false);
+		if(aFlags == 0) return;
+		const cVector2l targetSize = mpImpl->mpFrameBuffer != NULL
+			? mpImpl->mpFrameBuffer->GetSize() : mpImpl->mvScreenSize;
+		if(VulkanRenderAreaCoversTarget(mpImpl->mvFrameBufferPos.x,
+			mpImpl->mvFrameBufferPos.y, mpImpl->mvFrameBufferSize.x,
+			mpImpl->mvFrameBufferSize.y, targetSize.x, targetSize.y))
+		{
+			// Starting the next rendering scope with CLEAR avoids both the old
+			// attachment LOAD and a separate transfer/clear-attachments command.
+			mpImpl->BeginRendering(this, aFlags);
+			return;
+		}
 		VkCommandBuffer commandBuffer = GetCurrentCommandBuffer();
 
 		if(mpImpl->mpFrameBuffer == NULL)
 		{
 			if((aFlags & eClearFrameBufferFlag_Color) != 0)
 			{
-				mpImpl->mContext.TransitionCurrentSwapchainImage(
+				mpImpl->TransitionDefaultColorTarget(
 					VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-					VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
 					VK_PIPELINE_STAGE_TRANSFER_BIT,
-					VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
 					VK_ACCESS_TRANSFER_WRITE_BIT);
 				VkClearColorValue clear;
 				clear.float32[0] = mpImpl->mClearColor.r;
@@ -1758,14 +2881,13 @@ namespace hpl {
 				range.levelCount = 1;
 				range.layerCount = 1;
 				vkCmdClearColorImage(commandBuffer,
-					mpImpl->mContext.GetCurrentSwapchainImage(),
+					mpImpl->GetDefaultColorImage(),
 					VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &range);
-				mpImpl->mContext.TransitionCurrentSwapchainImage(
+				mpImpl->TransitionDefaultColorTarget(
 					VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-					VK_PIPELINE_STAGE_TRANSFER_BIT,
 					VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-					VK_ACCESS_TRANSFER_WRITE_BIT,
 					VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+				mpImpl->mbDefaultTargetNeedsClear = false;
 			}
 			if((aFlags & (eClearFrameBufferFlag_Depth | eClearFrameBufferFlag_Stencil)) != 0 &&
 			   mpImpl->mpScreenDepth != NULL)
@@ -1860,24 +2982,74 @@ namespace hpl {
 	void cLowLevelGraphicsVulkan::FlushRendering()
 	{
 		if(!mpImpl->mContext.IsFrameActive()) return;
+		// Vulkan commands are already recorded as draw calls arrive. Closing the
+		// dynamic-rendering scope is enough to preserve HPL's ordering contract;
+		// submitting and waiting here would serialize every frame before present.
 		mpImpl->EndRendering(this, false);
-		if(!mpImpl->mContext.FlushFrameCommands())
-			Error("[Vulkan] Failed to flush partial-frame commands.\n");
+	}
+
+	bool cLowLevelGraphicsVulkan::SubmitFrameCommandsAndWait()
+	{
+		if(!mpImpl->mContext.IsFrameActive())
+		{
+			// A query can belong to an already submitted frame. There is no current
+			// command buffer to submit in that case, but its queue work must finish
+			// before a synchronous result consumer proceeds.
+			mpImpl->mContext.WaitIdle();
+			++mpImpl->mlSubmissionGeneration;
+			return true;
+		}
+
+		mpImpl->EndRendering(this, false);
+		if(mpImpl->mContext.SubmitFrameCommandsAndWait())
+		{
+			mpImpl->mBoundGraphicsPipeline = VK_NULL_HANDLE;
+			++mpImpl->mlSubmissionGeneration;
+			return true;
+		}
+		Error("[Vulkan] Failed to submit and wait for partial-frame commands.\n");
+		return false;
+	}
+
+	uint64_t cLowLevelGraphicsVulkan::GetVulkanSubmissionGeneration() const
+	{
+		return mpImpl->mlSubmissionGeneration;
+	}
+
+	void cLowLevelGraphicsVulkan::InvalidatePipelinesForProgram(
+		const cVulkanProgram* apProgram)
+	{
+		if(apProgram == NULL || mpImpl == NULL) return;
+		const uint64_t instance = apProgram->GetCacheIdentity().mlInstance;
+		WaitDeviceIdle();
+		const VkDevice device = GetVulkanDevice();
+		for(std::map<cPipelineKey, VkPipeline>::iterator it = mpImpl->mPipelines.begin();
+			it != mpImpl->mPipelines.end();)
+		{
+			if(it->first.mlProgramInstance != instance)
+			{
+				++it;
+				continue;
+			}
+			if(device != VK_NULL_HANDLE && it->second != VK_NULL_HANDLE)
+				vkDestroyPipeline(device, it->second, NULL);
+			mpImpl->mPipelines.erase(it++);
+		}
+		mpImpl->mbHasLastPipeline = false;
+		mpImpl->mLastPipeline = VK_NULL_HANDLE;
+		mpImpl->mBoundGraphicsPipeline = VK_NULL_HANDLE;
 	}
 
 	void cLowLevelGraphicsVulkan::WaitAndFinishRendering()
 	{
-		if(mpImpl->mContext.IsFrameActive()) FlushRendering();
+		if(mpImpl->mContext.IsFrameActive()) SubmitFrameCommandsAndWait();
 		mpImpl->mContext.WaitIdle();
 	}
 
 	void cLowLevelGraphicsVulkan::SwapBuffers()
 	{
-		if(!mpImpl->mContext.IsFrameActive()) return;
-		mpImpl->EndRendering(this, true);
-		if(!mpImpl->mContext.EndFrameAndPresent())
+		if(!PresentActiveFrame())
 			Error("[Vulkan] Failed to present frame.\n");
-		mpImpl->mlPreparedFrame = ~0u;
 	}
 
 	void cLowLevelGraphicsVulkan::SetCurrentFrameBuffer(iFrameBuffer* apFrameBuffer,
@@ -1943,6 +3115,8 @@ namespace hpl {
 		cVulkanTexture* pTexture = dynamic_cast<cVulkanTexture*>(apTex);
 		if(pTexture == NULL || !pTexture->IsValid() || !EnsureFrameActive()) return;
 		mpImpl->EndRendering(this, false);
+		if(mpImpl->mpFrameBuffer == NULL &&
+		   !mpImpl->MaterializeDefaultTargetClear()) return;
 		VkCommandBuffer commandBuffer = GetCurrentCommandBuffer();
 
 		VkImage sourceImage = VK_NULL_HANDLE;
@@ -1950,11 +3124,10 @@ namespace hpl {
 		cVulkanTexture* pSourceTexture = NULL;
 		if(mpImpl->mpFrameBuffer == NULL)
 		{
-			sourceImage = mpImpl->mContext.GetCurrentSwapchainImage();
-			oldSourceLayout = mpImpl->mContext.GetCurrentSwapchainImageLayout();
-			mpImpl->mContext.TransitionCurrentSwapchainImage(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-				VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-				VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+			sourceImage = mpImpl->GetDefaultColorImage();
+			oldSourceLayout = mpImpl->GetDefaultColorImageLayout();
+			mpImpl->TransitionDefaultColorTarget(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+				VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
 		}
 		else
 		{
@@ -1999,9 +3172,9 @@ namespace hpl {
 				VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT |
 					VK_ACCESS_MEMORY_WRITE_BIT);
 		else
-			mpImpl->mContext.TransitionCurrentSwapchainImage(oldSourceLayout,
-				VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-				VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+			mpImpl->TransitionDefaultColorTarget(oldSourceLayout,
+				VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+				VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
 	}
 
 	cBitmap* cLowLevelGraphicsVulkan::CopyFrameBufferToBitmap(
@@ -2009,6 +3182,8 @@ namespace hpl {
 	{
 		if(!EnsureFrameActive()) return NULL;
 		mpImpl->EndRendering(this, false);
+		if(mpImpl->mpFrameBuffer == NULL &&
+		   !mpImpl->MaterializeDefaultTargetClear()) return NULL;
 
 		VkImage sourceImage = VK_NULL_HANDLE;
 		VkFormat sourceFormat = VK_FORMAT_UNDEFINED;
@@ -2017,9 +3192,9 @@ namespace hpl {
 		cVector2l targetSize = mpImpl->mvScreenSize;
 		if(mpImpl->mpFrameBuffer == NULL)
 		{
-			sourceImage = mpImpl->mContext.GetCurrentSwapchainImage();
+			sourceImage = mpImpl->GetDefaultColorImage();
 			sourceFormat = mpImpl->mContext.GetSwapchainFormat();
-			oldSourceLayout = mpImpl->mContext.GetCurrentSwapchainImageLayout();
+			oldSourceLayout = mpImpl->GetDefaultColorImageLayout();
 		}
 		else
 		{
@@ -2105,10 +3280,9 @@ namespace hpl {
 				VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
 				VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
 		else
-			mpImpl->mContext.TransitionCurrentSwapchainImage(
+			mpImpl->TransitionDefaultColorTarget(
 				VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-				VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-				VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+				VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
 
 		VkBufferImageCopy copyRegion;
 		std::memset(&copyRegion, 0, sizeof(copyRegion));
@@ -2128,12 +3302,11 @@ namespace hpl {
 				VK_ACCESS_TRANSFER_READ_BIT,
 				VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
 		else
-			mpImpl->mContext.TransitionCurrentSwapchainImage(oldSourceLayout,
-				VK_PIPELINE_STAGE_TRANSFER_BIT,
+			mpImpl->TransitionDefaultColorTarget(oldSourceLayout,
 				VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-				VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+				VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
 
-		if(!mpImpl->mContext.FlushFrameCommands())
+		if(!SubmitFrameCommandsAndWait())
 		{
 			mpImpl->mContext.WaitIdle();
 			vkFreeMemory(GetVulkanDevice(), readbackMemory, NULL);
@@ -2771,6 +3944,10 @@ namespace hpl {
 		if(!aRecorder || GetVulkanDevice() == VK_NULL_HANDLE ||
 		   mpImpl->mContext.GetGraphicsQueue() == VK_NULL_HANDLE)
 			return false;
+		// Preserve API ordering with work already recorded for this frame. Device
+		// idle alone cannot complete an unsubmitted command buffer.
+		if(mpImpl->mContext.IsFrameActive() && !SubmitFrameCommandsAndWait())
+			return false;
 
 		const VkDevice device = GetVulkanDevice();
 		VkCommandPool commandPool = VK_NULL_HANDLE;
@@ -2842,6 +4019,13 @@ namespace hpl {
 		return success;
 	}
 
-	void cLowLevelGraphicsVulkan::WaitDeviceIdle() { mpImpl->mContext.WaitIdle(); }
+	void cLowLevelGraphicsVulkan::WaitDeviceIdle()
+	{
+		// Resource teardown callers need both submitted work and the current
+		// recording to stop referencing the object they are about to destroy.
+		if(mpImpl->mContext.IsFrameActive() && !SubmitFrameCommandsAndWait())
+			Warning("[Vulkan] Could not finish the active command buffer before device idle.\n");
+		mpImpl->mContext.WaitIdle();
+	}
 
 }

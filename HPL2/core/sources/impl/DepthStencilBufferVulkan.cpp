@@ -314,7 +314,18 @@ namespace hpl {
 			Error("[Vulkan] Cannot transition an invalid depth/stencil image.\n");
 			return false;
 		}
-		if (mLayout == aNewLayout) return true;
+		if(mLayout == aNewLayout &&
+		   (mLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ||
+			mLayout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL ||
+			mLayout == VK_IMAGE_LAYOUT_STENCIL_ATTACHMENT_OPTIMAL))
+		{
+			// Same-layout attachment reuse still needs a dependency between
+			// dynamic-rendering scopes and between queue submissions.
+			aSourceStage = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+				VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+			aSourceAccess = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+				VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		}
 
 		VkImageMemoryBarrier barrier;
 		std::memset(&barrier, 0, sizeof(barrier));

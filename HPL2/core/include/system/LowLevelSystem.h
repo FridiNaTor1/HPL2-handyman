@@ -31,7 +31,13 @@
 namespace hpl {
 
 	//--------------------------------------------------------
-#define UPDATE_TIMING_ENABLED
+#if !defined(NDEBUG) || defined(HPL2_ENABLE_UPDATE_TIMING)
+	// The timing macros call the clock and logging functions even when the
+	// update log is inactive. Keep that useful instrumentation in Debug builds
+	// (and explicit profiling builds), but remove its per-frame cost from the
+	// normal Release executable.
+	#define UPDATE_TIMING_ENABLED
+#endif
 #ifdef UPDATE_TIMING_ENABLED
 	#define START_TIMING_EX(x,y)	LogUpdate("Updating %s in file %s at line %d\n",x,__FILE__,__LINE__); \
 								unsigned int y##_lTime = cPlatform::GetApplicationTime();

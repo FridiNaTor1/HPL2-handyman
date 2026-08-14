@@ -69,6 +69,7 @@ public:
 	virtual void ExitPressed()=0;
 
 	void SetActive(bool abX);
+	void SetScreenSize(const cVector2f& avScreenSize) { mvScreenSize = avScreenSize; }
 
 protected:
 	virtual void OnSetActive(bool abX){}
@@ -118,6 +119,8 @@ public:
 	void ExitPressed();
 
 	void RecreateGui(){ mbRecreateGui = true;}
+	void RequestDisplayModeChange(const cVideoMode& aMode, bool abFullscreen);
+	void OnScreenSizeChanged();
 
 	void AppLostInputFocus();
 	void AppGotInputFocus();
@@ -141,6 +144,8 @@ private:
 	void SetTopMenuVisible(bool abVisible);
 	
 	void CreateGui();
+	void RefreshScreenLayout();
+	void ApplyPendingDisplayModeChange();
 
 	void CreateTopMenuGui();
 	void SetupTopMenuLabel(cWidgetLabel *apLabel);
@@ -296,6 +301,9 @@ private:
 	float mfMenuFadeAlpha;
 	
 	bool mbRecreateGui;
+	bool mbDisplayModeChangePending;
+	cVideoMode mPendingVideoMode;
+	bool mbPendingFullscreen;
 	bool mbExiting;
 	eLuxMainMenuExit mExitMessage;
 

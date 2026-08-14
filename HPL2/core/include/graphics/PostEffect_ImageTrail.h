@@ -64,6 +64,7 @@ namespace hpl {
 		~cPostEffect_ImageTrail();
 
 		void Reset();
+		void OnScreenSizeChanged();
 
 	private:
 		void OnSetActive(bool abX);

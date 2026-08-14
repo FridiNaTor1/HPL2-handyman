@@ -24,6 +24,7 @@
 #include "graphics/Graphics.h"
 #include "resources/Resources.h"
 #include "scene/Scene.h"
+#include "scene/SubMeshEntity.h"
 #include "sound/Sound.h"
 #include "physics/Physics.h"
 #include "ai/AI.h"
@@ -48,8 +49,8 @@
 
 #include "impl/SDLCompat.h"
 #ifdef WIN32
-#include "Windows.h"
-#include "Dbt.h"
+#include <windows.h>
+#include <dbt.h>
 #endif
 
 namespace hpl {
@@ -160,6 +161,9 @@ namespace hpl {
 
 	cSDLEngineSetup::~cSDLEngineSetup()
 	{
+		// Join the CPU-only skinning workers before SDL and graphics teardown.
+		ShutdownSkinningWorkerPool();
+
 		Log("- Deleting lowlevel stuff.\n");
 		
 		Log("  Physics\n");

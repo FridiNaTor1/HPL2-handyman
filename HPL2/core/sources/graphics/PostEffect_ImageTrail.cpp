@@ -83,28 +83,18 @@ namespace hpl {
 
 	cPostEffect_ImageTrail::cPostEffect_ImageTrail(cGraphics *apGraphics, cResources *apResources, iPostEffectType *apType) : iPostEffect(apGraphics,apResources,apType)
 	{
-		cVector2l vSize = mpLowLevelGraphics->GetScreenSizeInt();
-		
-		mpAccumTexture = mpGraphics->CreateTexture("ImageTrailTexture", eTextureType_Rect, eTextureUsage_RenderTarget);	
-		mpAccumTexture->CreateFromRawData(cVector3l(vSize.x, vSize.y,1), ePixelFormat_RGB, NULL);
-
-		mpAccumBuffer = mpGraphics->CreateFrameBuffer("ImageTrailBuffer");
-		mpAccumBuffer->SetTexture2D(0, mpAccumTexture);
-		if(mpAccumBuffer->CompileAndValidate()==false)
-		{
-			Error("Could not compile and validate image trail frame buffer!\n");
-		}
-
+		mpAccumTexture = NULL;
+		mpAccumBuffer = NULL;
 		mpImageTrailType = static_cast<cPostEffectType_ImageTrail*>(mpType);
-
-		mbClearFrameBuffer = true;
+		OnScreenSizeChanged();
 	}
 
 	//-----------------------------------------------------------------------
 
 	cPostEffect_ImageTrail::~cPostEffect_ImageTrail()
 	{
-
+		if(mpAccumBuffer) mpGraphics->DestroyFrameBuffer(mpAccumBuffer);
+		if(mpAccumTexture) mpGraphics->DestroyTexture(mpAccumTexture);
 	}
 
 	//-----------------------------------------------------------------------
@@ -112,6 +102,39 @@ namespace hpl {
 	void cPostEffect_ImageTrail::Reset()
 	{
 		mbClearFrameBuffer = true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cPostEffect_ImageTrail::OnScreenSizeChanged()
+	{
+		if(mpAccumBuffer)
+		{
+			mpGraphics->DestroyFrameBuffer(mpAccumBuffer);
+			mpAccumBuffer = NULL;
+		}
+		if(mpAccumTexture)
+		{
+			mpGraphics->DestroyTexture(mpAccumTexture);
+			mpAccumTexture = NULL;
+		}
+
+		const cVector2l vSize = mpLowLevelGraphics->GetScreenSizeInt();
+		mpAccumTexture = mpGraphics->CreateTexture("ImageTrailTexture",
+			eTextureType_Rect, eTextureUsage_RenderTarget);
+		if(mpAccumTexture)
+			mpAccumTexture->CreateFromRawData(cVector3l(vSize.x, vSize.y, 1),
+				ePixelFormat_RGB, NULL);
+
+		mpAccumBuffer = mpGraphics->CreateFrameBuffer("ImageTrailBuffer");
+		if(mpAccumBuffer && mpAccumTexture)
+		{
+			mpAccumBuffer->SetTexture2D(0, mpAccumTexture);
+			if(mpAccumBuffer->CompileAndValidate() == false)
+				Error("Could not compile and validate image trail frame buffer!\n");
+		}
+
+		Reset();
 	}
 
 	//-----------------------------------------------------------------------

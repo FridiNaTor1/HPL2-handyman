@@ -9,33 +9,66 @@ displays, while the 3D camera remains vertical-FOV Hor+.
 The native Wayland/Vulkan, fullscreen, gameplay, and ultrawide paths have been
 tested at 5120x1440 (32:9).
 
+Image-only startup logos retain their native aspect ratio on wide displays and
+are centered with black letterboxing instead of being stretched or cropped.
+
 The Vulkan backend translates the shipped GLSL 1.20 shaders to SPIR-V at
 runtime. It is a native HPL2 backend: it does not use Zink, DXVK, Wine, or an
 OpenGL context.
 
-At aspect ratios wider than 21:9, a default-on horizontal projection correction
-gently reduces rectilinear edge magnification. It is a center-preserving,
-radius-weighted blend toward an endpoint-normalized generalized Panini mapping:
-the center scale and original field of view stay unchanged, the image edges
-remain in range, and vertical coordinates are never warped. It eases in through
-32:9, applies only to the 3D map viewport, and leaves screen-space HUD/menu UI
-and captured inventory background UI alone. Exact center scale preserves the
-viewmodel's center framing. The controls are attributes on the `Graphics`
-element in `main_settings.cfg`, for example:
+Vulkan applies the game's `0.30`-`2.00` gamma setting in a final presentation
+pass, since native Wayland does not provide the per-window hardware gamma ramp
+used by the legacy OpenGL path. A gamma value of `1.00` remains neutral.
+
+The default 3D projection is strict rectilinear vertical-FOV Hor+. This keeps
+the authored center framing and complete vertical field of view, but—as with
+all very wide rectilinear views—objects grow as they approach the sides.
+
+An optional standard two-dimensional Panini projection can trade some center
+field of view for lower edge magnification. It eases in above 21:9 and reaches
+distance `d=0.1` at 32:9 with full strength. Without FOV compensation, at 32:9
+and the authored 70-degree vertical FOV this produces about 1.153x center zoom
+(about 15.3 percent; an effective center vertical FOV of about 62.54 degrees).
+Horizontal and vertical sampling are corrected together, and source
+coordinates remain within the rendered image. It applies only to the 3D map
+viewport, leaving screen-space HUD/menu UI, the main-menu background camera,
+and captured inventory background UI alone. Enable it explicitly with
+attributes on the `Graphics` element in `main_settings.cfg`, for example:
 
 ```xml
 <Graphics UltrawideProjection="true"
-          UltrawideProjectionStrength="1.0" />
+          UltrawideProjectionStrength="1.0"
+          UltrawideFOVCompensation="0.5" />
 ```
 
-Projection strength ranges from `0` to `1`. Setting `UltrawideProjection` to
-`false` restores the original rectilinear projection. On exceptionally wide
-or scripted camera projections, the correction automatically tapers before its
-outer horizontal scale could fall below 65 percent.
+Projection strength ranges from `0` to `1`. `UltrawideProjection` defaults to
+`false`; omitting it therefore retains strict rectilinear Hor+. When the
+projection is enabled, the gameplay camera automatically widens in proportion
+to the active Panini correction and the display aspect ratio. The calculation
+uses the aspect ratio rather than absolute pixel dimensions, so equivalent
+32:9 resolutions receive the same field of view.
+
+`UltrawideFOVCompensation` controls how much of the Panini center zoom is
+recovered in perspective tangent space and defaults to `0.5`. At 32:9, full
+projection strength, and an authored 70-degree vertical FOV, the default
+renders about 74.97 degrees and presents an effective center FOV of about
+66.35 degrees. A value of `0` leaves the render camera at 70 degrees and the
+effective center FOV at about 62.54 degrees. A value of `1` fully restores the
+70-degree center scale, but requires rendering about 79.81 degrees; this also
+shows more vertically near the sides and makes the lantern and other world
+viewmodels smaller. Values are clamped to the `0`-`1` range. The adjustment is
+an exact no-op through 21:9, when Panini is disabled, or when projection
+strength is zero, and it follows the same smooth aspect-ratio ramp as the
+projection itself.
+
+On exceptionally wide or scripted camera projections, the optional correction
+automatically tapers before its outer horizontal scale could fall below 65
+percent.
+
 `Graphics/MaxHorizontalFOV` remains an optional legacy-style horizontal FOV
-cap. It defaults to `0`; a positive value such as `120` reduces edge distortion
-by zooming the center, so it should normally remain disabled when the nonlinear
-correction is active. Authored camera zoom and FOV effects remain intact.
+cap. It defaults to `0`; a positive value such as `120` zooms and crops the
+view, so it should normally remain disabled. Authored camera zoom and FOV
+effects remain intact.
 
 ## Linux prerequisites
 
@@ -105,6 +138,35 @@ cmake -S amnesia/src -B build-opengl \
 cmake --build build-opengl --target Amnesia --parallel
 ```
 
+## Windows x64 cross-build from Linux
+
+Install Podman, make sure it is available on `PATH`, and make sure it can
+download container images. Then run:
+
+```sh
+./amnesia/src/BuildScripts/build-windows-x64.sh
+```
+
+The pinned Fedora/MinGW-w64 container builds a 64-bit Windows executable with
+the Vulkan backend enabled and bundles its non-system DLLs in
+`build-windows-x64/package/`. The first run downloads and builds shaderc and
+the legacy dependencies; later container builds reuse Podman's cache. Retail
+game data is not copied into the package.
+
+The packaging step rejects anything other than an x86-64 PE executable. It can
+also be checked from the host, and tested with Wine from the retail data
+directory:
+
+```sh
+file build-windows-x64/package/Amnesia.exe
+cd "/path/to/Amnesia The Dark Descent"
+wine64 /path/to/HPL2-handyman/build-windows-x64/package/Amnesia.exe -cwd
+```
+
+The `wine64` command above assumes a standalone Wine installation. On SteamOS,
+the packaged executable can instead be added to Steam as a non-Steam game and
+launched with Proton.
+
 ## Run with the retail data
 
 The process must start in the retail data directory. `-cwd` tells HPL2 to keep
@@ -128,6 +190,55 @@ repository's old SDL library there for a native-Wayland build.
 
 For Vulkan API diagnostics, install the Khronos validation layer and launch
 with `HPL2_VULKAN_VALIDATION=1`.
+
+## Live display modes and high refresh rates
+
+Resolution and fullscreen changes in the in-game Graphics options now apply
+without restarting. The renderer recreates its swapchain or OpenGL drawable,
+depth buffer, G-buffer, and screen-sized post effects together; retained pause
+backgrounds are aspect-correctly resampled and the GUI layout is refreshed.
+On native Wayland, fullscreen means compositor-managed
+desktop fullscreen and therefore uses the current output's native resolution;
+choose a listed resolution while windowed to request a smaller drawable.
+
+The Graphics options also include a `60 FPS limit` checkbox. Disable it to let
+the engine render at the display or presentation rate. With VSync enabled,
+Vulkan uses FIFO presentation, so a 240 Hz output can run at up to 240 frames
+per second. With VSync disabled, Vulkan prefers immediate presentation for an
+unlocked frame rate, then falls back to mailbox or FIFO if the surface does not
+support it. The effective presentation mode is written to `hpl.log`; a Wayland
+compositor may still impose its own pacing policy.
+
+## Performance options
+
+Release builds omit HPL2's detailed per-update timing instrumentation by
+default. Developers who need those counters in an optimized build can restore
+them with `-DHPL2_ENABLE_UPDATE_TIMING=ON` when configuring CMake.
+
+Animated meshes cache their last generated bone pose, so rendering faster than
+the game's simulation rate does not repeat identical software skinning and
+dynamic-buffer uploads. Large CPU-skinned meshes also use a small persistent
+worker pool by default; each worker operates only on a disjoint vertex range,
+and the render thread waits for that job before uploading the result. Configure
+with `-DHPL2_ENABLE_PARALLEL_SKINNING=OFF` to use the serial path. Newton
+physics remains single-threaded because HPL2's physics and gameplay callbacks
+share state that is not safe to invoke concurrently.
+
+The Vulkan renderer keeps normal frame submissions in flight instead of
+waiting for the graphics queue at routine flushes, while retaining explicit
+synchronization for readback and resource lifetime operations. Its ultrawide
+Panini pass uses an analytic inverse, non-neutral gamma is composited directly
+into the swapchain, and Vulkan SSAO uses scalar depth and occlusion render
+targets. These changes reduce per-pixel arithmetic, full-screen memory traffic,
+and intermediate render-target bandwidth without lowering the selected image
+quality.
+
+At 5120x1440, full-resolution 32-sample SSAO is still an intentionally
+expensive GPU workload. Reducing SSAO resolution or sample count is the most
+direct quality/performance tradeoff at that resolution. Lighter resolutions
+and settings can make much better use of high-refresh displays, but disabling
+the 60 FPS limit does not guarantee that every scene will reach the monitor's
+maximum refresh rate.
 
 ## License
 

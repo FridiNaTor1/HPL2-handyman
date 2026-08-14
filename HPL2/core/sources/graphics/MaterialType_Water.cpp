@@ -273,7 +273,8 @@ namespace hpl {
 			////////////////////////////
 			// General
 			apProgram->SetFloat(kVar_afT, apRenderer->GetTimeCount() * pVars->mfWaveSpeed);
-			apProgram->SetFloat(kVar_afRefractionScale, pVars->mfRefractionScale * (float)apRenderer->GetRenderTargetSize().x);
+			apProgram->SetFloat(kVar_afRefractionScale, pVars->mfRefractionScale *
+				iRenderer::GetRefractionReferenceWidth(apRenderer->GetRenderTargetSize()));
 			apProgram->SetFloat(kVar_afWaveAmplitude, pVars->mfWaveAmplitude * 0.04f);
 			apProgram->SetFloat(kVar_afWaveFreq	, pVars->mfWaveFreq * 10.0f);
 

@@ -440,8 +440,9 @@ namespace hpl {
 		while(!GetGameIsDone())
 		{
 			//////////////////////////
-			//Check if application is in focus.
-			if(mbWaitIfAppOutOfFocus) CheckIfAppInFocusElseWait();
+			// Check if application is in focus. On Wayland, the window cannot
+			// receive focus until its first presented buffer maps the surface.
+			if(mbWaitIfAppOutOfFocus && bSwappedOnce) CheckIfAppInFocusElseWait();
 
 			//////////////////////////
 			//Check if paused

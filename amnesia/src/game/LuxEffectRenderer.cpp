@@ -149,6 +149,60 @@ void cLuxEffectRenderer::Reset()
 	ClearRenderLists();
 }
 
+void cLuxEffectRenderer::ReleaseScreenSizeResources()
+{
+	cGraphics *pGraphics = gpBase->mpEngine->GetGraphics();
+	if(mpFrameBufferColor)
+		pGraphics->DestroyFrameBuffer(mpFrameBufferColor);
+
+	mpDeferredAccumBuffer = NULL;
+	mpFrameBufferColor = NULL;
+	mpOutlineColorTexture = NULL;
+	for(int i=0; i<2; ++i)
+	{
+		mpBlurBuffer[i] = NULL;
+		mpBlurTexture[i] = NULL;
+	}
+}
+
+void cLuxEffectRenderer::OnScreenSizeChanged()
+{
+	// Make the refresh idempotent. A failed display request may fall back to a
+	// different drawable and therefore notify modules after they have already
+	// rebound once while recovering the old mode.
+	if(mpFrameBufferColor)
+		ReleaseScreenSizeResources();
+
+	cGraphics *pGraphics = gpBase->mpEngine->GetGraphics();
+	cRendererDeferred *pRendererDeferred = static_cast<cRendererDeferred*>(
+		pGraphics->GetRenderer(eRenderer_Main));
+	const cVector2l vScreenSize = pGraphics->GetLowLevel()->GetScreenSizeInt();
+
+	mpDeferredAccumBuffer = pRendererDeferred->GetAccumBuffer();
+	iFrameBuffer *pOutlineBuffer = pGraphics->GetTempFrameBuffer(
+		vScreenSize, ePixelFormat_RGBA, 0);
+	mpOutlineColorTexture = pOutlineBuffer && pOutlineBuffer->GetColorBuffer(0)
+		? pOutlineBuffer->GetColorBuffer(0)->ToTexture() : NULL;
+	if(mpDeferredAccumBuffer == NULL || mpOutlineColorTexture == NULL)
+	{
+		Error("Could not reacquire screen-size effect renderer resources!\n");
+		return;
+	}
+	mpFrameBufferColor = pGraphics->CreateFrameBuffer("OutlineColor");
+	mpFrameBufferColor->SetDepthStencilBuffer(pRendererDeferred->GetDepthStencilBuffer());
+	mpFrameBufferColor->SetTexture2D(0, mpOutlineColorTexture);
+	if(!mpFrameBufferColor->CompileAndValidate())
+		Error("Could not recreate the outline framebuffer after a display-mode change!\n");
+
+	for(int i=0; i<2; ++i)
+	{
+		mpBlurBuffer[i] = pGraphics->GetTempFrameBuffer(
+			vScreenSize / mlBlurSizeDiv, ePixelFormat_RGBA, i);
+		mpBlurTexture[i] = mpBlurBuffer[i]
+			? mpBlurBuffer[i]->GetColorBuffer(0)->ToTexture() : NULL;
+	}
+}
+
 void cLuxEffectRenderer::ClearRenderLists()
 {
 	mvFlashObjects.clear();
@@ -512,6 +566,3 @@ void cLuxEffectRenderer::RenderOutlineBlur(cRendererCallbackFunctions* apFunctio
 }
 
 //-----------------------------------------------------------------------
-
-
-

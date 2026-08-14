@@ -136,6 +136,7 @@ namespace hpl {
 
 		cVector2f GetScreenSizeFloat();
 		const cVector2l& GetScreenSizeInt();
+		bool SetDisplayMode(const cVideoMode& aVideoMode, bool abFullscreen);
 		
 		/////////////////////////////////////////////////////
 		/////////////// DATA CREATION //////////////////////
@@ -312,6 +313,7 @@ namespace hpl {
 
 	private:
         cVector2l mvScreenSize;
+		cVector2l mvWindowedSize;
         int mlDisplay;
 		int mlMultisampling;
 		int mlBpp;

@@ -183,35 +183,33 @@ cLuxPostEffect_Ultrawide::cLuxPostEffect_Ultrawide(cGraphics *apGraphics,
 		"{\n"
 		"\tvec2 vTexCoord = gl_TexCoord[0].xy;\n"
 		"\tfloat fOutputX = (vTexCoord.x / avTextureSize.x) * 2.0 - 1.0;\n"
+		"\tfloat fOutputY = (vTexCoord.y / avTextureSize.y) * 2.0 - 1.0;\n"
 		"\tfloat fTarget = abs(fOutputX);\n"
-		"\tfloat fThetaMax = atan(afTangentHalfHorizontal);\n"
-		"\tfloat fPaniniEdge = (afDistance + 1.0) * sin(fThetaMax) /\n"
-		"\t\t(afDistance + cos(fThetaMax));\n"
-		"\tfloat fRadius = fTarget;\n"
-		"\tfor(int i = 0; i < 5; ++i)\n"
-		"\t{\n"
-		"\t\tfloat fTheta = atan(afTangentHalfHorizontal * fRadius);\n"
-		"\t\tfloat fCosTheta = cos(fTheta);\n"
-		"\t\tfloat fSinTheta = sin(fTheta);\n"
-		"\t\tfloat fDenominator = afDistance + fCosTheta;\n"
-		"\t\tfloat fPanini = (afDistance + 1.0) * fSinTheta /\n"
-		"\t\t\tfDenominator / fPaniniEdge;\n"
-		"\t\tfloat fPaniniThetaDerivative = (afDistance + 1.0) *\n"
-		"\t\t\t(1.0 + afDistance * fCosTheta) /\n"
-		"\t\t\t(fDenominator * fDenominator) / fPaniniEdge;\n"
-		"\t\tfloat fThetaRadiusDerivative = afTangentHalfHorizontal /\n"
-		"\t\t\t(1.0 + afTangentHalfHorizontal * afTangentHalfHorizontal *\n"
-		"\t\t\tfRadius * fRadius);\n"
-		"\t\tfloat fValue = fRadius + fRadius * fRadius *\n"
-		"\t\t\t(fPanini - fRadius);\n"
-		"\t\tfloat fDerivative = 1.0 + 2.0 * fRadius *\n"
-		"\t\t\t(fPanini - fRadius) + fRadius * fRadius *\n"
-		"\t\t\t(fPaniniThetaDerivative * fThetaRadiusDerivative - 1.0);\n"
-		"\t\tfRadius = clamp(fRadius - (fValue - fTarget) /\n"
-		"\t\t\tmax(fDerivative, 0.5), 0.0, 1.0);\n"
-		"\t}\n"
+		"\tfloat fTangentRoot = sqrt(1.0 + afTangentHalfHorizontal *\n"
+		"\t\tafTangentHalfHorizontal);\n"
+		"\tfloat fPaniniEdge = (afDistance + 1.0) *\n"
+		"\t\tafTangentHalfHorizontal / (afDistance * fTangentRoot + 1.0);\n"
+		"\tfloat fPanini = fTarget * fPaniniEdge / (afDistance + 1.0);\n"
+		"\tfloat fDiscriminant = max(0.0, 1.0 - fPanini * fPanini *\n"
+		"\t\t(afDistance * afDistance - 1.0));\n"
+		"\tfloat fHalfTheta = fPanini * (afDistance + 1.0) /\n"
+		"\t\t(1.0 + sqrt(fDiscriminant));\n"
+		"\tfloat fHalfThetaSquared = fHalfTheta * fHalfTheta;\n"
+		"\tfloat fOneMinusHalfThetaSquared =\n"
+		"\t\tmax(1.0 - fHalfThetaSquared, 0.000001);\n"
+		"\tfloat fCosTheta = fOneMinusHalfThetaSquared /\n"
+		"\t\t(1.0 + fHalfThetaSquared);\n"
+		"\tfloat fRadius = clamp((2.0 * fHalfTheta /\n"
+		"\t\tfOneMinusHalfThetaSquared) /\n"
+		"\t\tmax(afTangentHalfHorizontal, 0.000001), 0.0, 1.0);\n"
+		"\tfloat fVerticalScale = (afTangentHalfHorizontal /\n"
+		"\t\tfPaniniEdge) * (afDistance + 1.0) * fCosTheta /\n"
+		"\t\t(afDistance + fCosTheta);\n"
 		"\tfloat fSourceX = fOutputX < 0.0 ? -fRadius : fRadius;\n"
+		"\tfloat fSourceY = clamp(fOutputY /\n"
+		"\t\tmax(fVerticalScale, 1.0), -1.0, 1.0);\n"
 		"\tvTexCoord.x = (fSourceX * 0.5 + 0.5) * avTextureSize.x;\n"
+		"\tvTexCoord.y = (fSourceY * 0.5 + 0.5) * avTextureSize.y;\n"
 		"\tgl_FragColor = texture2DRect(diffuseMap, vTexCoord);\n"
 		"}\n";
 
@@ -311,10 +309,11 @@ cLuxPostEffectHandler::cLuxPostEffectHandler() : iLuxUpdateable("LuxPostEffectHa
 	AddEffect(mpInsanity, 25);
 	mpInsanity->SetActive(true);
 
-	// Lowest priority renders last, after bloom/insanity/sepia, but before the
-	// viewport's screen-space GUI pass.
+	// Post effects run from highest to lowest priority. Remap the 3D world
+	// before bloom, insanity, image trail, radial blur and sepia operate in
+	// final display coordinates; the viewport GUI is still drawn afterwards.
 	mpUltrawide = hplNew(cLuxPostEffect_Ultrawide, (pGraphics, pResources) );
-	AddEffect(mpUltrawide, -1000);
+	AddEffect(mpUltrawide, 1000);
 	const cVector2f vScreenSize = pGraphics->GetLowLevel()->GetScreenSizeFloat();
 	const float fAspect = vScreenSize.y > 0 ?
 		vScreenSize.x / vScreenSize.y : 1.0f;

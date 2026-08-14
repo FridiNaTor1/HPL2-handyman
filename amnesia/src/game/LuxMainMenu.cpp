@@ -38,6 +38,7 @@
 #include "LuxMainMenu_CustomStory.h"
 
 #include "LuxDemoEnd.h"
+#include "LuxEffectRenderer.h"
 #include <sstream>
 #include "LuxAchievementHandler.h"
 
@@ -155,8 +156,7 @@ cLuxMainMenu::cLuxMainMenu() : iLuxUpdateable("LuxDebugHandler")
 
 	///////////////////////
 	// Load settings
-	mvScreenSize = gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetScreenSizeFloat();
-	LuxCalcGuiSafeScreenRect(mvScreenSize, mvSafeScreenSize, mvSafeScreenOffset);
+	RefreshScreenLayout();
 
 	mfMainFadeInTime = gpBase->mpMenuCfg->GetFloat("Main","MainFadeInTime", 0);
 	mfMainFadeOutTimeFast = gpBase->mpMenuCfg->GetFloat("Main","MainFadeOutTimeFast", 0);
@@ -164,19 +164,6 @@ cLuxMainMenu::cLuxMainMenu() : iLuxUpdateable("LuxDebugHandler")
 	 
 	mfTopMenuFadeInTime = gpBase->mpMenuCfg->GetFloat("Main","TopMenuFadeInTime", 0);
 	mfTopMenuFadeOutTime = gpBase->mpMenuCfg->GetFloat("Main","TopMenuFadeOutTime", 0);
-	
-	mvTopMenuStartPos = gpBase->mpMenuCfg->GetVector2f("Main","TopMenuStartRelativePos", 0) * mvSafeScreenSize + mvSafeScreenOffset;
-	mvTopMenuStartPos.z = 2;
-	mvTopMenuFontSize = gpBase->mpMenuCfg->GetVector2f("Main","TopMenuFontRelativeSize", 0) * mvSafeScreenSize;
-
-	mvTopMenuStartPosInGame = gpBase->mpMenuCfg->GetVector2f("Main", "TopMenuStartRelativePosInGame", 0) * mvSafeScreenSize + mvSafeScreenOffset;
-	mvTopMenuStartPosInGame.z = 2;
-	
-	mvTopMenuFontSize.x  *= (mvSafeScreenSize.y / mvSafeScreenSize.x) / (3.0f/4.0f);//Make font more narrow to compensate for wide screen.
-
-	mvLogoPos = gpBase->mpMenuCfg->GetVector2f("Main", "MainMenuLogoStartRelativePos", 0) * mvSafeScreenSize + mvSafeScreenOffset;
-	mvLogoPos.z = 2;
-	mvLogoSize = gpBase->mpMenuCfg->GetVector2f("Main", "MainMenuLogoRelativeSize", 0) * mvSafeScreenSize;
 	
 	msMusic = gpBase->mpMenuCfg->GetString("Main", "Music", "");
 	msZoomSound = gpBase->mpMenuCfg->GetString("Main", "ZoomSound", "");
@@ -217,6 +204,8 @@ cLuxMainMenu::cLuxMainMenu() : iLuxUpdateable("LuxDebugHandler")
 
 	mbExiting = false;
 	mbRecreateGui = false;
+	mbDisplayModeChangePending = false;
+	mbPendingFullscreen = false;
 
 	mCurrentWindow = eLuxMainMenuWindow_LastEnum;
 
@@ -428,6 +417,9 @@ void cLuxMainMenu::OnLeaveContainer(const tString& asNewContainer)
 
 void cLuxMainMenu::Update(float afTimeStep)
 {
+	if(mbDisplayModeChangePending)
+		ApplyPendingDisplayModeChange();
+
 	//Log("Update start!\n");
 	//Log("1\n");
 	if(mbRecreateGui)
@@ -451,6 +443,105 @@ void cLuxMainMenu::Update(float afTimeStep)
 	//mpViewport->GetRenderSettings()->mbLog = true;
 }
 
+void cLuxMainMenu::RequestDisplayModeChange(const cVideoMode& aMode, bool abFullscreen)
+{
+	mPendingVideoMode = aMode;
+	mbPendingFullscreen = abFullscreen;
+	mbDisplayModeChangePending = true;
+}
+
+void cLuxMainMenu::RefreshScreenLayout()
+{
+	mvScreenSize = mpGraphics->GetLowLevel()->GetScreenSizeFloat();
+	LuxCalcGuiSafeScreenRect(mvScreenSize, mvSafeScreenSize, mvSafeScreenOffset);
+	// This set deliberately uses physical screen coordinates. It is created once
+	// at startup, so its projection must be refreshed along with the widgets.
+	mpGuiSet->SetVirtualSize(mvScreenSize, -1000, 1000, cVector2f(0));
+	for(size_t i=0; i<mvWindows.size(); ++i)
+	{
+		if(mvWindows[i]) mvWindows[i]->SetScreenSize(mvScreenSize);
+	}
+
+	mvTopMenuStartPos = gpBase->mpMenuCfg->GetVector2f(
+		"Main", "TopMenuStartRelativePos", 0) * mvSafeScreenSize + mvSafeScreenOffset;
+	mvTopMenuStartPos.z = 2;
+	mvTopMenuFontSize = gpBase->mpMenuCfg->GetVector2f(
+		"Main", "TopMenuFontRelativeSize", 0) * mvSafeScreenSize;
+	mvTopMenuStartPosInGame = gpBase->mpMenuCfg->GetVector2f(
+		"Main", "TopMenuStartRelativePosInGame", 0) * mvSafeScreenSize + mvSafeScreenOffset;
+	mvTopMenuStartPosInGame.z = 2;
+	mvTopMenuFontSize.x *= (mvSafeScreenSize.y / mvSafeScreenSize.x) / (3.0f / 4.0f);
+	mvLogoPos = gpBase->mpMenuCfg->GetVector2f(
+		"Main", "MainMenuLogoStartRelativePos", 0) * mvSafeScreenSize + mvSafeScreenOffset;
+	mvLogoPos.z = 2;
+	mvLogoSize = gpBase->mpMenuCfg->GetVector2f(
+		"Main", "MainMenuLogoRelativeSize", 0) * mvSafeScreenSize;
+}
+
+void cLuxMainMenu::OnScreenSizeChanged()
+{
+	RefreshScreenLayout();
+	if(mpBgCamera)
+	{
+		const float fAspect = mvScreenSize.x / mvScreenSize.y;
+		mpBgCamera->SetFOV(LuxCalcAspectCorrectedFOV(mfBgCamera_FOV, fAspect));
+		mpBgCamera->SetAspect(fAspect);
+	}
+	mbRecreateGui = true;
+}
+
+void cLuxMainMenu::ApplyPendingDisplayModeChange()
+{
+	mbDisplayModeChangePending = false;
+
+	cGraphics *pGraphics = gpBase->mpEngine->GetGraphics();
+	iLowLevelGraphics *pLowLevel = pGraphics->GetLowLevel();
+	const cVector2l vOldActualSize = pLowLevel->GetScreenSizeInt();
+	const bool bOldActualFullscreen = pLowLevel->GetFullscreenModeActive();
+	pLowLevel->SetCurrentFrameBuffer(NULL);
+	pLowLevel->FlushRendering();
+	pLowLevel->WaitAndFinishRendering();
+	gpBase->mpEffectRenderer->ReleaseScreenSizeResources();
+	const bool bChanged = pGraphics->SetDisplayMode(mPendingVideoMode, mbPendingFullscreen);
+	if(!bChanged)
+	{
+		const cVector2l& vFallbackSize = pLowLevel->GetScreenSizeInt();
+		const bool bFallbackFullscreen = pLowLevel->GetFullscreenModeActive();
+		const bool bFallbackChanged = vFallbackSize != vOldActualSize ||
+			bFallbackFullscreen != bOldActualFullscreen;
+		if(bFallbackChanged)
+		{
+			cLuxConfigHandler *pConfig = gpBase->mpConfigHandler;
+			pConfig->mvScreenSize = vFallbackSize;
+			pConfig->mbFullscreen = bFallbackFullscreen;
+			gpBase->OnScreenSizeChanged();
+			gpBase->SaveConfig();
+		}
+		else
+		{
+			gpBase->mpEffectRenderer->OnScreenSizeChanged();
+		}
+		Warning(bFallbackChanged
+			? "The requested display-mode change failed; a safe fallback mode is active.\n"
+			: "The requested display-mode change failed; the previous mode remains active.\n");
+		return;
+	}
+
+	cLuxConfigHandler *pConfig = gpBase->mpConfigHandler;
+	const cVector2l& vActual = pGraphics->GetLowLevel()->GetScreenSizeInt();
+	pConfig->mvScreenSize = !pGraphics->GetLowLevel()->GetFullscreenModeActive() &&
+		(mPendingVideoMode.mvScreenSize.x <= 0 ||
+		 mPendingVideoMode.mvScreenSize.y <= 0)
+		? vActual : mPendingVideoMode.mvScreenSize;
+	pConfig->mlDisplay = mPendingVideoMode.mlDisplay;
+	pConfig->mbFullscreen = pGraphics->GetLowLevel()->GetFullscreenModeActive();
+	gpBase->OnScreenSizeChanged();
+	gpBase->SaveConfig();
+
+	Log("Live display mode active: %dx%d %s.\n", vActual.x, vActual.y,
+		pConfig->mbFullscreen ? "fullscreen" : "windowed");
+}
+
 //-----------------------------------------------------------------------
 
 
@@ -460,11 +551,25 @@ void cLuxMainMenu::OnDraw(float afFrameTime)
 	//Screen background
 	if(mpScreenGfx)
 	{
+		// A pause-menu capture is independent of the deferred renderer and remains
+		// valid across a live mode change. Resample the original capture with its
+		// aspect ratio intact instead of stretching it to the new drawable. Using
+		// a cover rectangle avoids exposing unrendered bars around the paused scene.
+		cVector2f vBackgroundPos(0);
+		cVector2f vBackgroundSize = mvScreenSize;
+		if(mpScreenTexture)
+		{
+			LuxCalcGuiCoverRect(mpScreenTexture->GetSizeFloat2D(), cVector2f(0),
+				mvScreenSize, vBackgroundPos, vBackgroundSize);
+		}
 		if(mpScreenGfx && mfMenuFadeAlpha>0) 
-			mpGuiSet->DrawGfx(mpScreenGfx,cVector3f(0,0,0),mvScreenSize);
+			mpGuiSet->DrawGfx(mpScreenGfx,
+				cVector3f(vBackgroundPos.x, vBackgroundPos.y, 0), vBackgroundSize);
 		
 		if(mpScreenBlurGfx)
-			mpGuiSet->DrawGfx(mpScreenBlurGfx,cVector3f(0,0,0.2f),mvScreenSize,cColor(1, 1-mfMenuFadeAlpha));
+			mpGuiSet->DrawGfx(mpScreenBlurGfx,
+				cVector3f(vBackgroundPos.x, vBackgroundPos.y, 0.2f),
+				vBackgroundSize, cColor(1, 1-mfMenuFadeAlpha));
 
 		if(	mfMenuFadeAlpha > 0 && mbExiting && mExitMessage != eLuxMainMenuExit_ReturnToGame )
 		{

@@ -7,22 +7,31 @@
 
 #include "impl/VulkanProgram.h"
 
+#include "impl/LowLevelGraphicsVulkan.h"
 #include "impl/VulkanShader.h"
 #include "system/LowLevelSystem.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 namespace hpl {
+	namespace {
+		std::atomic<uint64_t> glNextVulkanProgramInstanceId(1);
+	}
 
 	cVulkanProgram* cVulkanProgram::mpCurrentProgram = NULL;
 
-	cVulkanProgram::cVulkanProgram(const tString& asName, VkDevice aDevice)
+	cVulkanProgram::cVulkanProgram(const tString& asName, VkDevice aDevice,
+		cLowLevelGraphicsVulkan* apOwner)
 		: iGpuProgram(asName, eGpuProgramFormat_GLSL), mDevice(aDevice),
+		  mpOwner(apOwner),
 		  mVertexModule(VK_NULL_HANDLE), mFragmentModule(VK_NULL_HANDLE),
 		  mNoColorFragmentModule(VK_NULL_HANDLE),
 		  mDescriptorSetLayout(VK_NULL_HANDLE), mPipelineLayout(VK_NULL_HANDLE),
-		  mbLinked(false)
+		  mbLinked(false),
+		  mlInstanceId(glNextVulkanProgramInstanceId.fetch_add(1)),
+		  mlLinkGeneration(0)
 	{
 	}
 
@@ -34,6 +43,8 @@ namespace hpl {
 
 	void cVulkanProgram::DestroyVulkanObjects()
 	{
+		if(mbLinked && mpOwner != NULL)
+			mpOwner->InvalidatePipelinesForProgram(this);
 		if(mDevice == VK_NULL_HANDLE) return;
 		if(mPipelineLayout != VK_NULL_HANDLE)
 			vkDestroyPipelineLayout(mDevice, mPipelineLayout, NULL);
@@ -199,6 +210,8 @@ namespace hpl {
 
 		mvUniformData.assign(mTranslation.mlUniformBufferSize, 0);
 		mbLinked = true;
+		++mlLinkGeneration;
+		if(mlLinkGeneration == 0) ++mlLinkGeneration;
 		return true;
 	}
 

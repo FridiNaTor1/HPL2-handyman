@@ -540,8 +540,14 @@ float cLuxMapHelper::GetLightLevelAtPos(const cVector3f& avPos, std::vector<iLig
 	
 	////////////////////////////
 	//Get lights from world
-	GetLightsAtNode(pWorld->GetRenderableContainer(eWorldContainerType_Static)->GetRoot(), lstIntersectingLights, avPos);
-	GetLightsAtNode(pWorld->GetRenderableContainer(eWorldContainerType_Dynamic)->GetRoot(), lstIntersectingLights, avPos);
+	GetLightsAtNode(pWorld->GetRenderableContainer(eWorldContainerType_Static)->GetRoot(),
+					lstIntersectingLights, avPos, true);
+	// Dynamic objects are queued for tree relocation and synchronized immediately
+	// before rendering. Gameplay light queries can run earlier, so their tree-node
+	// bounds may still describe the preceding update even though each light's own
+	// bounding volume is current. Traverse those few dynamic nodes conservatively.
+	GetLightsAtNode(pWorld->GetRenderableContainer(eWorldContainerType_Dynamic)->GetRoot(),
+					lstIntersectingLights, avPos, false);
 
 	////////////////////////////
 	//Iterate lights and get lightlevel from each
@@ -614,7 +620,8 @@ float cLuxMapHelper::GetLightLevelAtPos(const cVector3f& avPos, std::vector<iLig
 
 //-----------------------------------------------------------------------
 
-void cLuxMapHelper::GetLightsAtNode(iRenderableContainerNode *apNode, tLightList &alstLights, const cVector3f& avPos)
+void cLuxMapHelper::GetLightsAtNode(iRenderableContainerNode *apNode, tLightList &alstLights,
+									const cVector3f& avPos, bool abPruneChildNodes)
 {
 	///////////////////////////////////////
 	//Make sure node is updated and check point in bv
@@ -628,11 +635,16 @@ void cLuxMapHelper::GetLightsAtNode(iRenderableContainerNode *apNode, tLightList
 		for(; childIt != apNode->GetChildNodeList()->end(); ++childIt)
 		{
 			iRenderableContainerNode *pChildNode = *childIt;
-			
-			//Make sure point is in node AABB.
-			if(cMath::CheckPointInAABBIntersection(avPos, apNode->GetMin(),apNode->GetMax()) )
+			// Static tree membership and bounds are stable here, so pruning avoids
+			// visiting unrelated lights. Dynamic tree nodes can lag one gameplay
+			// update behind their moved children and must not be used for rejection.
+			if(abPruneChildNodes)
+				pChildNode->UpdateBeforeUse();
+
+			if(abPruneChildNodes == false ||
+			   cMath::CheckPointInAABBIntersection(avPos, pChildNode->GetMin(),pChildNode->GetMax()))
 			{
-				GetLightsAtNode(pChildNode, alstLights, avPos);
+				GetLightsAtNode(pChildNode, alstLights, avPos, abPruneChildNodes);
 			}
 		}
 	}
@@ -671,6 +683,3 @@ void cLuxMapHelper::GetLightsAtNode(iRenderableContainerNode *apNode, tLightList
 }
 
 //-----------------------------------------------------------------------
-
-
-

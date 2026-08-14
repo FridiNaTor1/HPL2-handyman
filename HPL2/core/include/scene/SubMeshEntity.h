@@ -31,6 +31,9 @@
 #include "math/MeshTypes.h"
 
 namespace hpl {
+	// Stops the optional CPU-skinning workers. Safe before first use and on
+	// repeated calls; engine shutdown invokes this before tearing down SDL.
+	void ShutdownSkinningWorkerPool();
 
 	class cMaterialManager;
 	class cMeshManager;
@@ -126,6 +129,7 @@ namespace hpl {
 		bool mbUpdateBody;
 
 		bool mbGraphicsUpdated;
+		unsigned int mlLastSkinningGeneration;
 
 		char mlStaticNullMatrixCount;
 		void *mpUserData;

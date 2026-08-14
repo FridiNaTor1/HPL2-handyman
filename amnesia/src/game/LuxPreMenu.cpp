@@ -300,6 +300,14 @@ cLuxPreMenu::~cLuxPreMenu()
 	STLDeleteAll(mvSections);
 }
 
+void cLuxPreMenu::OnScreenSizeChanged()
+{
+	mvScreenSize = mpGraphics->GetLowLevel()->GetScreenSizeFloat();
+	LuxCalcGuiSetScreenOffset(mvGuiSetCenterSize, mvGuiSetSize, mvGuiSetOffset);
+	mvGuiSetStartPos = cVector3f(-mvGuiSetOffset.x, -mvGuiSetOffset.y, 0);
+	mpGuiSet->SetVirtualSize(mvGuiSetSize, -1000, 1000, mvGuiSetOffset);
+}
+
 //-----------------------------------------------------------------------
 
 //////////////////////////////////////////////////////////////////////////
@@ -487,7 +495,30 @@ void cLuxPreMenu::OnDraw(float afFrameTime)
 
 	if(mpCurrentBackground)
 	{
-		if(mvScreenSize.y > 0 && mvScreenSize.x / mvScreenSize.y > (16.0f / 9.0f) + 0.001f)
+		const float fScreenAspect = mvScreenSize.y > 0 ?
+			mvScreenSize.x / mvScreenSize.y : 1.0f;
+		const bool bImageOnlySection = mpCurrentSection != NULL &&
+			mpCurrentSection->HasTextElements() == false &&
+			mpCurrentSection->HasGammaSettings() == false;
+		if(fScreenAspect > (16.0f / 9.0f) + 0.001f && bImageOnlySection)
+		{
+			// Startup logos are authored as 4:3 images. Fit them inside the
+			// physical output without cropping or stretching, leaving the full
+			// screen black rectangle above to provide natural letterboxing.
+			const cVector2f vImageSize = mpCurrentBackground->GetImageSize();
+			const float fImageAspect = vImageSize.y > 0 ?
+				vImageSize.x / vImageSize.y : fScreenAspect;
+			cVector2f vSize = mvGuiSetSize;
+			if(fScreenAspect > fImageAspect)
+				vSize.x = mvGuiSetSize.x * fImageAspect / fScreenAspect;
+			else
+				vSize.y = mvGuiSetSize.y * fScreenAspect / fImageAspect;
+			const cVector2f vPos = cVector2f(mvGuiSetStartPos.x, mvGuiSetStartPos.y) +
+				(mvGuiSetSize - vSize) * 0.5f;
+			mpGuiSet->DrawGfx(mpCurrentBackground,
+				cVector3f(vPos.x, vPos.y, 0), vSize, cColor(1,1));
+		}
+		else if(fScreenAspect > (16.0f / 9.0f) + 0.001f)
 		{
 			cVector2f vPos;
 			cVector2f vSize;

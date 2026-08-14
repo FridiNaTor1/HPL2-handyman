@@ -9,6 +9,7 @@
 #define HPL_VULKAN_PROGRAM_H
 
 #include "graphics/GPUProgram.h"
+#include "impl/VulkanRenderTargetPolicy.h"
 #include "impl/VulkanShaderTranslator.h"
 
 #include <vulkan/vulkan.h>
@@ -17,6 +18,7 @@
 #include <vector>
 
 namespace hpl {
+	class cLowLevelGraphicsVulkan;
 
 	/**
 	 * A linked HPL GLSL program translated to a Vulkan vertex/fragment pair.
@@ -29,7 +31,8 @@ namespace hpl {
 	class cVulkanProgram : public iGpuProgram
 	{
 	public:
-		cVulkanProgram(const tString& asName, VkDevice aDevice);
+		cVulkanProgram(const tString& asName, VkDevice aDevice,
+			cLowLevelGraphicsVulkan* apOwner);
 		~cVulkanProgram();
 
 		bool Link();
@@ -52,6 +55,10 @@ namespace hpl {
 		bool SetMatrixf(int alVarId, eGpuShaderMatrix aType, eGpuShaderMatrixOp aOp);
 
 		bool IsLinked() const { return mbLinked; }
+		cVulkanProgramCacheIdentity GetCacheIdentity() const
+		{
+			return cVulkanProgramCacheIdentity(mlInstanceId, mlLinkGeneration);
+		}
 		VkShaderModule GetVertexModule() const { return mVertexModule; }
 		VkShaderModule GetFragmentModule() const { return mFragmentModule; }
 		/** Lazily builds the fragment variant whose legacy color outputs are private. */
@@ -88,12 +95,15 @@ namespace hpl {
 		void DestroyVulkanObjects();
 
 		VkDevice mDevice;
+		cLowLevelGraphicsVulkan* mpOwner;
 		VkShaderModule mVertexModule;
 		VkShaderModule mFragmentModule;
 		VkShaderModule mNoColorFragmentModule;
 		VkDescriptorSetLayout mDescriptorSetLayout;
 		VkPipelineLayout mPipelineLayout;
 		bool mbLinked;
+		uint64_t mlInstanceId;
+		uint64_t mlLinkGeneration;
 
 		cVulkanShaderTranslation mTranslation;
 		std::vector<unsigned char> mvUniformData;

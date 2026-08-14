@@ -86,6 +86,13 @@ namespace hpl {
 		virtual cVector2f GetScreenSizeFloat()=0;
 		virtual const cVector2l& GetScreenSizeInt()=0;
 
+		/**
+		 * Change the active window/display mode without recreating the engine.
+		 * The screen-size getters must expose the actual drawable size when this
+		 * returns true, which may differ from the requested mode.
+		 */
+		virtual bool SetDisplayMode(const cVideoMode& aVideoMode, bool abFullscreen)=0;
+
 		/*
 		* Get fullscreen mode
 		*/
