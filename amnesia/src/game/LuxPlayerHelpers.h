@@ -399,6 +399,7 @@ public:
 
 	void SetActive(bool abX, bool abUseEffects, bool abCheckForOilAndItems=true, bool abCheckIfAllowed=true);
 	bool IsActive(){ return mbActive;}
+	bool CanUse();
 
 	void SetDisabled(bool abX);
 	bool GetDisabled(){ return mbDisabled;}

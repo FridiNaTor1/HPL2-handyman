@@ -39,6 +39,16 @@ enum eLuxJournalState
 	eLuxJournalState_LastEnum,
 };
 
+#if defined(__ANDROID__)
+enum eLuxJournalUnreadType
+{
+	eLuxJournalUnread_None,
+	eLuxJournalUnread_Note,
+	eLuxJournalUnread_Diary,
+	eLuxJournalUnread_Quest
+};
+#endif
+
 //----------------------------------------
 
 class cLuxDiaryContainer
@@ -183,6 +193,11 @@ public:
 	void SetDiaryAsLastRead(cLuxDiary *apDiary);
 
 	void OpenLastReadText();
+
+#if defined(__ANDROID__)
+	bool HasUnreadEntry() const { return mUnreadType != eLuxJournalUnread_None; }
+	bool OpenLatestUnreadEntry();
+#endif
 	
 private:
 	cLuxDiaryContainer* CreateDiaryContainer(const tString& asType);
@@ -216,6 +231,13 @@ private:
 	void RenderBackgroundImage();
 	void CreateScreenTextures();
 	void DestroyBackground();
+
+#if defined(__ANDROID__)
+	void SetLatestUnread(eLuxJournalUnreadType aType, int alCategory, int alEntry);
+	void AcknowledgeLatestUnread();
+	bool LatestUnreadMatches(eLuxJournalUnreadType aType,
+		int alCategory, int alEntry) const;
+#endif
 
 	///////////////////////
 	// Gui callbacks
@@ -264,6 +286,11 @@ private:
 	bool NoteBackUIButtonPress(iWidget* apWidget, const cGuiMessageData& aData);
 	kGuiCallbackDeclarationEnd(NoteBackUIButtonPress);
 
+#if defined(__ANDROID__)
+	bool TouchClosePressed(iWidget* apWidget, const cGuiMessageData& aData);
+	kGuiCallbackDeclarationEnd(TouchClosePressed);
+#endif
+
 	//////////////
 	// Variables
 	bool mbActive;
@@ -303,6 +330,13 @@ private:
 	cViewport *mpViewport;
 	cGuiSkin *mpGuiSkin;
 	cGuiSet *mpGuiSet;
+
+#if defined(__ANDROID__)
+	cWidgetButton *mpTouchCloseButton;
+	eLuxJournalUnreadType mUnreadType;
+	int mlUnreadCategory;
+	int mlUnreadEntry;
+#endif
 
 	eLuxJournalState mCurrentState;
 	std::vector<cLuxJournalStateData*> mvStateData;

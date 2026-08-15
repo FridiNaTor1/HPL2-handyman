@@ -238,6 +238,10 @@ public:
 	
 	void SetEntityInFocus(iLuxEntity *apEntity){ mpEntityInFocus =apEntity;}
 	iLuxEntity* GetEntityInFocus(){ return mpEntityInFocus;}
+	bool HasInteractableFocus();
+	cGuiGfxElement* GetCurrentInteractionCrosshair();
+	bool OnDrawCurrentInteractionCrosshair(cGuiGfxElement* apGfx,
+		const cVector3f& avPos, const cVector2f& avSize);
 
 
 	void SetBodyInFocus(iPhysicsBody *apBody){ mpBodyInFocus =apBody;}

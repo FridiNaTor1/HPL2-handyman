@@ -906,7 +906,7 @@ namespace hpl {
 	extern bool PixelFormatIsCompressed(ePixelFormat aFormat);
 	extern bool PixelFormatIsDepth(ePixelFormat aFormat);
 	extern bool PixelFormatIsFloatingPoint(ePixelFormat aFormat);
-	inline char FloatColorToUChar(float afColor)
+	inline unsigned char FloatColorToUChar(float afColor)
 	{
 		return (unsigned char)(afColor * 255.0f + 0.5f); // Round up
 	}

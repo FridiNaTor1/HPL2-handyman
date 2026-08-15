@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Amnesia: The Dark Descent</string>
+    <string name="import_title">Retail game data required</string>
+    <string name="import_instructions">Choose the root of a legally installed Amnesia: The Dark Descent game. The required data will be copied into this app’s private storage. The original folder will not be changed.</string>
+    <string name="import_choose_button">Choose retail folder</string>
+    <string name="import_retry_button">Choose another folder</string>
+    <string name="import_validating">Checking the selected folder…</string>
+    <string name="import_progress">Copying %1$d files (%2$.1f MiB)…\n%3$s</string>
+    <string name="import_complete">Imported %1$d files (%2$.1f MiB).</string>
+    <string name="import_failed">Import failed: %1$s\n\nSelect the retail game folder and try again.</string>
+    <string name="import_no_folder">No folder was selected.</string>
+    <string name="import_picker_unavailable">This device does not provide a compatible folder picker.</string>
+    <string name="import_invalid_folder">That is not the retail game root. Select the folder containing resources.cfg and config/main_init.cfg.</string>
+</resources>

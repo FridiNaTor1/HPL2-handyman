@@ -39,6 +39,27 @@
 
 #include "LuxDebugHandler.h"
 
+#if defined(__ANDROID__)
+#include "LuxJournalTouchPolicy.h"
+#include "LuxTouchControls.h"
+
+static bool LuxTouchStateHoldsInteraction(eLuxPlayerState aState)
+{
+	switch(aState)
+	{
+	case eLuxPlayerState_InteractGrab:
+	case eLuxPlayerState_InteractPush:
+	case eLuxPlayerState_InteractSwingDoor:
+	case eLuxPlayerState_InteractLever:
+	case eLuxPlayerState_InteractWheel:
+	case eLuxPlayerState_InteractSlide:
+		return true;
+	default:
+		return false;
+	}
+}
+#endif
+
 //////////////////////////////////////////////////////////////////////////
 // ACTION LISTS
 //////////////////////////////////////////////////////////////////////////
@@ -322,6 +343,7 @@ cLuxInputHandler::cLuxInputHandler() : iLuxUpdateable("LuxInputHandler")
 	// Get needed engine modules
 	mpInput = gpBase->mpEngine->GetInput();
 	mpGraphics = gpBase->mpEngine->GetGraphics();
+	mpPlayer = NULL;
 
 	////////////////////////////////////
 	// Game settings init
@@ -338,17 +360,31 @@ cLuxInputHandler::cLuxInputHandler() : iLuxUpdateable("LuxInputHandler")
 	// Create the actions
 	CreateActions();
 
+#if defined(__ANDROID__)
+	mpTouchControls = hplNew(cLuxTouchControls, ());
+	mpTouchControls->AddActionBindings(mpInput, true);
+	mvLastTouchUiPos = 0;
+	mbHasTouchUiPos = false;
+#endif
+
 	////////////////////////////////////
 	// Variable init
 	mState = eLuxInputState_Game;
 	mfMouseActiveAt = -1;
+
+#if defined(__ANDROID__)
+	mpTouchControls->ChangeState(mState);
+	mpTouchControls->ArmNextInputPoll();
+#endif
 }
 
 //-----------------------------------------------------------------------
 
 cLuxInputHandler::~cLuxInputHandler()
 {
-
+#if defined(__ANDROID__)
+	hplDelete(mpTouchControls);
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -421,6 +457,11 @@ void cLuxInputHandler::LoadUserConfig()
 			}
 		}
 	}
+
+#if defined(__ANDROID__)
+	// Configurable actions are rebuilt above, so restore their touch bindings.
+	mpTouchControls->AddActionBindings(mpInput, false);
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -456,14 +497,22 @@ void cLuxInputHandler::SaveUserConfig()
 		size_t j=0;
 		////////////////////////////////////////////
 		// Save sub actions in action
-		for(;j<pAction->GetSubActionNum() && j<vInputStringFields.size();++j)
+		for(int lSubAction = 0;
+			lSubAction < pAction->GetSubActionNum() && j < vInputStringFields.size();
+			++lSubAction)
 		{
-			iSubAction* pSubAction = pAction->GetSubAction(j);
+			iSubAction* pSubAction = pAction->GetSubAction(lSubAction);
+#if defined(__ANDROID__)
+			// Touch controls are intrinsic to the mobile layout rather than a
+			// user binding and must not consume a primary/secondary config slot.
+			if(pSubAction->GetInputType() == "Touch") continue;
+#endif
 			const tString& sInputPos = vInputStringFields[j];
 			
 			tString sInputValue = pSubAction->GetInputType() + gsLuxInputStringSeparator + pSubAction->GetInputName();
 			
 			gpBase->mpUserKeyConfig->SetString(pAction->GetName(), sInputPos, sInputValue);
+			++j;
 		}
 		///////////////////////////////////////////////////////////////////
 		// Fill up with empty sub actions to fill up
@@ -483,6 +532,18 @@ void cLuxInputHandler::OnStart()
 
 void cLuxInputHandler::Update(float afTimeStep)
 {
+#if defined(__ANDROID__)
+	if(mpTouchControls->HadPointerActivity())
+	{
+		cGuiSet* pSet = gpBase->mpEngine->GetGui()->GetFocusedSet();
+		if(pSet)
+		{
+			pSet->SetMouseMovementEnabled(true);
+			pSet->SetDrawMouse(mpTouchControls->UsesPhysicalMouse());
+		}
+	}
+#endif
+
 	///////////////////////////////////
 	// Update input for current state
 	UpdateGlobalInput();
@@ -508,13 +569,34 @@ void cLuxInputHandler::Update(float afTimeStep)
 	//Load Screen
 	case eLuxInputState_LoadScreen: UpdateLoadScreenInput(); break;
 	}
+
+#if defined(__ANDROID__)
+	mpTouchControls->UpdateTextInput(mState);
+	mpTouchControls->ArmNextInputPoll();
+#endif
 }
 
 //-----------------------------------------------------------------------
 
 void cLuxInputHandler::Reset()
 {
+#if defined(__ANDROID__)
+	ReleaseTouchInteractLatch();
+	mpTouchControls->Reset();
+	mbHasTouchUiPos = false;
+#endif
+}
 
+//-----------------------------------------------------------------------
+
+void cLuxInputHandler::OnDraw(float afFrameTime)
+{
+#if defined(__ANDROID__)
+	(void)afFrameTime;
+	mpTouchControls->Draw();
+#else
+	(void)afFrameTime;
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -543,17 +625,109 @@ tWString cLuxInputHandler::GetInputName(const tString& asActionName)
 
 void cLuxInputHandler::ChangeState(eLuxInputState aState)
 {
+#if defined(__ANDROID__)
+	if(mState == eLuxInputState_Game && aState != eLuxInputState_Game)
+		ReleaseTouchInteractLatch();
+#endif
+
 	mState = aState;
+
+#if defined(__ANDROID__)
+	mpTouchControls->ChangeState(aState);
+	mbHasTouchUiPos = false;
+	// The key configuration screen rebuilds action subactions. Restore the
+	// intrinsic mobile bindings before resetting the new state.
+	mpTouchControls->AddActionBindings(mpInput, true);
+	cGuiSet* pFocusedSet = gpBase->mpEngine->GetGui()->GetFocusedSet();
+	if(pFocusedSet)
+	{
+		pFocusedSet->SetMouseMovementEnabled(true);
+		pFocusedSet->SetDrawMouse(false);
+	}
+#endif
 	
 
 	//This rests all actions so changing states does not give unwanted clicks!
 	mpInput->ResetActionsToCurrentState();
+
+#if defined(__ANDROID__)
+	mpTouchControls->ArmNextInputPoll();
+#endif
 
 	//Reset some stuff
 	mlstSmoothMousePos.clear();	//Every state needs new smoothing!
 
 	mvLastAbsMousePos = mpInput->GetMouse()->GetAbsPosition();
 }
+
+bool cLuxInputHandler::UsesTouchGameplayControls() const
+{
+#if defined(__ANDROID__)
+	return mpTouchControls && !mpTouchControls->UsesPhysicalMouse();
+#else
+	return false;
+#endif
+}
+
+#if defined(__ANDROID__)
+bool cLuxInputHandler::IsNonTouchInteractDown() const
+{
+	cAction* pAction = mpInput->GetAction(eLuxAction_Interact);
+	if(pAction == NULL) return false;
+
+	for(int i = 0; i < pAction->GetSubActionNum(); ++i)
+	{
+		iSubAction* pSubAction = pAction->GetSubAction(i);
+		if(pSubAction->GetInputType() != "Touch" && pSubAction->IsTriggerd())
+			return true;
+	}
+	return false;
+}
+
+void cLuxInputHandler::ReleaseTouchInteractLatch()
+{
+	const bool bWasLatched = mpTouchControls->CancelInteractLatch();
+	if(bWasLatched == false) return;
+
+	if(mpPlayer && LuxTouchStateHoldsInteraction(mpPlayer->GetCurrentState()) &&
+		IsNonTouchInteractDown() == false)
+	{
+		// A container switch intentionally eats input edges. Deliver the
+		// touch-only release first so a held prop cannot survive that switch.
+		mpPlayer->DoAction(eLuxPlayerAction_Interact, false);
+	}
+
+	// Consume the aggregate release edge after the touch-only release. If a
+	// physical Interact source is still down, ResetToCurrentState preserves it.
+	cAction* pAction = mpInput->GetAction(eLuxAction_Interact);
+	if(pAction) pAction->ResetToCurrentState();
+}
+
+void cLuxInputHandler::ValidateTouchInteractLatch()
+{
+	if(mpPlayer == NULL)
+	{
+		mpTouchControls->CancelInteractLatch();
+		return;
+	}
+
+	const bool bInputPaused =
+		gpBase->mpMessageHandler->IsPauseMessageActive() ||
+		gpBase->mpEffectHandler->GetPlayerIsPaused() ||
+		mpPlayer->IsDead() || mpPlayer->IsActive() == false;
+	if(bInputPaused)
+	{
+		ReleaseTouchInteractLatch();
+		return;
+	}
+
+	if(mpTouchControls->IsInteractLatched() &&
+		LuxTouchStateHoldsInteraction(mpPlayer->GetCurrentState()) == false)
+	{
+		ReleaseTouchInteractLatch();
+	}
+}
+#endif
 
 //-----------------------------------------------------------------------
 
@@ -758,6 +932,11 @@ void cLuxInputHandler::UpdateGlobalInput()
 			pGui->SendKeyPress(mpInput->GetKeyboard()->GetKey());
 		}
 
+#if defined(__ANDROID__)
+		DispatchTouchUiInput(pGui);
+		if(mpTouchControls->UsesPhysicalMouse())
+		{
+#endif
 		//Mouse movement
 		pGui->SendMousePos(mpInput->GetMouse()->GetAbsPosition(), mpInput->GetMouse()->GetRelPosition());
 
@@ -797,6 +976,9 @@ void cLuxInputHandler::UpdateGlobalInput()
 		if(mpInput->BecameTriggerd(eLuxAction_MouseButton9Click))		pGui->SendMouseClickDown(eGuiMouseButton_Button9);
 		if(mpInput->WasTriggerd(eLuxAction_MouseButton9Click))		pGui->SendMouseClickUp(eGuiMouseButton_Button9);
 		if(mpInput->DoubleTriggerd(eLuxAction_MouseButton9Click, 0.3f))	pGui->SendMouseDoubleClick(eGuiMouseButton_Button9);
+#if defined(__ANDROID__)
+		}
+#endif
 
 #ifdef USE_GAMEPAD
 		mbGamepadUIInput = false;
@@ -804,6 +986,48 @@ void cLuxInputHandler::UpdateGlobalInput()
 #endif
 	}
 }
+
+#if defined(__ANDROID__)
+bool cLuxInputHandler::DispatchTouchUiInput(cGui* apGui)
+{
+	const std::vector<cLuxTouchUiEvent>& vEvents = mpTouchControls->GetUiEvents();
+	if(vEvents.empty()) return false;
+
+	const cVector2l vScreen = mpGraphics->GetLowLevel()->GetScreenSizeInt();
+	if(vScreen.x <= 0 || vScreen.y <= 0)
+	{
+		mpTouchControls->ClearUiEvents();
+		mbHasTouchUiPos = false;
+		return false;
+	}
+
+	for(size_t i = 0; i < vEvents.size(); ++i)
+	{
+		const cLuxTouchUiEvent& event = vEvents[i];
+		cVector2l vPos(
+			cMath::RoundToInt(event.mfX * (vScreen.x - 1)),
+			cMath::RoundToInt(event.mfY * (vScreen.y - 1)));
+		vPos.x = cMath::Clamp(vPos.x, 0, vScreen.x - 1);
+		vPos.y = cMath::Clamp(vPos.y, 0, vScreen.y - 1);
+
+		cVector2l vRel(0);
+		if(mbHasTouchUiPos && event.mType != eLuxTouchUiEvent_Down)
+			vRel = vPos - mvLastTouchUiPos;
+		apGui->SendMousePos(vPos, vRel);
+
+		if(event.mType == eLuxTouchUiEvent_Down)
+			apGui->SendMouseClickDown(eGuiMouseButton_Left);
+		else if(event.mType == eLuxTouchUiEvent_Up)
+			apGui->SendMouseClickUp(eGuiMouseButton_Left);
+
+		mvLastTouchUiPos = vPos;
+		mbHasTouchUiPos = event.mType != eLuxTouchUiEvent_Up;
+	}
+
+	mpTouchControls->ClearUiEvents();
+	return true;
+}
+#endif
 
 #ifdef USE_GAMEPAD
 bool cLuxInputHandler::UpdateGamepadUIInput()
@@ -910,6 +1134,10 @@ bool cLuxInputHandler::UpdateGamepadUIInput()
 
 void cLuxInputHandler::UpdateGameInput()
 {
+#if defined(__ANDROID__)
+	ValidateTouchInteractLatch();
+#endif
+
 	/////////////////
 	// Debug
 	if(mpInput->BecameTriggerd(eLuxAction_OpenDebug))
@@ -993,6 +1221,23 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 	// High level
 	if(mpPlayer->GetCurrentStateData()->AllowPlayerMenus())
 	{
+#if defined(__ANDROID__)
+		if(mpTouchControls->ConsumeJournalNotificationTap() &&
+			gpBase->mpInventory->GetDisabled() == false)
+		{
+			ReleaseTouchInteractLatch();
+			if(LuxJournalTouchOpenTarget(
+				gpBase->mpJournal->HasUnreadEntry()) ==
+				eLuxJournalTouchOpenTarget_LatestUnread &&
+				gpBase->mpJournal->OpenLatestUnreadEntry())
+			{
+				return;
+			}
+
+			gpBase->mpEngine->GetUpdater()->SetContainer("Journal");
+			return;
+		}
+#endif
 		if(mpInput->BecameTriggerd(eLuxAction_Inventory))
 		{
 			if(gpBase->mpInventory->GetDisabled()==false)
@@ -1040,6 +1285,14 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 		mpPlayer->Move(eCharDir_Right, -1);
 	}
 
+#if defined(__ANDROID__)
+	const cVector2f& vTouchMove = mpTouchControls->GetMove();
+	if(vTouchMove.y < 0) mpPlayer->Move(eCharDir_Forward, -vTouchMove.y);
+	if(vTouchMove.y > 0) mpPlayer->Move(eCharDir_Forward, -vTouchMove.y);
+	if(vTouchMove.x > 0) mpPlayer->Move(eCharDir_Right, vTouchMove.x);
+	if(vTouchMove.x < 0) mpPlayer->Move(eCharDir_Right, vTouchMove.x);
+#endif
+
 	/////////////////
 	// Lean
 	if(mpInput->IsTriggerd(eLuxAction_LeanRight))
@@ -1069,6 +1322,15 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 		mpInput->WasTriggerd(eLuxAction_LeftClick); 
 		mpPlayer->DoAction(eLuxPlayerAction_Interact, false);
 	}
+
+#if defined(__ANDROID__)
+	const bool bCanLatchInteract =
+		LuxTouchStateHoldsInteraction(mpPlayer->GetCurrentState()) &&
+		gpBase->mpMessageHandler->IsPauseMessageActive() == false &&
+		gpBase->mpEffectHandler->GetPlayerIsPaused() == false &&
+		mpPlayer->IsDead() == false && mpPlayer->IsActive();
+	mpTouchControls->ResolveInteractLatch(bCanLatchInteract);
+#endif
 
 	//Ignite
 	if(mpInput->BecameTriggerd(eLuxAction_Ignite))	mpPlayer->DoAction(eLuxPlayerAction_Ignite ,true);
@@ -1131,6 +1393,12 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 	{
 		vFinalPos.y = -vFinalPos.y;
 	}
+
+#if defined(__ANDROID__)
+	cVector2f vTouchLook = mpTouchControls->ConsumeLook() * mfMouseSensitivity;
+	if(mbInvertMouse) vTouchLook.y = -vTouchLook.y;
+	vFinalPos += vTouchLook;
+#endif
 
 	if(mpInput->IsTriggerd(eLuxAction_Lean))
 	{
@@ -1300,6 +1568,26 @@ void cLuxInputHandler::UpdateInventoryInput()
 	//If a message is active, we use special input
 	if(gpBase->mpInventory->GetMessageActive())
 	{
+	#if defined(__ANDROID__)
+		bool bTouchPressed = false;
+		const std::vector<cLuxTouchUiEvent>& vTouchEvents =
+			mpTouchControls->GetUiEvents();
+		for(size_t i = 0; i < vTouchEvents.size(); ++i)
+		{
+			if(vTouchEvents[i].mType == eLuxTouchUiEvent_Down)
+			{
+				bTouchPressed = true;
+				break;
+			}
+		}
+		mpTouchControls->ClearUiEvents();
+		if(bTouchPressed)
+		{
+			gpBase->mpInventory->ExitPressed();
+			return;
+		}
+		if(mpTouchControls->UsesPhysicalMouse())
+	#endif
 		gpBase->mpEngine->GetGui()->SendMousePos(mpInput->GetMouse()->GetAbsPosition(), mpInput->GetMouse()->GetRelPosition());
 
 		if(	mpInput->BecameTriggerd(eLuxAction_LeftClick) || mpInput->BecameTriggerd(eLuxAction_MiddleClick) ||
@@ -1613,6 +1901,21 @@ bool cLuxInputHandler::CreateSubActionFromInputString(cAction* apAction, const t
 
 bool cLuxInputHandler::ShowMouseOnMouseInput()
 {
+#if defined(__ANDROID__)
+	// Raw touch events position and click GUI widgets directly, but only a real
+	// mouse should make the software cursor visible.
+	if(!mpTouchControls->UsesPhysicalMouse())
+	{
+		cGuiSet* pSet = gpBase->mpEngine->GetGui()->GetFocusedSet();
+		if(pSet)
+		{
+			pSet->SetMouseMovementEnabled(true);
+			pSet->SetDrawMouse(false);
+		}
+		return false;
+	}
+#endif
+
 	////////////////
 	// Checks if there are have been any mouse input since last frame
 	bool bMouseActive = false;

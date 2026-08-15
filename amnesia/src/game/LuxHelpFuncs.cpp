@@ -334,10 +334,16 @@ tWString cLuxHelpFuncs::ParseStringCommand(const tWString& asCommand)
 		///////////////////////////
 		// Create string from action
 		tWString sOutput = _W("");
+		bool bHasVisibleInput = false;
 		for(size_t i=0; i<pAction->GetSubActionNum(); ++i)
 		{
 			iSubAction *pSubAction = pAction->GetSubAction(i);
-			if(i!=0) sOutput += _W(" / ");
+			// The mobile binding is represented by the labeled on-screen
+			// control and has no retail ButtonNames localization entry.
+			if(pSubAction->GetInputType() == "Touch") continue;
+
+			if(bHasVisibleInput) sOutput += _W(" / ");
+			bHasVisibleInput = true;
 
 #ifdef USE_GAMEPAD
 			tString sType = pSubAction->GetInputType();
@@ -410,6 +416,5 @@ tWString cLuxHelpFuncs::ParseStringCommand(const tWString& asCommand)
 }
 
 //-----------------------------------------------------------------------
-
 
 

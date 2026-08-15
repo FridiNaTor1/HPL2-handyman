@@ -11,6 +11,7 @@
  */
 
 #include "impl/VulkanTexture.h"
+#include "impl/VulkanTextureCompression.h"
 
 #include "graphics/Bitmap.h"
 #include "impl/LowLevelGraphicsVulkan.h"
@@ -33,6 +34,9 @@ namespace hpl {
 			eUploadConversion_BGR8ToBGRA8,
 			eUploadConversion_RGB16ToRGBA16,
 			eUploadConversion_RGB32ToRGBA32,
+			eUploadConversion_DXT1ToRGBA8,
+			eUploadConversion_DXT3ToRGBA8,
+			eUploadConversion_DXT5ToRGBA8,
 			eUploadConversion_UnsupportedDepth
 		};
 
@@ -40,7 +44,8 @@ namespace hpl {
 		{
 			cFormatMapping()
 				: mFormat(VK_FORMAT_UNDEFINED), mlSourceBytes(0), mlStorageBytes(0),
-				  mlBlockBytes(0), mbCompressed(false), mbDepth(false),
+				  mlBlockBytes(0), mbSourceCompressed(false),
+				  mbStorageCompressed(false), mbDepth(false),
 				  mConversion(eUploadConversion_None)
 			{
 				mComponents.r = VK_COMPONENT_SWIZZLE_IDENTITY;
@@ -54,7 +59,8 @@ namespace hpl {
 			unsigned int mlSourceBytes;
 			unsigned int mlStorageBytes;
 			unsigned int mlBlockBytes;
-			bool mbCompressed;
+			bool mbSourceCompressed;
+			bool mbStorageCompressed;
 			bool mbDepth;
 			eUploadConversion mConversion;
 		};
@@ -121,17 +127,20 @@ namespace hpl {
 			case ePixelFormat_DXT1:
 				aMapping.mFormat = VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
 				aMapping.mlBlockBytes = 8;
-				aMapping.mbCompressed = true;
+				aMapping.mbSourceCompressed = true;
+				aMapping.mbStorageCompressed = true;
 				return true;
 			case ePixelFormat_DXT3:
 				aMapping.mFormat = VK_FORMAT_BC2_UNORM_BLOCK;
 				aMapping.mlBlockBytes = 16;
-				aMapping.mbCompressed = true;
+				aMapping.mbSourceCompressed = true;
+				aMapping.mbStorageCompressed = true;
 				return true;
 			case ePixelFormat_DXT5:
 				aMapping.mFormat = VK_FORMAT_BC3_UNORM_BLOCK;
 				aMapping.mlBlockBytes = 16;
-				aMapping.mbCompressed = true;
+				aMapping.mbSourceCompressed = true;
+				aMapping.mbStorageCompressed = true;
 				return true;
 			case ePixelFormat_DXT2:
 			case ePixelFormat_DXT4:
@@ -280,7 +289,7 @@ namespace hpl {
 		VkDeviceSize SourceDataSize(const cFormatMapping& aMapping,
 			unsigned int alWidth, unsigned int alHeight, unsigned int alDepth)
 		{
-			if (aMapping.mbCompressed)
+			if (aMapping.mbSourceCompressed)
 			{
 				return static_cast<VkDeviceSize>((alWidth + 3) / 4) *
 					static_cast<VkDeviceSize>((alHeight + 3) / 4) *
@@ -293,7 +302,7 @@ namespace hpl {
 		VkDeviceSize StorageDataSize(const cFormatMapping& aMapping,
 			unsigned int alWidth, unsigned int alHeight, unsigned int alDepth)
 		{
-			if (aMapping.mbCompressed)
+			if (aMapping.mbStorageCompressed)
 				return SourceDataSize(aMapping, alWidth, alHeight, alDepth);
 			return static_cast<VkDeviceSize>(alWidth) * alHeight * alDepth *
 				aMapping.mlStorageBytes;
@@ -340,6 +349,21 @@ namespace hpl {
 			{
 				avDestination.resize(oldSize);
 				Error("[Vulkan] HPL's CPU depth-data encoding is ambiguous and cannot be uploaded safely; create the depth texture with null data for render-target use.\n");
+				return false;
+			}
+			if (aMapping.mConversion == eUploadConversion_DXT1ToRGBA8 ||
+				aMapping.mConversion == eUploadConversion_DXT3ToRGBA8 ||
+				aMapping.mConversion == eUploadConversion_DXT5ToRGBA8)
+			{
+				eVulkanDXTDecodeFormat format = eVulkanDXTDecodeFormat_DXT1;
+				if (aMapping.mConversion == eUploadConversion_DXT3ToRGBA8)
+					format = eVulkanDXTDecodeFormat_DXT3;
+				else if (aMapping.mConversion == eUploadConversion_DXT5ToRGBA8)
+					format = eVulkanDXTDecodeFormat_DXT5;
+				if (DecodeVulkanDXTToRGBA8(format, source,
+					static_cast<size_t>(sourceSize), alWidth, alHeight, alDepth,
+					destination, static_cast<size_t>(storageSize))) return true;
+				avDestination.resize(oldSize);
 				return false;
 			}
 
@@ -570,6 +594,32 @@ namespace hpl {
 		{
 			if (!MapPixelFormat(aPixelFormat, mMapping)) return false;
 
+			if (mMapping.mbSourceCompressed)
+			{
+				VkPhysicalDeviceFeatures features;
+				vkGetPhysicalDeviceFeatures(PhysicalDevice(), &features);
+				VkFormatProperties properties;
+				vkGetPhysicalDeviceFormatProperties(PhysicalDevice(), mMapping.mFormat, &properties);
+				const VkFormatFeatureFlags required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+					VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+				if (features.textureCompressionBC != VK_TRUE ||
+					(properties.optimalTilingFeatures & required) != required)
+				{
+					mMapping.mFormat = VK_FORMAT_R8G8B8A8_UNORM;
+					mMapping.mlStorageBytes = 4;
+					mMapping.mbStorageCompressed = false;
+					mMapping.mComponents = IdentityComponents();
+					if (aPixelFormat == ePixelFormat_DXT1)
+						mMapping.mConversion = eUploadConversion_DXT1ToRGBA8;
+					else if (aPixelFormat == ePixelFormat_DXT3)
+						mMapping.mConversion = eUploadConversion_DXT3ToRGBA8;
+					else
+						mMapping.mConversion = eUploadConversion_DXT5ToRGBA8;
+					Log("[Vulkan] Texture '%s' will decode BC data to RGBA8 because this GPU "
+						"does not support the source compression format.\n", msName.c_str());
+				}
+			}
+
 			// D24 is optional. Falling back to D32 is safe for attachment-only
 			// HPL depth textures, but three-byte CPU uploads stay explicitly rejected.
 			if (aPixelFormat == ePixelFormat_Depth24)
@@ -617,7 +667,7 @@ namespace hpl {
 		bool ValidateImageSupport(const VkExtent3D& aExtent, unsigned int alMipLevels,
 			unsigned int alArrayLayers) const
 		{
-			if (mUsage == eTextureUsage_RenderTarget && mMapping.mbCompressed)
+			if (mUsage == eTextureUsage_RenderTarget && mMapping.mbStorageCompressed)
 			{
 				Error("[Vulkan] Compressed texture '%s' cannot be a render target.\n", msName.c_str());
 				return false;
@@ -651,7 +701,7 @@ namespace hpl {
 
 		bool CanGenerateMipmaps(VkFilter& aFilter) const
 		{
-			if (mMapping.mbCompressed || mMapping.mbDepth) return false;
+			if (mMapping.mbStorageCompressed || mMapping.mbDepth) return false;
 			VkFormatProperties properties;
 			vkGetPhysicalDeviceFormatProperties(PhysicalDevice(), mMapping.mFormat, &properties);
 			const VkFormatFeatureFlags required = VK_FORMAT_FEATURE_BLIT_SRC_BIT |
@@ -940,7 +990,7 @@ namespace hpl {
 			for (size_t i = 0; i < avSlices.size(); ++i)
 			{
 				const VkDeviceSize alignedOffset = AlignUp(stagingData.size(),
-					mMapping.mbCompressed ? mMapping.mlBlockBytes : 4);
+					mMapping.mbStorageCompressed ? mMapping.mlBlockBytes : 4);
 				if (alignedOffset > stagingData.size())
 					stagingData.resize(static_cast<size_t>(alignedOffset), 0);
 
@@ -1061,6 +1111,8 @@ namespace hpl {
 
 			VkPhysicalDeviceProperties properties;
 			vkGetPhysicalDeviceProperties(PhysicalDevice(), &properties);
+			VkPhysicalDeviceFeatures features;
+			vkGetPhysicalDeviceFeatures(PhysicalDevice(), &features);
 			const bool rectangle = mType == eTextureType_Rect;
 			const bool nearest = mpOwner->mFilter == eTextureFilter_Nearest;
 			const bool trilinear = mpOwner->mFilter == eTextureFilter_Trilinear;
@@ -1079,10 +1131,12 @@ namespace hpl {
 			samplerInfo.addressModeW = rectangle ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
 				: ToAddressMode(mpOwner->mWrapR);
 			samplerInfo.mipLodBias = 0.0f;
-			samplerInfo.anisotropyEnable = !rectangle && mpOwner->mfAnisotropyDegree > 1.0f
+			samplerInfo.anisotropyEnable = features.samplerAnisotropy == VK_TRUE &&
+				!rectangle && mpOwner->mfAnisotropyDegree > 1.0f
 				? VK_TRUE : VK_FALSE;
-			samplerInfo.maxAnisotropy = std::max(1.0f,
-				std::min(mpOwner->mfAnisotropyDegree, properties.limits.maxSamplerAnisotropy));
+			samplerInfo.maxAnisotropy = samplerInfo.anisotropyEnable == VK_TRUE
+				? std::max(1.0f, std::min(mpOwner->mfAnisotropyDegree,
+					properties.limits.maxSamplerAnisotropy)) : 1.0f;
 			samplerInfo.compareEnable = !rectangle &&
 				mpOwner->mCompareMode == eTextureCompareMode_RToTexture ? VK_TRUE : VK_FALSE;
 			samplerInfo.compareOp = mpOwner->mCompareFunc == eTextureCompareFunc_GreaterOrEqual
@@ -1365,7 +1419,7 @@ namespace hpl {
 		mvSize.y = static_cast<int>(mpImpl->mExtent.height);
 		mvSize.z = static_cast<int>(mpImpl->mExtent.depth);
 		mPixelFormat = aPixelFormat;
-		mbIsCompressed = mpImpl->mMapping.mbCompressed;
+		mbIsCompressed = mpImpl->mMapping.mbStorageCompressed;
 		mpImpl->mbContainsData = true;
 		mlMemorySize = mpImpl->EstimatedMemorySize();
 		Log("[Vulkan] Created texture '%s': %dx%dx%d, format %d -> VkFormat %d, %u mips, %u layers.\n",
@@ -1464,7 +1518,7 @@ namespace hpl {
 		mvSize.y = static_cast<int>(mpImpl->mExtent.height);
 		mvSize.z = static_cast<int>(mpImpl->mExtent.depth);
 		mPixelFormat = apBitmap->GetPixelFormat();
-		mbIsCompressed = mpImpl->mMapping.mbCompressed;
+		mbIsCompressed = mpImpl->mMapping.mbStorageCompressed;
 		mpImpl->mbContainsData = true;
 		mlMemorySize = mpImpl->EstimatedMemorySize();
 		return true;
@@ -1571,7 +1625,7 @@ namespace hpl {
 		mvSize.y = static_cast<int>(mpImpl->mExtent.height);
 		mvSize.z = 1;
 		mPixelFormat = first->GetPixelFormat();
-		mbIsCompressed = mpImpl->mMapping.mbCompressed;
+		mbIsCompressed = mpImpl->mMapping.mbStorageCompressed;
 		mpImpl->mbContainsData = true;
 		mlMemorySize = mpImpl->EstimatedMemorySize();
 		return true;
@@ -1671,7 +1725,7 @@ namespace hpl {
 		mvSize.y = static_cast<int>(mpImpl->mExtent.height);
 		mvSize.z = static_cast<int>(mpImpl->mExtent.depth);
 		mPixelFormat = first->GetPixelFormat();
-		mbIsCompressed = mpImpl->mMapping.mbCompressed;
+		mbIsCompressed = mpImpl->mMapping.mbStorageCompressed;
 		mpImpl->mbContainsData = true;
 		mlMemorySize = mpImpl->EstimatedMemorySize();
 		return true;
@@ -1708,7 +1762,7 @@ namespace hpl {
 				(int)aPixelFormat, msName.c_str(), (int)mPixelFormat);
 			return;
 		}
-		if (mpImpl->mMapping.mbCompressed || mpImpl->mMapping.mbDepth)
+		if (mpImpl->mMapping.mbStorageCompressed || mpImpl->mMapping.mbDepth)
 		{
 			Error("[Vulkan] SetRawData does not support compressed/depth subresource updates for texture '%s'.\n",
 				msName.c_str());

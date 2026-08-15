@@ -190,7 +190,8 @@ namespace hpl {
 								tString sCommand = "";
 								int lCount =1;
 
-								while(sString[i+lCount] != ']' && i+lCount<sString.length() && lCount < 16)
+								while(i + lCount < sString.length() &&
+									sString[i + lCount] != ']' && lCount < 16)
 								{
 									sCommand += sString[i+lCount];
 									lCount++;
@@ -200,7 +201,7 @@ namespace hpl {
 								{
 									pEntry->mwsText += _W('\n');
 								}
-								else if(sCommand[0]=='u')
+								else if(!sCommand.empty() && sCommand[0]=='u')
 								{
 									int lNum = cString::ToInt(sCommand.substr(1).c_str(),0);	
 									pEntry->mwsText += (wchar_t)lNum;
@@ -223,15 +224,12 @@ namespace hpl {
 							//Decode UTF-8!
 							else if(c >= 128)
 							{
-								unsigned char c2 = sString[i+1];
-
-								int lNum = c & 0x1f; // c AND 0001 1111
-								lNum = lNum << 6;
-								lNum = lNum | (c2 & 0x3f);// c AND 0011 1111
-
-								pEntry->mwsText += (wchar_t)lNum;
-								++i;
-								//Log(" %d: (%x %x) -> %d\n",i,c,c2,(wchar_t)lNum);
+								// Decode the text run with the same bounds-checked UTF-8 path
+								// used for filenames. Stop before a possible language command.
+								size_t lEnd = i + 1;
+								while(lEnd < sString.length() && sString[lEnd] != '[') ++lEnd;
+								pEntry->mwsText += cString::UTF8ToWChar(sString.substr(i, lEnd - i));
+								i = lEnd - 1;
 							}
 							else
 							{

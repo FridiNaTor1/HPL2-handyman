@@ -28,7 +28,7 @@
 
 /////////////////////////
 // Multi platform personal directory specifics.
-#if defined(WIN32)
+#if defined(WIN32) || defined(__ANDROID__)
 #define PERSONAL_RELATIVEROOT _W("")
 #define PERSONAL_RELATIVEPIECES
 #define PERSONAL_RELATIVEPIECES_COUNT 0

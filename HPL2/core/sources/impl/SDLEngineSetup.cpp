@@ -32,7 +32,9 @@
 
 #include "impl/KeyboardSDL.h"
 #include "impl/MouseSDL.h"
-#include "impl/LowLevelGraphicsSDL.h"
+#ifndef HPL2_VULKAN_ONLY
+	#include "impl/LowLevelGraphicsSDL.h"
+#endif
 #ifdef HPL2_ENABLE_VULKAN
 	#include "impl/LowLevelGraphicsVulkan.h"
 #endif
@@ -124,12 +126,16 @@ namespace hpl {
 		
 		//////////////////////////
 		// Graphics
-#ifdef HPL2_ENABLE_VULKAN
+	#if defined(HPL2_VULKAN_ONLY)
+		mpLowLevelGraphics = hplNew( cLowLevelGraphicsVulkan,() );
+	#elif defined(HPL2_ENABLE_VULKAN)
 		if(aApi == eHplAPI_Vulkan)
 			mpLowLevelGraphics = hplNew( cLowLevelGraphicsVulkan,() );
 		else
-#endif
 			mpLowLevelGraphics = hplNew( cLowLevelGraphicsSDL,() );
+	#else
+		mpLowLevelGraphics = hplNew( cLowLevelGraphicsSDL,() );
+	#endif
 		
 		//////////////////////////
 		// Input

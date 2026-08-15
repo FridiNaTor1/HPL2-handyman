@@ -30,7 +30,7 @@
 
 #include "impl/SDLCompat.h"
 
-#ifdef __linux__
+#if defined(__linux__) && !defined(__ANDROID__)
 #include <FL/fl_ask.H>
 #include "binreloc.h"
 
@@ -40,6 +40,10 @@
 #include <sys/time.h>
 
 #include <algorithm>
+
+#ifdef __ANDROID__
+#include <SDL_system.h>
+#endif
 
 namespace hpl {
 
@@ -315,8 +319,32 @@ namespace hpl {
 	}
 
 	//-----------------------------------------------------------------------
-#ifdef __linux__
-    tString cPlatform::GetDataDir()
+	#if defined(__ANDROID__)
+	    tString cPlatform::GetDataDir()
+	    {
+			const char* pInternal = SDL_AndroidGetInternalStoragePath();
+			const char* pExternal = SDL_AndroidGetExternalStoragePath();
+			const tString sInternal = pInternal != NULL && pInternal[0] != '\0'
+				? tString(pInternal) + "/game" : "";
+			const tString sExternal = pExternal != NULL && pExternal[0] != '\0'
+				? tString(pExternal) + "/game" : "";
+
+			// Imported game data is kept in private app storage. Retain the
+			// app-specific external directory as a compatibility fallback.
+			struct stat resourcesInfo;
+			struct stat configInfo;
+			if(!sInternal.empty() &&
+				stat((sInternal + "/resources.cfg").c_str(), &resourcesInfo) == 0 &&
+				stat((sInternal + "/config/main_init.cfg").c_str(), &configInfo) == 0)
+				return sInternal;
+			if(!sExternal.empty() &&
+				stat((sExternal + "/resources.cfg").c_str(), &resourcesInfo) == 0 &&
+				stat((sExternal + "/config/main_init.cfg").c_str(), &configInfo) == 0)
+				return sExternal;
+			return sInternal.empty() ? sExternal : sInternal;
+	    }
+	#elif defined(__linux__)
+	    tString cPlatform::GetDataDir()
     {
         tString temp;
         BrInitError error;
@@ -421,7 +449,9 @@ namespace hpl {
 
 	ePlatform cPlatform::GetPlatform()
 	{
-#if defined(__linux__)
+#if defined(__ANDROID__)
+		return ePlatform_Android;
+#elif defined(__linux__)
 		return ePlatform_Linux;
 #elif defined(__APPLE__)
         return ePlatform_Mac;
@@ -431,7 +461,13 @@ namespace hpl {
 	}
 
 	//-----------------------------------------------------------------------
-#if defined(__linux__) && defined(__LP64__)
+#if defined(__ANDROID__) && defined(__aarch64__)
+	tString cPlatform::msName = "Android ARM64";
+#elif defined(__ANDROID__)
+	tString cPlatform::msName = "Android ARM";
+#elif defined(__linux__) && defined(__aarch64__)
+	tString cPlatform::msName = "Linux ARM64";
+#elif defined(__linux__) && defined(__LP64__)
 	tString cPlatform::msName = "Linux x86_64";
 #elif defined(__linux__)
     tString cPlatform::msName = "Linux x86";
@@ -465,8 +501,16 @@ namespace hpl {
 		switch (aPathType)
 		{
 			case eSystemPath_Personal: {
+#ifdef __ANDROID__
+				char* pPath = SDL_GetPrefPath("Frictional Games", "Amnesia");
+				if(pPath == NULL) return _W("");
+				tWString sDir = cString::To16Char(tString(pPath));
+				SDL_free(pPath);
+#else
 				const char *home = getenv("HOME");
+				if(home == NULL || home[0] == '\0') return _W("");
 				tWString sDir = cString::To16Char(tString(home));
+#endif
 				if (cString::GetLastCharW(sDir) != _W("/")) {
 					sDir += _W("/");
 				}
@@ -495,6 +539,9 @@ namespace hpl {
 	{
 #if defined(__APPLE__)
 		OSXLaunchURL(cString::To8Char(asURL));
+#elif defined(__ANDROID__)
+		if(SDL_OpenURL(cString::To8Char(asURL).c_str()) != 0)
+			Error("Could not open URL %ls: %s\n", asURL.c_str(), SDL_GetError());
 #else
 		pid_t pID = fork();
 		if (pID == 0) {// child
@@ -513,6 +560,8 @@ namespace hpl {
 	{
 #if defined(__APPLE__)
         return OSXOpenFile(cString::To8Char(asPath));
+#elif defined(__ANDROID__)
+		return false;
 #else
 		pid_t pID = fork();
 		if (pID == 0) {// child
@@ -534,6 +583,8 @@ namespace hpl {
         bool ret = true;
 #if defined(__APPLE__)
 		ret = OSXRunProgram(cString::To8Char(asPath), cString::To8Char(asParams));
+#elif defined(__ANDROID__)
+		ret = false;
 #else
 		pid_t pID = fork();
 		if (pID == 0) {// child

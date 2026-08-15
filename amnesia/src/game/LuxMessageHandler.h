@@ -46,6 +46,12 @@ public:
 	void OnMapLeave(cLuxMap *apMap);
 
 	void StarQuestAddedMessage();
+	void StartJournalAddedMessage();
+	void AcknowledgeJournalEntry();
+
+#if defined(__ANDROID__)
+	bool PointOverJournalNotification(const cVector2f& avHudPos) const;
+#endif
 
 	void StartPauseMessage(const tWString& asText, bool abYesNo, iLuxMessageCallback *apCallback);
 	
@@ -69,6 +75,7 @@ public:
 	void SetShowEffectSubtitles(bool abX){ mbShowEffectSubtitles=abX; }
 private:
 	void DrawQuestAdded();
+	cVector3f GetJournalNotificationPosition() const;
 	void DrawMessage();
 	void DrawPauseMessage();
 	
@@ -97,6 +104,9 @@ private:
 	bool mbQuestMessageActive;
 	float mfQuestMessageAlpha;
 	float mfQuestMessageTime;
+#if defined(__ANDROID__)
+	bool mbJournalNotificationSoundPending;
+#endif
 
 	cLinearOscillation mQuestOscill;
 

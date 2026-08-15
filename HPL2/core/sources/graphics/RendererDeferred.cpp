@@ -19,6 +19,8 @@
 
 #include "graphics/RendererDeferred.h"
 
+#include "graphics/DeferredRenderScalePolicy.h"
+
 #include "math/Math.h"
 
 #include "system/LowLevelSystem.h"
@@ -66,6 +68,7 @@ namespace hpl {
 
 	eDeferredGBuffer cRendererDeferred::mGBufferType = eDeferredGBuffer_32Bit;
 	int cRendererDeferred::mlNumOfGBufferTextures = 4;
+	float cRendererDeferred::mfRenderScale = 1.0f;
 	bool cRendererDeferred::mbDepthCullLights = true;
 
 	bool cRendererDeferred::mbSSAOLoaded = false;
@@ -175,6 +178,10 @@ namespace hpl {
 	cRendererDeferred::cRendererDeferred(cGraphics *apGraphics,cResources* apResources) 
 		: iRenderer("Deferred",apGraphics, apResources,eDefferredProgramMode_LastEnum)
 	{
+		// The base constructor cannot dispatch to this class's render-size setup.
+		// Apply it once more before any screen-sized renderer data is allocated.
+		SetupRenderFunctions(mpGraphics->GetLowLevel());
+
 		////////////////////////////////////
 		// Set up render specific things
 		mbSetFrameBufferAtBeginRendering = false;		//Not using the input frame buffer for any rendering. Only doing copy at the end!
@@ -210,6 +217,33 @@ namespace hpl {
 	//////////////////////////////////////////////////////////////////////////
 	// PUBLIC METHODS
 	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	void cRendererDeferred::SetRenderScale(float afScale)
+	{
+		mfRenderScale = ClampDeferredRenderScale(afScale, 1.0f);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cRendererDeferred::SetupRenderFunctions(
+		iLowLevelGraphics *apLowLevelGraphics)
+	{
+		iRenderFunctions::SetupRenderFunctions(apLowLevelGraphics);
+
+		const cVector2l vDrawableSize = apLowLevelGraphics->GetScreenSizeInt();
+		mvScreenSize = CalculateDeferredRenderSize(vDrawableSize, mfRenderScale);
+		mvScreenSizeFloat = cVector2f((float)mvScreenSize.x,
+			(float)mvScreenSize.y);
+
+		if(mvScreenSize != vDrawableSize)
+		{
+			Log("Deferred render size: %dx%d (drawable %dx%d, scale %.3f).\n",
+				mvScreenSize.x, mvScreenSize.y, vDrawableSize.x,
+				vDrawableSize.y, mfRenderScale);
+		}
+	}
 
 	//-----------------------------------------------------------------------
 	
@@ -823,7 +857,25 @@ namespace hpl {
 		SetAlphaMode(eMaterialAlphaMode_Solid);
 		SetChannelMode(eMaterialChannelMode_RGBA);
 		
-		SetFrameBuffer(mpCurrentRenderTarget->mpFrameBuffer,true);
+		const cVector2l vOutputBufferSize = mpCurrentRenderTarget->mpFrameBuffer
+			? mpCurrentRenderTarget->mpFrameBuffer->GetSize()
+			: mpLowLevelGraphics->GetScreenSizeInt();
+		cVector2l vOutputSize = mpCurrentRenderTarget->mvSize;
+		if(vOutputSize.x < 0 || vOutputSize.y < 0)
+			vOutputSize = vOutputBufferSize;
+
+		const bool bUpscaling = vOutputSize != mvRenderTargetSize;
+		if(bUpscaling)
+		{
+			mpLowLevelGraphics->SetCurrentFrameBuffer(
+				mpCurrentRenderTarget->mpFrameBuffer,
+				mpCurrentRenderTarget->mvPos, vOutputSize);
+			mvCurrentFrameBufferSize = vOutputBufferSize;
+		}
+		else
+		{
+			SetFrameBuffer(mpCurrentRenderTarget->mpFrameBuffer,true);
+		}
 
 		SetFlatProjection();
 
@@ -834,7 +886,9 @@ namespace hpl {
 		////////////////////////////////////
 		//Draw the accumulation buffer to the current frame buffer
 		//Since the texture v coordinate is reversed, need to do some math.
-		cVector2f vViewportPos((float)mpCurrentRenderTarget->mvPos.x, (float)mpCurrentRenderTarget->mvPos.y);
+		cVector2f vViewportPos = bUpscaling ? cVector2f(0,0) :
+			cVector2f((float)mpCurrentRenderTarget->mvPos.x,
+				(float)mpCurrentRenderTarget->mvPos.y);
 		cVector2f vViewportSize((float)mvRenderTargetSize.x, (float)mvRenderTargetSize.y);
 		DrawQuad(	cVector2f(0,0),1,
 					cVector2f(vViewportPos.x, (mvScreenSizeFloat.y - vViewportSize.y)-vViewportPos.y ), 

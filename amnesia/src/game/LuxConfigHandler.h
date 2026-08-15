@@ -77,6 +77,10 @@ public:
 
 	bool mbForceShaderModel3And4Off;
 
+#if defined(__ANDROID__)
+	float mfImageTrailAmountScale;
+#endif
+
 	bool mbFastPhysicsLoad;
 	bool mbFastStaticLoad;
 	bool mbFastEntityLoad;

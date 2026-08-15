@@ -482,6 +482,12 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 		mpChBFullScreen = mpGuiSet->CreateWidgetCheckBox(vPosInGroup + cVector3f(0,2,0), -1, kTranslate("OptionsMenu","FullScreen"), pGroup);
 		SetUpInput(NULL, mpChBFullScreen, false, kTranslate("OptionsMenu","FullScreenTip"));
 
+#if defined(__ANDROID__)
+		// SDLActivity owns the native drawable size and fullscreen state.
+		mpCBResolution->SetEnabled(false);
+		mpChBFullScreen->SetEnabled(false);
+#endif
+
 		mpChBVSync = mpGuiSet->CreateWidgetCheckBox(vPosInGroup + cVector3f(0,mpChBFullScreen->GetSize().y+10,0), 0, kTranslate("OptionsMenu","VSync"), pGroup);
 		SetUpInput(NULL, mpChBVSync, false, kTranslate("OptionsMenu","VSyncTip"));
 

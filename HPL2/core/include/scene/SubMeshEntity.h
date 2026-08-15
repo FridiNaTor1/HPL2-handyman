@@ -131,7 +131,10 @@ namespace hpl {
 		bool mbGraphicsUpdated;
 		unsigned int mlLastSkinningGeneration;
 
-		char mlStaticNullMatrixCount;
+		// This is a three-state cache: 0 = unchecked, 1 = identity, -1 =
+		// non-identity. Plain char is unsigned on ARM, which turns -1 into 255
+		// and makes subsequent draws incorrectly take the identity fast path.
+		signed char mlStaticNullMatrixCount;
 		void *mpUserData;
 	};
 

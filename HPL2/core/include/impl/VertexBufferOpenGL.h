@@ -123,7 +123,9 @@ namespace hpl {
 			return mvElementArrays[ lIdx ]; 
 		}
 		
-		char mvElementArrayIndex[eVertexBufferElement_LastEnum];
+		// -1 marks a missing element. Keep the sentinel valid on targets where
+		// plain char is unsigned (notably ARM).
+		signed char mvElementArrayIndex[eVertexBufferElement_LastEnum];
 		std::vector<cVtxBufferGLElementArray*> mvElementArrays;
 		
 		tUIntVec mvIndexArray;

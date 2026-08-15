@@ -66,6 +66,7 @@ typedef tLuxInputVec::iterator	tLuxInputVecIt;
 //----------------------------------------------
 
 class cLuxPlayer;
+class cLuxTouchControls;
 
 //----------------------------------------------
 
@@ -82,12 +83,14 @@ public:
 	void OnStart();
 	void Update(float afTimeStep);
 	void Reset();
+	void OnDraw(float afFrameTime);
 	void OnPostRender(float afFrameTime);
 
 	tWString GetInputName(const tString& asActionName);
 
 	void ChangeState(eLuxInputState aState);
 	eLuxInputState GetState(){ return mState; }
+	bool UsesTouchGameplayControls() const;
 
 	bool GetInvertMouse(){ return mbInvertMouse;}
 	void SetInvertMouse(bool abX) { mbInvertMouse = abX; }
@@ -154,6 +157,13 @@ private:
 
 	bool ShowMouseOnMouseInput();
 
+#if defined(__ANDROID__)
+	bool IsNonTouchInteractDown() const;
+	void ReleaseTouchInteractLatch();
+	void ValidateTouchInteractLatch();
+	bool DispatchTouchUiInput(cGui* apGui);
+#endif
+
 #ifdef USE_GAMEPAD
 	void SetUpGamepad();
 #endif
@@ -177,6 +187,12 @@ private:
 	tVector2fList mlstSmoothMousePos;
 
 	cVector2l mvLastAbsMousePos;
+
+#if defined(__ANDROID__)
+	cLuxTouchControls* mpTouchControls;
+	cVector2l mvLastTouchUiPos;
+	bool mbHasTouchUiPos;
+#endif
 
 #ifdef USE_GAMEPAD
 	float mfGamepadWalkSensitivity;

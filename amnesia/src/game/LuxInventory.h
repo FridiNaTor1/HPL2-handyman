@@ -348,6 +348,11 @@ private:
 	bool UIButtonPress(iWidget* apWidget, const cGuiMessageData& aData);
 	kGuiCallbackDeclarationEnd(UIButtonPress);
 
+#if defined(__ANDROID__)
+	bool TouchClosePressed(iWidget* apWidget, const cGuiMessageData& aData);
+	kGuiCallbackDeclarationEnd(TouchClosePressed);
+#endif
+
 	void StatusWidgetUpdate(iWidget* apWidget, int alStatusIdx, cGuiGfxElement** avStatusGfx, const cVector3f &avPos);
 	void StatusWidgetDraw(const cVector3f& vPos, int alStatusIdx, cGuiGfxElement** avStatusGlowGfx);
 

@@ -1,0 +1,99 @@
+plugins {
+    id "com.android.application"
+}
+
+def requestedAbis = providers.gradleProperty("HPL2_ANDROID_ABIS")
+    .orElse("arm64-v8a")
+    .get()
+    .split(",")
+    .collect { it.trim() }
+    .findAll { !it.isEmpty() }
+
+def supportedAbis = ["arm64-v8a", "x86_64"]
+if (requestedAbis.size() != 1 || !supportedAbis.contains(requestedAbis[0])) {
+    throw new GradleException(
+        "HPL2_ANDROID_ABIS must be exactly arm64-v8a or x86_64.")
+}
+
+def sdlSource = providers.gradleProperty("HPL2_SDL2_SOURCE")
+    .orElse(new File(rootProject.projectDir, ".deps/SDL2-2.32.10").absolutePath)
+    .get()
+
+if (!new File(sdlSource, "CMakeLists.txt").isFile()) {
+    throw new GradleException(
+        "SDL 2.32.10 was not prepared at ${sdlSource}. Run BuildScripts/build-android.sh.")
+}
+
+android {
+    namespace "com.frictionalgames.amnesia"
+    compileSdk 35
+    buildToolsVersion "35.0.0"
+    ndkVersion "29.0.14206865"
+
+    defaultConfig {
+        applicationId "com.frictionalgames.amnesia"
+        minSdk 33
+        targetSdk 35
+        versionCode 1
+        versionName "1.3.1-android-preview"
+
+        externalNativeBuild {
+            cmake {
+                abiFilters.addAll(requestedAbis)
+                targets "Amnesia"
+                arguments "-DANDROID_PLATFORM=android-33",
+                    "-DANDROID_STL=c++_shared",
+                    "-DHPL2_ANDROID_SDL2_SOURCE=${sdlSource}",
+                    "-DHPL2_BUILD_TOOLS=OFF",
+                    "-DHPL2_BUILD_LAUNCHER=OFF",
+                    "-DHPL2_BUILD_LEGACY_DEPENDENCIES=ON",
+                    "-DHPL2_USE_MODERN_ANGELSCRIPT=ON",
+                    "-DHPL2_ENABLE_VULKAN=ON",
+                    "-DHPL2_USE_SYSTEM_SDL2=ON",
+                    "-DUSE_SDL2=ON",
+                    "-DUSE_GAMEPAD=ON"
+                cppFlags "-std=c++17"
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+        }
+        release {
+            minifyEnabled false
+            ndk {
+                debugSymbolLevel "SYMBOL_TABLE"
+            }
+        }
+        relWithDebInfo {
+            initWith release
+            debuggable true
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ["release"]
+            ndk {
+                debugSymbolLevel "SYMBOL_TABLE"
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file("../CMakeLists.txt")
+            version "3.22.1"
+        }
+    }
+
+    sourceSets {
+        main {
+            java.srcDir new File(sdlSource, "android-project/app/src/main/java")
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+}

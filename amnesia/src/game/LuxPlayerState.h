@@ -106,6 +106,11 @@ public:
 	virtual bool OnJump(bool abPressed){ return true;}
 
 	virtual cGuiGfxElement* GetCrosshair(){ return mpDefaultCrosshairGfx;}
+	cGuiGfxElement* GetInteractionCrosshair()
+	{
+		cGuiGfxElement* pGfx = GetCrosshair();
+		return pGfx && pGfx != mpDefaultCrosshairGfx ? pGfx : NULL;
+	}
 	virtual bool OnDrawCrossHair(cGuiGfxElement *apGfx, const cVector3f& avPos, const cVector2f &avSize){ return true;}
 
 	virtual void OnSaveBody(iPhysicsBody *apBody, float &afMass, bool &abCollideCharacter)=0;

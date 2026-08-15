@@ -21,7 +21,7 @@
 #endif
 
 #include <string.h>
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
 #include <stdlib.h>
 #endif
 
@@ -35,7 +35,7 @@ namespace hpl
      */
     inline bool ConfigurePreferredSDLVideoDriver()
     {
-#if defined(__linux__) && USE_SDL2 && defined(HPL2_USE_SYSTEM_SDL2)
+#if defined(__linux__) && !defined(__ANDROID__) && USE_SDL2 && defined(HPL2_USE_SYSTEM_SDL2)
         if (getenv("SDL_VIDEODRIVER") != NULL)
             return false;
 

@@ -48,6 +48,7 @@ namespace hpl {
 		bool mbActive;
 		bool mbHasPendingResult;
 		bool mbResultsAreFetched;
+		bool mbPreciseResults;
 	};
 }
 

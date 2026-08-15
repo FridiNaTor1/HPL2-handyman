@@ -525,6 +525,39 @@ static void StringFactory_Generic(asIScriptGeneric *gen)
 	gen->SetReturnAddress(str);
 }
 
+#if ANGELSCRIPT_VERSION >= 23000
+class cScriptStringLiteralFactory : public asIStringFactory
+{
+public:
+	const void* GetStringConstant(const char* apData, asUINT alLength)
+	{
+		return new CScriptString(apData, alLength);
+	}
+
+	int ReleaseStringConstant(const void* apString)
+	{
+		if(apString == NULL) return asERROR;
+		reinterpret_cast<const CScriptString*>(apString)->Release();
+		return asSUCCESS;
+	}
+
+	int GetRawStringData(const void* apString, char* apData,
+		asUINT* apLength) const
+	{
+		if(apString == NULL) return asERROR;
+		const CScriptString* pString =
+			reinterpret_cast<const CScriptString*>(apString);
+		if(apLength != NULL)
+			*apLength = static_cast<asUINT>(pString->buffer.length());
+		if(apData != NULL)
+			memcpy(apData, pString->buffer.data(), pString->buffer.length());
+		return asSUCCESS;
+	}
+};
+
+static cScriptStringLiteralFactory gScriptStringLiteralFactory;
+#endif
+
 // This is the default string factory, that is responsible for creating empty string objects, e.g. when a variable is declared
 static CScriptString *StringDefaultFactory()
 {
@@ -646,7 +679,11 @@ void RegisterScriptString_Native(asIScriptEngine *engine)
 	// Register the factory to return a handle to a new string
 	// Note: We must register the string factory after the basic behaviours,
 	// otherwise the library will not allow the use of object handles for this type
+	#if ANGELSCRIPT_VERSION >= 23000
+	r = engine->RegisterStringFactory("string", &gScriptStringLiteralFactory); assert( r >= 0 );
+	#else
 	r = engine->RegisterStringFactory("string@", asFUNCTION(StringFactory), asCALL_CDECL); assert( r >= 0 );
+	#endif
 
 	// Need to use a wrapper for operator== otherwise gcc 4.7+ fails to compile
 	r = engine->RegisterObjectMethod("string", "bool opEquals(const string &in) const", asFUNCTIONPR(StringEquals, (const string &, const string &), bool), asCALL_CDECL_OBJFIRST); assert( r >= 0 );
@@ -721,7 +758,11 @@ void RegisterScriptString_Generic(asIScriptEngine *engine)
 	// Register the factory to return a handle to a new string
 	// Note: We must register the string factory after the basic behaviours,
 	// otherwise the library will not allow the use of object handles for this type
+	#if ANGELSCRIPT_VERSION >= 23000
+	r = engine->RegisterStringFactory("string", &gScriptStringLiteralFactory); assert( r >= 0 );
+	#else
 	r = engine->RegisterStringFactory("string@", asFUNCTION(StringFactory_Generic), asCALL_GENERIC); assert( r >= 0 );
+	#endif
 
 	r = engine->RegisterObjectMethod("string", "bool opEquals(const string &in) const", asFUNCTION(StringEquals_Generic), asCALL_GENERIC); assert( r >= 0 );
 	r = engine->RegisterObjectMethod("string", "int opCmp(const string &in) const", asFUNCTION(StringCmp_Generic), asCALL_GENERIC); assert( r >= 0 );
@@ -779,5 +820,4 @@ void RegisterScriptString(asIScriptEngine *engine)
 }
 
 END_AS_NAMESPACE
-
 

@@ -2,8 +2,61 @@
 #include "impl/scriptstring.h"
 #include <string.h> // strstr
 
+#if ANGELSCRIPT_VERSION >= 23000
+#include <scriptarray.h>
+#endif
+
 
 BEGIN_AS_NAMESPACE
+
+void RegisterScriptArrayCompat(asIScriptEngine* apEngine)
+{
+#if ANGELSCRIPT_VERSION >= 23000
+    RegisterScriptArray(apEngine, true);
+#else
+    (void)apEngine;
+#endif
+}
+
+#if ANGELSCRIPT_VERSION >= 23000
+typedef CScriptArray tScriptStringArray;
+
+static tScriptStringArray* CreateStringArray(asIScriptEngine* apEngine)
+{
+    asITypeInfo* pArrayType =
+        apEngine->GetTypeInfoByDecl("array<string@>");
+    return pArrayType != NULL ? CScriptArray::Create(pArrayType) : NULL;
+}
+
+static asUINT GetStringArraySize(tScriptStringArray* apArray)
+{
+    return apArray->GetSize();
+}
+
+static void* GetStringArrayElement(tScriptStringArray* apArray, asUINT alIndex)
+{
+    return apArray->At(alIndex);
+}
+#else
+typedef asIScriptArray tScriptStringArray;
+
+static tScriptStringArray* CreateStringArray(asIScriptEngine* apEngine)
+{
+    const int lArrayType = apEngine->GetTypeIdByDecl("string@[]");
+    return reinterpret_cast<tScriptStringArray*>(
+        apEngine->CreateScriptObject(lArrayType));
+}
+
+static asUINT GetStringArraySize(tScriptStringArray* apArray)
+{
+    return apArray->GetElementCount();
+}
+
+static void* GetStringArrayElement(tScriptStringArray* apArray, asUINT alIndex)
+{
+    return apArray->GetElementPointer(alIndex);
+}
+#endif
 
 // This function returns a string containing the substring of the input string
 // determined by the starting index and count of characters.
@@ -249,11 +302,13 @@ void StringSplit_Generic(asIScriptGeneric *gen)
     asIScriptContext *ctx = asGetActiveContext();
     asIScriptEngine *engine = ctx->GetEngine();
 
-    // TODO: This should only be done once
-    int stringArrayType = engine->GetTypeIdByDecl("string@[]");
-
     // Create the array object
-    asIScriptArray *array = (asIScriptArray*)engine->CreateScriptObject(stringArrayType);
+    tScriptStringArray *array = CreateStringArray(engine);
+    if(array == NULL)
+    {
+        gen->SetReturnAddress(NULL);
+        return;
+    }
 
     // Get the arguments
     CScriptString *str = *(CScriptString**)gen->GetAddressOfArg(0);
@@ -266,8 +321,8 @@ void StringSplit_Generic(asIScriptGeneric *gen)
         // Add the part to the array
         CScriptString *part = new CScriptString();
         part->buffer.assign(&str->buffer[prev], pos-prev);
-        array->Resize(array->GetElementCount()+1);
-        *(CScriptString**)array->GetElementPointer(count) = part;
+        array->Resize(GetStringArraySize(array)+1);
+        *(CScriptString**)GetStringArrayElement(array, count) = part;
 
         // Find the next part
         count++;
@@ -277,11 +332,11 @@ void StringSplit_Generic(asIScriptGeneric *gen)
     // Add the remaining part
     CScriptString *part = new CScriptString();
     part->buffer.assign(&str->buffer[prev]);
-    array->Resize(array->GetElementCount()+1);
-    *(CScriptString**)array->GetElementPointer(count) = part;
+    array->Resize(GetStringArraySize(array)+1);
+    *(CScriptString**)GetStringArrayElement(array, count) = part;
 
     // Return the array by handle
-    *(asIScriptArray**)gen->GetAddressOfReturnLocation() = array;
+    *(tScriptStringArray**)gen->GetAddressOfReturnLocation() = array;
 }
 
 
@@ -302,21 +357,30 @@ void StringSplit_Generic(asIScriptGeneric *gen)
 void StringJoin_Generic(asIScriptGeneric *gen)
 {
     // Get the arguments
-    asIScriptArray *array = *(asIScriptArray**)gen->GetAddressOfArg(0);
+    tScriptStringArray *array =
+        *(tScriptStringArray**)gen->GetAddressOfArg(0);
     CScriptString *delim = *(CScriptString**)gen->GetAddressOfArg(1);
 
     // Create the new string
     CScriptString *str = new CScriptString();
-    int n;
-    for( n = 0; n < (int)array->GetElementCount() - 1; n++ )
+    if(GetStringArraySize(array) == 0)
     {
-        CScriptString *part = *(CScriptString**)array->GetElementPointer(n);
+        *(CScriptString**)gen->GetAddressOfReturnLocation() = str;
+        return;
+    }
+
+    int n;
+    for( n = 0; n < (int)GetStringArraySize(array) - 1; n++ )
+    {
+        CScriptString *part =
+            *(CScriptString**)GetStringArrayElement(array, n);
         str->buffer += part->buffer;
         str->buffer += delim->buffer;
     }
 
     // Add the last part
-    CScriptString *part = *(CScriptString**)array->GetElementPointer(n);
+    CScriptString *part =
+        *(CScriptString**)GetStringArrayElement(array, n);
     str->buffer += part->buffer;
 
     // Return the string
@@ -365,8 +429,13 @@ void RegisterScriptStringUtils(asIScriptEngine *engine)
     r = engine->RegisterGlobalFunction("int findLastOf(const string &in, const string &in, int)", asFUNCTION(StringFindLastOf_Generic), asCALL_GENERIC); assert(r >= 0);
     r = engine->RegisterGlobalFunction("int findLastNotOf(const string &in, const string &in)", asFUNCTION(StringFindLastNotOf0_Generic), asCALL_GENERIC); assert(r >= 0);
     r = engine->RegisterGlobalFunction("int findLastNotOf(const string &in, const string &in, int)", asFUNCTION(StringFindLastNotOf_Generic), asCALL_GENERIC); assert(r >= 0);
+    #if ANGELSCRIPT_VERSION >= 23000
+    r = engine->RegisterGlobalFunction("array<string@>@ split(const string &in, const string &in)", asFUNCTION(StringSplit_Generic), asCALL_GENERIC); assert(r >= 0);
+    r = engine->RegisterGlobalFunction("string@ join(const array<string@> &in, const string &in)", asFUNCTION(StringJoin_Generic), asCALL_GENERIC); assert(r >= 0);
+    #else
     r = engine->RegisterGlobalFunction("string@[]@ split(const string &in, const string &in)", asFUNCTION(StringSplit_Generic), asCALL_GENERIC); assert(r >= 0);
     r = engine->RegisterGlobalFunction("string@ join(const string@[] &in, const string &in)", asFUNCTION(StringJoin_Generic), asCALL_GENERIC); assert(r >= 0);
+    #endif
 }
 
 END_AS_NAMESPACE

@@ -344,6 +344,10 @@ void cLuxMainMenu::OnEnterContainer(const tString& asOldContainer)
 #else
 	mpGuiSet->SetDrawMouse(true);
 #endif
+#if defined(__ANDROID__)
+	mpGuiSet->SetDrawMouse(false);
+	mpGuiSet->SetMouseMovementEnabled(true);
+#endif
 	////////////////////////////
 	//Set up menu variables
 
@@ -453,13 +457,21 @@ void cLuxMainMenu::RequestDisplayModeChange(const cVideoMode& aMode, bool abFull
 void cLuxMainMenu::RefreshScreenLayout()
 {
 	mvScreenSize = mpGraphics->GetLowLevel()->GetScreenSizeFloat();
-	LuxCalcGuiSafeScreenRect(mvScreenSize, mvSafeScreenSize, mvSafeScreenOffset);
-	// This set deliberately uses physical screen coordinates. It is created once
-	// at startup, so its projection must be refreshed along with the widgets.
-	mpGuiSet->SetVirtualSize(mvScreenSize, -1000, 1000, cVector2f(0));
+	mvGuiScreenSize = mvScreenSize;
+#if defined(__ANDROID__)
+	// Main-menu windows use fixed authored dimensions. Keeping the drawable's
+	// physical pixels as GUI units makes those windows and their touch targets
+	// unnecessarily small on high-density phones. Cap only the menu canvas;
+	// scene and render-target dimensions continue to use mvScreenSize.
+	const float fMaxMobileGuiHeight = 720.0f;
+	if(mvGuiScreenSize.y > fMaxMobileGuiHeight)
+		mvGuiScreenSize *= fMaxMobileGuiHeight / mvGuiScreenSize.y;
+#endif
+	LuxCalcGuiSafeScreenRect(mvGuiScreenSize, mvSafeScreenSize, mvSafeScreenOffset);
+	mpGuiSet->SetVirtualSize(mvGuiScreenSize, -1000, 1000, cVector2f(0));
 	for(size_t i=0; i<mvWindows.size(); ++i)
 	{
-		if(mvWindows[i]) mvWindows[i]->SetScreenSize(mvScreenSize);
+		if(mvWindows[i]) mvWindows[i]->SetScreenSize(mvGuiScreenSize);
 	}
 
 	mvTopMenuStartPos = gpBase->mpMenuCfg->GetVector2f(
@@ -556,11 +568,11 @@ void cLuxMainMenu::OnDraw(float afFrameTime)
 		// aspect ratio intact instead of stretching it to the new drawable. Using
 		// a cover rectangle avoids exposing unrendered bars around the paused scene.
 		cVector2f vBackgroundPos(0);
-		cVector2f vBackgroundSize = mvScreenSize;
+		cVector2f vBackgroundSize = mvGuiScreenSize;
 		if(mpScreenTexture)
 		{
 			LuxCalcGuiCoverRect(mpScreenTexture->GetSizeFloat2D(), cVector2f(0),
-				mvScreenSize, vBackgroundPos, vBackgroundSize);
+				mvGuiScreenSize, vBackgroundPos, vBackgroundSize);
 		}
 		if(mpScreenGfx && mfMenuFadeAlpha>0) 
 			mpGuiSet->DrawGfx(mpScreenGfx,
@@ -573,12 +585,12 @@ void cLuxMainMenu::OnDraw(float afFrameTime)
 
 		if(	mfMenuFadeAlpha > 0 && mbExiting && mExitMessage != eLuxMainMenuExit_ReturnToGame )
 		{
-			mpGuiSet->DrawGfx(	mpBlackFade,cVector3f(0,0,50), mvScreenSize, cColor(1 ,mfMenuFadeAlpha));
+			mpGuiSet->DrawGfx(	mpBlackFade,cVector3f(0,0,50), mvGuiScreenSize, cColor(1 ,mfMenuFadeAlpha));
 		}
 
 		//Top Menu background
 		mpGuiSet->DrawGfx(	mpTopBackground,cVector3f(0,mvTopMenuStartPos.y,0.5f),
-							cVector2f(mvScreenSize.x, mvScreenSize.y - mvTopMenuStartPos.y),
+							cVector2f(mvGuiScreenSize.x, mvGuiScreenSize.y - mvTopMenuStartPos.y),
 							cColor(1 ,0.5f*mfTopMenuAlpha));
 	}
 	/////////////////////////////////
@@ -586,7 +598,7 @@ void cLuxMainMenu::OnDraw(float afFrameTime)
 	else
 	{
 		if(mfMenuFadeAlpha > 0)
-			mpGuiSet->DrawGfx(	mpBlackFade,cVector3f(0,0,50), mvScreenSize, cColor(1 ,mfMenuFadeAlpha));
+			mpGuiSet->DrawGfx(	mpBlackFade,cVector3f(0,0,50), mvGuiScreenSize, cColor(1 ,mfMenuFadeAlpha));
 
 		if(mpLogoGfx)
 			mpGuiSet->DrawGfx( mpLogoGfx, mvLogoPos, mvLogoSize, cColor(1, mfTopMenuAlpha) );

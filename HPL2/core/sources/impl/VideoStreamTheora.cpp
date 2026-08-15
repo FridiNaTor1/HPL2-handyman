@@ -28,8 +28,10 @@
 #include <cstdio>
 #include <cstring>
 
+#ifdef _MSC_VER
 #pragma comment(lib, "libogg.lib")
 #pragma comment(lib, "libtheora.lib")
+#endif
 
 namespace hpl {
 

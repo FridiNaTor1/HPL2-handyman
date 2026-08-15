@@ -31,6 +31,7 @@
 #include "resources/XmlDocument.h"
 #include "resources/EngineFileLoading.h"
 #include "resources/BinaryBuffer.h"
+#include "resources/MapCacheCompression.h"
 
 #include "scene/Scene.h"
 #include "scene/World.h"
@@ -120,18 +121,16 @@ namespace hpl {
 		// Short to float conversion
 		for(int i=0; i<=0xFFFF; ++i)
 		{
-			short lX = *((short*)&i);
-			float fX = ((float)lX);
-            mpShortNegPosFloatTable[i] = fX / 32767.0f;			
+			mpShortNegPosFloatTable[i] = MapCacheSignedShortToFloat(
+				static_cast<unsigned int>(i));
 		}
 
 		///////////////////////////////////
 		// Signed char to float
 		for(int i=0; i<=255; ++i)
 		{
-			char lX = *((char*)&i);
-			float fX = ((float)lX);
-			mpByteNegPosFloatTable[i] = fX / 127.0f;		
+			mpByteNegPosFloatTable[i] = MapCacheSignedByteToFloat(
+				static_cast<unsigned int>(i));
 		}
 
 		///////////////////////////////////
@@ -243,10 +242,22 @@ namespace hpl {
 		mlStaticMeshBodiesCreated = 0;
 		mlStaticMeshEntitiesCreated =0;
 
+		// Map caches embed Newton's native collision serialization. Newton 2.00
+		// (used by the retail binaries) and the pinned source-built Newton 2.31
+		// do not share that binary format, so source builds must never consume or
+		// overwrite retail collision caches.
+#if defined(HPL2_NEWTON_SERIALIZATION_CACHE_ABI) && HPL2_NEWTON_SERIALIZATION_CACHE_ABI == 231
+		msCacheFileExt = _W("map_cache_n231");
+#else
 		msCacheFileExt = _W("map_cache");
+#endif
 		if( (mlCurrentFlags & eWorldLoadFlag_FastPhysicsLoad) || (mlCurrentFlags & eWorldLoadFlag_FastStaticLoad) )
 		{
+		#if defined(HPL2_NEWTON_SERIALIZATION_CACHE_ABI) && HPL2_NEWTON_SERIALIZATION_CACHE_ABI == 231
+			msCacheFileExt = _W("map_cache_fastload_n231");
+		#else
 			msCacheFileExt = _W("map_cache_fastload");
+		#endif
 		}
 		
 		
@@ -698,7 +709,13 @@ namespace hpl {
 		return;
 #endif
 		if(mbLoadedCache) return; //No need to save if cache was loaded!
+		// Retail data ships read-only Newton 2.00 caches and normally forces the
+		// engine to consume them without writing anything. Source-built Newton
+		// uses its own cache namespace, so its first raw map load must be allowed
+		// to create a compatible 2.31 cache for subsequent launches.
+#if !defined(HPL2_NEWTON_SERIALIZATION_CACHE_ABI) || HPL2_NEWTON_SERIALIZATION_CACHE_ABI != 231
 		if(cResources::GetForceCacheLoadingAndSkipSaving()) return;
+#endif
 
 		Log("Saving cache file for '%s'\n", cString::To8Char(asFile).c_str());
 
@@ -850,8 +867,9 @@ namespace hpl {
 								}
 							case 2:
 								{
-									char lChar = (char)cMath::FastPosAndNegFloatToInt(*pData * 127.0f);
-									binBuff.AddChar(lChar);
+									const int lValue = cMath::FastPosAndNegFloatToInt(
+										*pData * 127.0f);
+									binBuff.AddUnsignedChar(MapCacheSignedByteBits(lValue));
 									break;
 								}
 							case 3:

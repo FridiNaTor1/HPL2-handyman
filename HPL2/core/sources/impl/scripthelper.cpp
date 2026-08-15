@@ -25,7 +25,11 @@ int ExecuteString(asIScriptEngine *engine, const char *code, asIScriptModule *mo
 
 	// If no context was provided, request a new one from the engine
 	asIScriptContext *execCtx = ctx ? ctx : engine->CreateContext();
+	#if ANGELSCRIPT_VERSION >= 23000
+	r = execCtx->Prepare(func);
+	#else
 	r = execCtx->Prepare(func->GetId());
+	#endif
 	if( r < 0 )
 	{
 		func->Release();

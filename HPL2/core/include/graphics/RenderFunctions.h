@@ -46,7 +46,7 @@ namespace hpl {
 		/*
 		 * This function must be set before the render functions can be used!
 	     */
-		void SetupRenderFunctions(iLowLevelGraphics *apLowLevelGraphics);
+		virtual void SetupRenderFunctions(iLowLevelGraphics *apLowLevelGraphics);
 		
 		
 		/**

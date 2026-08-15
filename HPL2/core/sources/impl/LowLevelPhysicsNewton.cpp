@@ -17,7 +17,9 @@
  * along with Amnesia: The Dark Descent.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#ifdef _MSC_VER
 #pragma comment(lib, "newton.lib")
+#endif
 
 #include "impl/LowLevelPhysicsNewton.h"
 

@@ -19,10 +19,11 @@
  */
 
 #include "impl/VulkanContext.h"
+#include "impl/VulkanDeviceFeaturePolicy.h"
 
 #include "system/LowLevelSystem.h"
 
-#include <SDL2/SDL.h>
+#include <SDL.h>
 
 /*
  * HPL2 still carries SDL 2.0.4 headers, from before SDL's Vulkan API was
@@ -44,6 +45,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -329,7 +331,9 @@ namespace hpl {
 		cImpl()
 			: mpWindow(NULL), mbInitialized(false), mbWayland(false), mbFrameActive(false),
 			  mbAcquireWaitPending(false),
-			  mbSwapchainDirty(false), mbValidationEnabled(false), mbDeviceLost(false),
+			  mbSwapchainDirty(false), mbSurfaceDirty(false), mbSurfaceAvailable(true),
+			  mbEventWatchInstalled(false), mbExtentMismatchReported(false),
+			  mbValidationEnabled(false), mbDeviceLost(false),
 			  mbVsyncEnabled(true), mbAdaptiveVsync(false),
 			  mlFramesInFlight(0), mlCurrentFrame(0), mlCurrentImage(0),
 			  mlFrameRecordingGeneration(0),
@@ -345,7 +349,42 @@ namespace hpl {
 		{
 			mSwapchainExtent.width = 0;
 			mSwapchainExtent.height = 0;
+			mAndroidLockedExtent.width = 0;
+			mAndroidLockedExtent.height = 0;
 		}
+
+#if defined(__ANDROID__)
+		static int SDLCALL AndroidLifecycleEventWatch(void* apUserData, SDL_Event* apEvent)
+		{
+			cImpl* pImpl = static_cast<cImpl*>(apUserData);
+			if(pImpl == NULL || apEvent == NULL) return 1;
+
+			switch(apEvent->type)
+			{
+			case SDL_APP_WILLENTERBACKGROUND:
+			case SDL_APP_DIDENTERBACKGROUND:
+				pImpl->mbSurfaceAvailable.store(false, std::memory_order_release);
+				pImpl->mbSurfaceDirty.store(true, std::memory_order_release);
+				break;
+			case SDL_APP_WILLENTERFOREGROUND:
+			case SDL_APP_DIDENTERFOREGROUND:
+				pImpl->mbSurfaceAvailable.store(true, std::memory_order_release);
+				pImpl->mbSurfaceDirty.store(true, std::memory_order_release);
+				break;
+			case SDL_WINDOWEVENT:
+				if(apEvent->window.event == SDL_WINDOWEVENT_RESTORED ||
+				   apEvent->window.event == SDL_WINDOWEVENT_SHOWN)
+				{
+					pImpl->mbSurfaceAvailable.store(true, std::memory_order_release);
+					pImpl->mbSurfaceDirty.store(true, std::memory_order_release);
+				}
+				break;
+			default:
+				break;
+			}
+			return 1;
+		}
+#endif
 
 		bool VkSucceeded(VkResult aResult, const char* apOperation) const
 		{
@@ -620,16 +659,14 @@ namespace hpl {
 					rejection += "Vulkan 1.3 is not supported; ";
 				if (features13.dynamicRendering != VK_TRUE)
 					rejection += "dynamicRendering is unavailable; ";
-				if (features.independentBlend != VK_TRUE)
-					rejection += "independentBlend is unavailable; ";
-				if (features.samplerAnisotropy != VK_TRUE)
-					rejection += "samplerAnisotropy is unavailable; ";
-				if (features.textureCompressionBC != VK_TRUE)
-					rejection += "textureCompressionBC is unavailable; ";
-				if (features.occlusionQueryPrecise != VK_TRUE)
-					rejection += "occlusionQueryPrecise is unavailable; ";
-				if (features.shaderClipDistance != VK_TRUE)
-					rejection += "shaderClipDistance is unavailable; ";
+				VkPhysicalDeviceFeatures selectedFeatures;
+				if (!SelectVulkanDeviceFeatures(features, selectedFeatures))
+				{
+					if (features.independentBlend != VK_TRUE)
+						rejection += "independentBlend is unavailable; ";
+					if (features.shaderClipDistance != VK_TRUE)
+						rejection += "shaderClipDistance is unavailable; ";
+				}
 
 				cQueueFamilies families;
 				if (!FindQueueFamilies(devices[i], families))
@@ -717,13 +754,14 @@ namespace hpl {
 				queueInfos[i].pQueuePriorities = &queuePriority;
 			}
 
+			VkPhysicalDeviceFeatures availableFeatures;
+			vkGetPhysicalDeviceFeatures(mPhysicalDevice, &availableFeatures);
 			VkPhysicalDeviceFeatures features;
-			std::memset(&features, 0, sizeof(features));
-			features.independentBlend = VK_TRUE;
-			features.samplerAnisotropy = VK_TRUE;
-			features.textureCompressionBC = VK_TRUE;
-			features.occlusionQueryPrecise = VK_TRUE;
-			features.shaderClipDistance = VK_TRUE;
+			if (!SelectVulkanDeviceFeatures(availableFeatures, features))
+			{
+				Error("[Vulkan] Selected device lost a required core feature.\n");
+				return false;
+			}
 
 			VkPhysicalDeviceVulkan13Features features13;
 			std::memset(&features13, 0, sizeof(features13));
@@ -746,6 +784,12 @@ namespace hpl {
 
 			vkGetDeviceQueue(mDevice, mlGraphicsQueueFamily, 0, &mGraphicsQueue);
 			vkGetDeviceQueue(mDevice, mlPresentQueueFamily, 0, &mPresentQueue);
+			if (features.textureCompressionBC != VK_TRUE)
+				Log("[Vulkan] BC texture compression is unavailable; DXT textures will be decoded to RGBA8 during upload.\n");
+			if (features.occlusionQueryPrecise != VK_TRUE)
+				Log("[Vulkan] Precise occlusion queries are unavailable; conservative query results will be used.\n");
+			if (features.samplerAnisotropy != VK_TRUE)
+				Log("[Vulkan] Sampler anisotropy is unavailable; texture filtering will use 1x.\n");
 			Log("[Vulkan] Logical device and presentation queues are ready.\n");
 			return true;
 		}
@@ -807,6 +851,24 @@ namespace hpl {
 			return true;
 		}
 
+		void DestroySyncObjects()
+		{
+			if(mDevice == VK_NULL_HANDLE) return;
+			for(size_t i = 0; i < mvFrames.size(); ++i)
+			{
+				if(mvFrames[i].mImageAvailable != VK_NULL_HANDLE)
+					vkDestroySemaphore(mDevice, mvFrames[i].mImageAvailable, NULL);
+				if(mvFrames[i].mRenderFinished != VK_NULL_HANDLE)
+					vkDestroySemaphore(mDevice, mvFrames[i].mRenderFinished, NULL);
+				if(mvFrames[i].mInFlight != VK_NULL_HANDLE)
+					vkDestroyFence(mDevice, mvFrames[i].mInFlight, NULL);
+				mvFrames[i].mImageAvailable = VK_NULL_HANDLE;
+				mvFrames[i].mRenderFinished = VK_NULL_HANDLE;
+				mvFrames[i].mInFlight = VK_NULL_HANDLE;
+			}
+			mbAcquireWaitPending = false;
+		}
+
 		VkExtent2D ChooseExtent(const VkSurfaceCapabilitiesKHR& aCapabilities,
 			int alDrawableWidth, int alDrawableHeight) const
 		{
@@ -866,6 +928,30 @@ namespace hpl {
 				support.mvPresentModes, mbVsyncEnabled, mbAdaptiveVsync);
 			const VkExtent2D extent = ChooseExtent(support.mCapabilities, drawableWidth, drawableHeight);
 
+#if defined(__ANDROID__)
+			// Renderer, post-effect, GUI, and camera resources in this legacy engine
+			// are sized once above the low-level backend. The Activity is fixed to
+			// landscape/non-resizable, so a different drawable is normally a brief
+			// system-UI transition. Defer instead of publishing an extent that would
+			// make those upper resources stale; resume once the original size returns.
+			if(mAndroidLockedExtent.width != 0 &&
+			   (extent.width != mAndroidLockedExtent.width ||
+				extent.height != mAndroidLockedExtent.height))
+			{
+				mbSwapchainDirty = true;
+				if(!mbExtentMismatchReported)
+				{
+					Warning("[Vulkan] Deferring Android drawable extent %ux%u; "
+						"the active renderer is locked to %ux%u.\n",
+						extent.width, extent.height, mAndroidLockedExtent.width,
+						mAndroidLockedExtent.height);
+					mbExtentMismatchReported = true;
+				}
+				return eSwapchainResult_Deferred;
+			}
+			mbExtentMismatchReported = false;
+#endif
+
 			unsigned int imageCount = support.mCapabilities.minImageCount + 1;
 			if (support.mCapabilities.maxImageCount > 0 && imageCount > support.mCapabilities.maxImageCount)
 				imageCount = support.mCapabilities.maxImageCount;
@@ -895,7 +981,21 @@ namespace hpl {
 			{
 				createInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
 			}
+#if defined(__ANDROID__)
+			// HPL renders in the logical landscape drawable orientation and does
+			// not pre-rotate its projection or GUI. Request identity when Android
+			// exposes it so SurfaceFlinger performs the display rotation.
+			createInfo.preTransform =
+				(support.mCapabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0
+				? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+				: support.mCapabilities.currentTransform;
+			Log("[Vulkan] Android surface transforms: supported=0x%x current=0x%x selected=0x%x.\n",
+				(unsigned int)support.mCapabilities.supportedTransforms,
+				(unsigned int)support.mCapabilities.currentTransform,
+				(unsigned int)createInfo.preTransform);
+#else
 			createInfo.preTransform = support.mCapabilities.currentTransform;
+#endif
 			createInfo.compositeAlpha = ChooseCompositeAlpha(support.mCapabilities.supportedCompositeAlpha);
 			createInfo.presentMode = presentMode;
 			createInfo.clipped = VK_TRUE;
@@ -975,6 +1075,9 @@ namespace hpl {
 			mSwapchainImageUsage = imageUsage;
 			mSwapchainColorSpace = surfaceFormat.colorSpace;
 			mSwapchainExtent = extent;
+#if defined(__ANDROID__)
+			if(mAndroidLockedExtent.width == 0) mAndroidLockedExtent = extent;
+#endif
 			mPresentMode = presentMode;
 			mvSwapchainImages.swap(newImages);
 			mvSwapchainImageViews.swap(newViews);
@@ -1015,6 +1118,66 @@ namespace hpl {
 
 			const eSwapchainResult swapchainResult = CreateOrRecreateSwapchain();
 			return swapchainResult != eSwapchainResult_Failed;
+		}
+
+		bool RecreateSurface()
+		{
+			if(!mbSurfaceDirty.load(std::memory_order_acquire)) return true;
+			if(!mbSurfaceAvailable.load(std::memory_order_acquire)) return false;
+			if(mInstance == VK_NULL_HANDLE || mDevice == VK_NULL_HANDLE ||
+			   mPhysicalDevice == VK_NULL_HANDLE || mbDeviceLost || mbFrameActive)
+				return false;
+
+			int drawableWidth = 0;
+			int drawableHeight = 0;
+			SDL_Vulkan_GetDrawableSize(mpWindow, &drawableWidth, &drawableHeight);
+			if(drawableWidth <= 0 || drawableHeight <= 0) return false;
+
+			VkResult result = vkDeviceWaitIdle(mDevice);
+			if(result == VK_ERROR_DEVICE_LOST) mbDeviceLost = true;
+			if(!VkSucceeded(result, "vkDeviceWaitIdle before surface recreation"))
+				return false;
+
+			DestroySwapchain();
+			// A surface-lost present may leave a binary render-finished semaphore
+			// signaled without a successful presentation wait. Device-idle followed
+			// by rebuilding the frame sync set makes every semaphore state known.
+			DestroySyncObjects();
+			if(!CreateSyncObjects()) return false;
+			if(mSurface != VK_NULL_HANDLE)
+			{
+				vkDestroySurfaceKHR(mInstance, mSurface, NULL);
+				mSurface = VK_NULL_HANDLE;
+			}
+			if(!CreateSurface()) return false;
+
+			VkBool32 presentSupported = VK_FALSE;
+			result = vkGetPhysicalDeviceSurfaceSupportKHR(mPhysicalDevice,
+				mlPresentQueueFamily, mSurface, &presentSupported);
+			if(result != VK_SUCCESS || presentSupported != VK_TRUE)
+			{
+				Error("[Vulkan] Recreated Android surface is not supported by the selected present queue.\n");
+				return false;
+			}
+
+			cSwapchainSupport support;
+			if(!QuerySwapchainSupport(mPhysicalDevice, support) ||
+			   support.mvFormats.empty() || support.mvPresentModes.empty())
+			{
+				Error("[Vulkan] Recreated Android surface has no usable swapchain support.\n");
+				return false;
+			}
+
+			mbSurfaceDirty.store(false, std::memory_order_release);
+			mbSwapchainDirty = true;
+			const eSwapchainResult swapchainResult = CreateOrRecreateSwapchain();
+			if(swapchainResult == eSwapchainResult_Failed)
+			{
+				mbSurfaceDirty.store(true, std::memory_order_release);
+				return false;
+			}
+			Log("[Vulkan] Native surface and swapchain were recreated after a surface change.\n");
+			return swapchainResult == eSwapchainResult_Success;
 		}
 
 		bool RecordTransition(VkImageLayout aNewLayout,
@@ -1130,6 +1293,13 @@ namespace hpl {
 
 		void Shutdown()
 		{
+#if defined(__ANDROID__)
+			if(mbEventWatchInstalled)
+			{
+				SDL_DelEventWatch(AndroidLifecycleEventWatch, this);
+				mbEventWatchInstalled = false;
+			}
+#endif
 			if (mDevice != VK_NULL_HANDLE && !mbDeviceLost)
 			{
 				VkResult result = vkDeviceWaitIdle(mDevice);
@@ -1142,15 +1312,7 @@ namespace hpl {
 
 			if (mDevice != VK_NULL_HANDLE)
 			{
-				for (size_t i = 0; i < mvFrames.size(); ++i)
-				{
-					if (mvFrames[i].mImageAvailable != VK_NULL_HANDLE)
-						vkDestroySemaphore(mDevice, mvFrames[i].mImageAvailable, NULL);
-					if (mvFrames[i].mRenderFinished != VK_NULL_HANDLE)
-						vkDestroySemaphore(mDevice, mvFrames[i].mRenderFinished, NULL);
-					if (mvFrames[i].mInFlight != VK_NULL_HANDLE)
-						vkDestroyFence(mDevice, mvFrames[i].mInFlight, NULL);
-				}
+				DestroySyncObjects();
 				if (mCommandPool != VK_NULL_HANDLE)
 					vkDestroyCommandPool(mDevice, mCommandPool, NULL);
 				vkDestroyDevice(mDevice, NULL);
@@ -1177,6 +1339,9 @@ namespace hpl {
 			mbFrameActive = false;
 			mbAcquireWaitPending = false;
 			mbSwapchainDirty = false;
+			mbSurfaceDirty.store(false, std::memory_order_release);
+			mbSurfaceAvailable.store(true, std::memory_order_release);
+			mbExtentMismatchReported = false;
 			mbValidationEnabled = false;
 			mbDeviceLost = false;
 			mbVsyncEnabled = true;
@@ -1186,6 +1351,8 @@ namespace hpl {
 			mlCurrentImage = 0;
 			mlFrameRecordingGeneration = 0;
 			mlSwapchainGeneration = 0;
+			mAndroidLockedExtent.width = 0;
+			mAndroidLockedExtent.height = 0;
 			mInstance = VK_NULL_HANDLE;
 			mDebugMessenger = VK_NULL_HANDLE;
 			mSurface = VK_NULL_HANDLE;
@@ -1208,6 +1375,10 @@ namespace hpl {
 		bool mbFrameActive;
 		bool mbAcquireWaitPending;
 		bool mbSwapchainDirty;
+		std::atomic<bool> mbSurfaceDirty;
+		std::atomic<bool> mbSurfaceAvailable;
+		bool mbEventWatchInstalled;
+		bool mbExtentMismatchReported;
 		bool mbValidationEnabled;
 		bool mbDeviceLost;
 		bool mbVsyncEnabled;
@@ -1235,6 +1406,7 @@ namespace hpl {
 		VkPresentModeKHR mPresentMode;
 		VkColorSpaceKHR mSwapchainColorSpace;
 		VkExtent2D mSwapchainExtent;
+		VkExtent2D mAndroidLockedExtent;
 		std::vector<VkImage> mvSwapchainImages;
 		std::vector<VkImageView> mvSwapchainImageViews;
 		std::vector<VkImageLayout> mvSwapchainImageLayouts;
@@ -1314,6 +1486,10 @@ namespace hpl {
 		}
 
 		mpImpl->mbInitialized = true;
+#if defined(__ANDROID__)
+		SDL_AddEventWatch(cImpl::AndroidLifecycleEventWatch, mpImpl);
+		mpImpl->mbEventWatchInstalled = true;
+#endif
 		Log("[Vulkan] Vulkan context initialized%s.\n",
 			swapchainResult == cImpl::eSwapchainResult_Deferred ? "; swapchain is deferred" : "");
 		return true;
@@ -1340,11 +1516,22 @@ namespace hpl {
 			return false;
 		}
 
+		if(mpImpl->mbSurfaceDirty.load(std::memory_order_acquire))
+		{
+			// Stop at a frame boundary after replacement. The upper renderer can
+			// rebuild extent-dependent depth/gamma resources before acquisition.
+			mpImpl->RecreateSurface();
+			return false;
+		}
+
 		if (mpImpl->mbSwapchainDirty || mpImpl->mSwapchain == VK_NULL_HANDLE)
 		{
+			const uint64_t oldGeneration = mpImpl->mlSwapchainGeneration;
 			if (!mpImpl->RecreateSwapchain()) return false;
 			if (mpImpl->mbSwapchainDirty || mpImpl->mSwapchain == VK_NULL_HANDLE)
 				return false; // Normal while the Wayland surface is minimized/zero-sized.
+			if(mpImpl->mlSwapchainGeneration != oldGeneration)
+				return false;
 		}
 
 		cFrameData& frame = mpImpl->mvFrames[mpImpl->mlCurrentFrame];
@@ -1360,12 +1547,18 @@ namespace hpl {
 			{
 				mpImpl->mbSwapchainDirty = true;
 				if (!mpImpl->RecreateSwapchain()) return false;
-				if (mpImpl->mbSwapchainDirty) return false;
-				continue;
+				return false;
+			}
+			if (result == VK_ERROR_SURFACE_LOST_KHR)
+			{
+				mpImpl->mbSurfaceDirty.store(true, std::memory_order_release);
+				return false;
 			}
 			if (result == VK_SUBOPTIMAL_KHR)
 			{
+#if !defined(__ANDROID__)
 				mpImpl->mbSwapchainDirty = true;
+#endif
 				break;
 			}
 			if (result == VK_ERROR_DEVICE_LOST) mpImpl->mbDeviceLost = true;
@@ -1500,8 +1693,22 @@ namespace hpl {
 		presentInfo.pImageIndices = &mpImpl->mlCurrentImage;
 
 		result = vkQueuePresentKHR(mpImpl->mPresentQueue, &presentInfo);
-		const bool needsRecreation = result == VK_ERROR_OUT_OF_DATE_KHR ||
-			result == VK_SUBOPTIMAL_KHR || mpImpl->mbSwapchainDirty;
+		if(result == VK_ERROR_SURFACE_LOST_KHR)
+		{
+			mpImpl->mbSurfaceDirty.store(true, std::memory_order_release);
+			mpImpl->mlCurrentFrame = (mpImpl->mlCurrentFrame + 1) % mpImpl->mlFramesInFlight;
+			return false;
+		}
+		// Identity pre-transform can remain persistently suboptimal while an
+		// Android compositor rotates the image. It is still a usable path there.
+		const bool needsRecreation = VulkanSwapchainNeedsRecreation(result,
+			mpImpl->mbSwapchainDirty,
+#if defined(__ANDROID__)
+			true
+#else
+			false
+#endif
+		);
 		if (result == VK_ERROR_DEVICE_LOST) mpImpl->mbDeviceLost = true;
 		if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR &&
 			result != VK_ERROR_OUT_OF_DATE_KHR)

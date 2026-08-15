@@ -18,6 +18,7 @@
  */
 
 #include "system/String.h"
+#include "system/StringUTF8.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -46,19 +47,32 @@ namespace hpl {
 	{
 		if ( asString == "" ) return L"";
 
+#if defined(__ANDROID__)
+		// Android paths and SDL text are UTF-8. Bionic starts native code in the
+		// C locale, where mbstowcs rejects any non-ASCII byte.
+		return UTF8ToWChar(asString);
+#else
 		tWString wsTemp;
 
 		size_t needed = mbstowcs(NULL,&asString[0],0);
+		if(needed == static_cast<size_t>(-1)) return L"";
 		wsTemp.resize(needed);
-		mbstowcs(&wsTemp[0],&asString[0],needed);
+		if(needed > 0 && mbstowcs(&wsTemp[0],&asString[0],needed) == static_cast<size_t>(-1))
+			return L"";
 
 		return wsTemp;
+#endif
 	}
 
 	//-----------------------------------------------------------------------
 	
 	tString cString::To8Char(const tWString &awsString)
 	{
+		if(awsString.empty()) return "";
+
+#if defined(__ANDROID__)
+		return S16BitToUTF8(awsString);
+#else
         tString sTemp;
 		
 		#ifdef WIN32
@@ -78,119 +92,19 @@ namespace hpl {
 		#endif
 
 		return sTemp;
+#endif
 	}
     
     tWString cString::UTF8ToWChar(const tString& asString)
     {
-        tWString sTemp;
-
-        const char *pCur = asString.c_str();
-        const char *pEnd = pCur + asString.size();
-
-        while (pCur < pEnd) {
-            Uint32 uTemp;
-            if ( (*pCur & 0x80) == 0 ) {
-                uTemp = pCur[0];
-                pCur+=1;
-            }
-            else if ( (*pCur & 0xe0) == 0xc0 ) {
-                uTemp = (pCur[0] & 0x1f) << 6 | 
-                        (pCur[1] & 0x3f);
-                pCur+=2;
-            }
-            else if ( (*pCur & 0xf0) == 0xe0 ) {
-                uTemp = (pCur[0] & 0x0f) << 12 | 
-                        (pCur[1] & 0x3f) << 6 | 
-                        (pCur[2] & 0x3f);
-                pCur+=3;
-            }
-#if SIZEOF_WCHAR == 4
-            else if ( (*pCur & 0xf8) == 0xf0 ) {
-                uTemp = (pCur[0] & 0x07) << 18 | 
-                        (pCur[1] & 0x3f) << 12 | 
-                        (pCur[2] & 0x3f) << 6 | 
-                        (pCur[3] & 0x3f);
-                pCur+=4;
-            }
-            else if ( (*pCur & 0xfc) == 0xf8 ) {
-                uTemp = (pCur[0] & 0x03) << 24 | 
-                        (pCur[1] & 0x3f) << 18 | 
-                        (pCur[2] & 0x3f) << 12 | 
-                        (pCur[3] & 0x3f) << 6 | 
-                        (pCur[4] & 0x3f);
-                pCur+=5;
-            }
-            else if ( (*pCur & 0xfe) == 0xfc ) {
-                uTemp = (pCur[0] & 0x01) << 30 | 
-                        (pCur[1] & 0x3f) << 24 | 
-                        (pCur[2] & 0x3f) << 18 | 
-                        (pCur[3] & 0x3f) << 12 | 
-                        (pCur[4] & 0x3f) << 6 | 
-                        (pCur[5] & 0x3f);
-                pCur+=6;
-            }
-#endif
-            sTemp.push_back((wchar_t)uTemp);
-        }
-
-        return sTemp;
+		return DecodeUTF8ToWide(asString);
     }
 
 	//-----------------------------------------------------------------------
 
 	tString cString::S16BitToUTF8(const tWString& awsString)
 	{
-		tString sTemp;
-		for(size_t i=0; i<awsString.size(); ++i)
-		{
-			Uint32 lWChar = awsString[i];
-			tString sBuf;
-
-			if(lWChar < 0x80)
-			{
-				sBuf = char(lWChar);
-			}
-			else if(lWChar < 0x800)
-			{
-				sBuf.push_back(((lWChar & 0x7C0) >> 6) | 0xC0);
-				sBuf.push_back((lWChar & 0x3F) | 0x80);
-			}
-			else if(lWChar < 0x10000)
-			{
-				sBuf.push_back(((lWChar & 0xF000) >> 12) | 0xE0);
-				sBuf.push_back(((lWChar & 0xFC0) >> 6) | 0x80);
-				sBuf.push_back(((lWChar & 0x3F) | 0x80));
-			}
-#if SIZEOF_WCHAR == 4
-			else if(lWChar < 0x200000)
-			{
-				sBuf.push_back(((lWChar & 0x1C0000) >> 18) | 0xF0);
-				sBuf.push_back(((lWChar & 0x3F000) >> 12) | 0x80);
-				sBuf.push_back(((lWChar & 0xFC0) >> 6) | 0x80);
-				sBuf.push_back(((lWChar & 0x3F) | 0x80));
-			}
-			else if(lWChar < 0x4000000)
-			{
-				sBuf.push_back(((lWChar & 0x3000000) >> 24) | 0xF8);
-				sBuf.push_back(((lWChar & 0xFC000) >> 18) | 0x80);
-				sBuf.push_back(((lWChar & 0x3F000) >> 12) | 0x80);
-				sBuf.push_back(((lWChar & 0xFC0) >> 6) | 0x80);
-				sBuf.push_back(((lWChar & 0x3F) | 0x80));
-			}
-			else if(lWChar < 0x80000000)
-			{
-				sBuf.push_back(((lWChar & 0x40000000) >> 30) | 0xFC);
-				sBuf.push_back(((lWChar & 0x3F000000) >> 24) | 0x80);
-				sBuf.push_back(((lWChar & 0xFC000) >> 18) | 0x80);
-				sBuf.push_back(((lWChar & 0x3F000) >> 12) | 0x80);
-				sBuf.push_back(((lWChar & 0xFC0) >> 6) | 0x80);
-				sBuf.push_back(((lWChar & 0x3F) | 0x80));
-			}
-#endif
-			sTemp += sBuf;
-		}
-
-		return sTemp;
+		return EncodeWideToUTF8(awsString);
 	}
 
 	//-----------------------------------------------------------------------

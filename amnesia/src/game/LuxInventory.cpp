@@ -801,6 +801,13 @@ void cLuxInventory::OnEnterContainer(const tString& asOldContainer)
 	
 #endif
 
+#if defined(__ANDROID__)
+	// Touch positions still drive the GUI, but no cursor is drawn until a
+	// physical mouse becomes the active pointer device.
+	mpGuiSet->SetDrawMouse(false);
+	mpGuiSet->SetMouseMovementEnabled(true);
+#endif
+
 
 	mpGuiSet->ResetMouseOver();
 	mpGui->SetFocus(mpGuiSet);
@@ -1015,6 +1022,18 @@ void cLuxInventory::ExitPressed()
 		mbEnterFromJournal = false;
 	}
 }
+
+#if defined(__ANDROID__)
+bool cLuxInventory::TouchClosePressed(iWidget* apWidget,
+	const cGuiMessageData& aData)
+{
+	(void)apWidget;
+	(void)aData;
+	ExitPressed();
+	return true;
+}
+kGuiCallbackDeclaredFuncEnd(cLuxInventory, TouchClosePressed);
+#endif
 
 //-----------------------------------------------------------------------
 
@@ -1948,6 +1967,14 @@ void cLuxInventory::CreateGui()
 	mvSlots[0+mlLayout_SlotsColumns-1]->GetImageWidget()->SetFocusNavigation(eUIArrow_Right, pTinderbox);
 	mvSlots[mlLayout_SlotsColumns+mlLayout_SlotsColumns-1]->GetImageWidget()->SetFocusNavigation(eUIArrow_Right, pOil);
 	mvSlots[2*mlLayout_SlotsColumns+mlLayout_SlotsColumns-1]->GetImageWidget()->SetFocusNavigation(eUIArrow_Right, pOil);
+
+#if defined(__ANDROID__)
+	cWidgetButton* pTouchClose = mpGuiSet->CreateWidgetButton(
+		cVector3f(32, 24, 100), cVector2f(128, 56), _W("CLOSE"));
+	pTouchClose->SetDefaultFontSize(18);
+	pTouchClose->AddCallback(eGuiMessage_ButtonPressed, this,
+		kGuiCallback(TouchClosePressed));
+#endif
 }
 
 //-----------------------------------------------------------------------

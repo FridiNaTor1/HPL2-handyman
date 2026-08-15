@@ -18,7 +18,9 @@
  */
 
 #ifdef WIN32
+#ifdef _MSC_VER
 #pragma comment(lib, "fmodvc.lib")
+#endif
 #endif
 
 #include "impl/LowLevelSoundFmod.h"

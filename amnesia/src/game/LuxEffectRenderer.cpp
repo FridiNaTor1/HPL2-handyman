@@ -44,11 +44,11 @@ cLuxEffectRenderer::cLuxEffectRenderer() : iLuxUpdateable("LuxEffectRenderer")
 	/////////////////////////////
 	//Setup vars
 	cGraphics *pGraphics = gpBase->mpEngine->GetGraphics();
-	cVector2l vScreenSize = pGraphics->GetLowLevel()->GetScreenSizeInt();
 
 	/////////////////////////////
 	//Get deferred renderer stuff
 	cRendererDeferred *pRendererDeferred = static_cast<cRendererDeferred*>(pGraphics->GetRenderer(eRenderer_Main));
+	const cVector2l vScreenSize = pRendererDeferred->GetRenderSize();
 
 	mpDeferredAccumBuffer = pRendererDeferred->GetAccumBuffer();
 
@@ -176,7 +176,7 @@ void cLuxEffectRenderer::OnScreenSizeChanged()
 	cGraphics *pGraphics = gpBase->mpEngine->GetGraphics();
 	cRendererDeferred *pRendererDeferred = static_cast<cRendererDeferred*>(
 		pGraphics->GetRenderer(eRenderer_Main));
-	const cVector2l vScreenSize = pGraphics->GetLowLevel()->GetScreenSizeInt();
+	const cVector2l vScreenSize = pRendererDeferred->GetRenderSize();
 
 	mpDeferredAccumBuffer = pRendererDeferred->GetAccumBuffer();
 	iFrameBuffer *pOutlineBuffer = pGraphics->GetTempFrameBuffer(
@@ -368,7 +368,9 @@ void cLuxEffectRenderer::RenderOutline(cRendererCallbackFunctions* apFunctions)
 	/////////////////////////////
 	//Setup vars
 	cGraphics *pGraphics = gpBase->mpEngine->GetGraphics();
-	cVector2l vScreenSize = pGraphics->GetLowLevel()->GetScreenSizeInt();
+	cRendererDeferred *pRendererDeferred = static_cast<cRendererDeferred*>(
+		pGraphics->GetRenderer(eRenderer_Main));
+	const cVector2l vScreenSize = pRendererDeferred->GetRenderSize();
 	
 	float fScaleAdd = 0.02f;
 	

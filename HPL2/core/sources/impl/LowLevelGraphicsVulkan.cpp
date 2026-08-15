@@ -1542,15 +1542,14 @@ namespace hpl {
 	{
 		VkPhysicalDeviceProperties properties;
 		vkGetPhysicalDeviceProperties(GetVulkanPhysicalDevice(), &properties);
+		VkPhysicalDeviceFeatures features;
+		vkGetPhysicalDeviceFeatures(GetVulkanPhysicalDevice(), &features);
 		switch(aType)
 		{
 		case eGraphicCaps_TextureTargetRectangle:
 		case eGraphicCaps_VertexBufferObject:
 		case eGraphicCaps_TwoSideStencil:
-		case eGraphicCaps_AnisotropicFiltering:
 		case eGraphicCaps_Multisampling:
-		case eGraphicCaps_TextureCompression:
-		case eGraphicCaps_TextureCompression_DXTC:
 		case eGraphicCaps_AutoGenerateMipMaps:
 		case eGraphicCaps_RenderToTexture:
 		case eGraphicCaps_PackedDepthStencil:
@@ -1558,11 +1557,18 @@ namespace hpl {
 		case eGraphicCaps_PolygonOffset:
 		case eGraphicCaps_ShaderModel_2:
 		case eGraphicCaps_ShaderModel_3: return 1;
+		case eGraphicCaps_TextureCompression:
+		case eGraphicCaps_TextureCompression_DXTC:
+			return features.textureCompressionBC == VK_TRUE ? 1 : 0;
+		case eGraphicCaps_AnisotropicFiltering:
+			return features.samplerAnisotropy == VK_TRUE ? 1 : 0;
 		case eGraphicCaps_ShaderModel_4: return mbForceShaderModel3And4Off ? 0 : 1;
 		case eGraphicCaps_MaxTextureImageUnits:
 		case eGraphicCaps_MaxTextureCoordUnits: return kMaxTextureUnits;
 		case eGraphicCaps_MaxUserClipPlanes: return 4;
-		case eGraphicCaps_MaxAnisotropicFiltering: return (int)properties.limits.maxSamplerAnisotropy;
+		case eGraphicCaps_MaxAnisotropicFiltering:
+			return features.samplerAnisotropy == VK_TRUE
+				? (int)properties.limits.maxSamplerAnisotropy : 1;
 		case eGraphicCaps_MaxDrawBuffers:
 		case eGraphicCaps_MaxColorRenderTargets:
 			return std::min<int>(kMaxDrawColorBuffers, properties.limits.maxColorAttachments);
@@ -1990,7 +1996,20 @@ namespace hpl {
 	bool cLowLevelGraphicsVulkan::EnsureFrameActive()
 	{
 		if(mpImpl->mContext.IsFrameActive()) return true;
-		if(!mpImpl->mContext.BeginFrame()) return false;
+		// A failed resource synchronization must remain a hard frame gate. Retry
+		// it before acquisition on every later attempt so a successful BeginFrame
+		// can never render with depth/gamma state from an older swapchain.
+		if(mpImpl->mlKnownSwapchainGeneration !=
+		   mpImpl->mContext.GetSwapchainGeneration() &&
+		   !SynchronizeSwapchainResources())
+			return false;
+		const uint64_t oldGeneration = mpImpl->mContext.GetSwapchainGeneration();
+		if(!mpImpl->mContext.BeginFrame())
+		{
+			if(mpImpl->mContext.GetSwapchainGeneration() != oldGeneration)
+				(void)SynchronizeSwapchainResources();
+			return false;
+		}
 		mpImpl->mBoundGraphicsPipeline = VK_NULL_HANDLE;
 		mpImpl->mbGammaRedirectActive = VulkanShouldRedirectDefaultTarget(
 			mpImpl->mfGamma, mpImpl->mGamma.mbAvailable,

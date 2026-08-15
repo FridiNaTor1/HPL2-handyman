@@ -18,6 +18,7 @@
  */
 
 #ifdef WIN32
+#ifdef _MSC_VER
 #pragma comment(lib, "OpenGL32.lib")
 #pragma comment(lib, "GLu32.lib")
 //#pragma comment(lib, "GLaux.lib")
@@ -25,6 +26,7 @@
 #pragma comment(lib, "CgGL.lib")
 //#pragma comment(lib, "SDL_ttf.lib")
 #pragma comment(lib, "TaskKeyHook.lib")
+#endif
 #endif
 
 #include <assert.h>

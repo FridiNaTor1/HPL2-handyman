@@ -291,6 +291,7 @@ private:
 
 	bool mbGuiCreated;
 	cVector2f mvScreenSize;
+	cVector2f mvGuiScreenSize;
 	cVector2f mvSafeScreenSize;
 	cVector2f mvSafeScreenOffset;
 

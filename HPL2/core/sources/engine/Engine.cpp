@@ -443,6 +443,7 @@ namespace hpl {
 			// Check if application is in focus. On Wayland, the window cannot
 			// receive focus until its first presented buffer maps the surface.
 			if(mbWaitIfAppOutOfFocus && bSwappedOnce) CheckIfAppInFocusElseWait();
+			if(GetGameIsDone()) break;
 
 			//////////////////////////
 			//Check if paused
@@ -837,10 +838,23 @@ namespace hpl {
 	void cEngine::CheckIfAppInFocusElseWait()
 	{
 		iLowLevelGraphics *pllGfx = mpGraphics->GetLowLevel();
-		while(	pllGfx->GetWindowInputFocus()==false)
+		while(pllGfx->GetWindowInputFocus()==false && !GetGameIsDone())
 		{
 			cPlatform::Sleep(100);
 			mpInput->Update(1.0f/10.0f);
+			if(mpInput->isQuitMessagePosted())
+			{
+				mpInput->resetQuitMessagePosted();
+#if defined(__ANDROID__)
+				// SDLActivity waits for the native thread from onDestroy. A menu
+				// transition cannot complete while the app has no surface/focus, so
+				// terminate directly; Run() still broadcasts OnExit exactly once.
+				Exit();
+#else
+				mpUpdater->RunMessage(eUpdateableMessage_OnQuit);
+#endif
+				break;
+			}
 		}
 	}
 

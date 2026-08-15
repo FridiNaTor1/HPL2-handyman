@@ -25,6 +25,10 @@
 #include "LuxHintHandler.h"
 #include "LuxHelpFuncs.h"
 
+#if defined(__ANDROID__)
+#include "LuxImageTrailPolicy.h"
+#endif
+
 // TODO: there is some cleanup to do here
 
 //////////////////////////////////////////////////////////////////////////
@@ -118,6 +122,12 @@ void cLuxConfigHandler::LoadMainConfig()
 
 	mbForceShaderModel3And4Off = gpBase->mpMainConfig->GetBool("Graphics", "ForceShaderModel3And4Off", false);
 
+#if defined(__ANDROID__)
+	mfImageTrailAmountScale = LuxClampImageTrailAmountScale(
+		gpBase->mpMainConfig->GetFloat("Graphics",
+			"PostEffectImageTrailAmountScale", 0.5f), 0.5f);
+#endif
+
 	/////////////////////
 	// Sound variables
 	mlSoundDevID = gpBase->mpMainConfig->GetInt("Sound", "Device", -1);
@@ -187,6 +197,11 @@ void cLuxConfigHandler::SaveMainConfig()
 	gpBase->mpMainConfig->SetBool("Graphics", "EdgeSmooth", mbEdgeSmooth);
 
 	gpBase->mpMainConfig->SetBool("Graphics", "ForceShaderModel3And4Off", mbForceShaderModel3And4Off);
+
+#if defined(__ANDROID__)
+	gpBase->mpMainConfig->SetFloat("Graphics",
+		"PostEffectImageTrailAmountScale", mfImageTrailAmountScale);
+#endif
 
 	/////////////////////
 	// Sound variables

@@ -126,6 +126,8 @@ namespace hpl {
 	public:
 		cRendererDeferred(cGraphics *apGraphics,cResources* apResources);
 		~cRendererDeferred();
+
+		void SetupRenderFunctions(iLowLevelGraphics *apLowLevelGraphics);
 		
 		bool LoadData();
 		void DestroyData();
@@ -139,6 +141,7 @@ namespace hpl {
 		iDepthStencilBuffer* GetDepthStencilBuffer(){ return mpDepthStencil[0];}
 
 		iFrameBuffer *GetAccumBuffer(){ return mpAccumBuffer;}
+		const cVector2l& GetRenderSize() const { return mvScreenSize; }
 
 		iTexture* GetRefractionTexture(){ return mpRefractionTexture;}
 		iTexture* GetReflectionTexture(){ return mpReflectionTexture;}
@@ -149,6 +152,9 @@ namespace hpl {
 
 		static void SetNumOfGBufferTextures(int alNum){ mlNumOfGBufferTextures = alNum;}
 		static int GetNumOfGBufferTextures(){ return mlNumOfGBufferTextures;}
+
+		static void SetRenderScale(float afScale);
+		static float GetRenderScale(){ return mfRenderScale; }
 
 		static void SetDepthCullLights(bool abX){ mbDepthCullLights = abX;}
 		static int GetDepthCullLights(){ return mbDepthCullLights;}
@@ -324,6 +330,7 @@ namespace hpl {
 		//Static setting variables
 		static eDeferredGBuffer mGBufferType;
 		static int mlNumOfGBufferTextures;
+		static float mfRenderScale;
 		static bool mbDepthCullLights;
 
 		static bool mbSSAOLoaded;

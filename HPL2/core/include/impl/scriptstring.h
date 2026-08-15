@@ -59,6 +59,10 @@ void RegisterScriptString_Generic(asIScriptEngine *engine);
 // This function will register utility functions for the script string
 void RegisterScriptStringUtils(asIScriptEngine *engine);
 
+// Register the external array add-on used by modern AngelScript. The legacy
+// runtime provides its array type internally, so this is a no-op there.
+void RegisterScriptArrayCompat(asIScriptEngine *engine);
+
 END_AS_NAMESPACE
 
 #endif

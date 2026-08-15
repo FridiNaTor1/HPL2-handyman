@@ -19,6 +19,8 @@
 
 #include "LuxBase.h"
 
+#include "graphics/DeferredRenderScalePolicy.h"
+
 #include "LuxInputHandler.h"
 
 #include "LuxMapHandler.h"
@@ -1237,8 +1239,29 @@ bool cLuxBase::InitMainConfig()
 	
 	/////////////////////////////////////////////////
 	// Load the main settings
-	mpMainConfig = LoadConfigFile(msDefaultMainConfigPath, msBaseSavePath + _W("main_settings.cfg"),false);
+	bool bLoadedDefaultMainConfig = false;
+	mpMainConfig = LoadConfigFile(msDefaultMainConfigPath,
+		msBaseSavePath + _W("main_settings.cfg"), false, &bLoadedDefaultMainConfig);
 	if(mpMainConfig==NULL) return false;
+
+#if defined(__ANDROID__)
+	if(bLoadedDefaultMainConfig)
+	{
+		// Conservative first-run defaults for a thermally constrained mobile
+		// device. They remain normal user settings after the first successful run.
+		mpMainConfig->SetBool("Screen", "Vsync", true);
+		mpMainConfig->SetBool("Screen", "AdaptiveVsync", false);
+		mpMainConfig->SetInt("Screen", "Width", 0);
+		mpMainConfig->SetInt("Screen", "Height", 0);
+		mpMainConfig->SetBool("Screen", "FullScreen", true);
+		mpMainConfig->SetBool("Engine", "LimitFPS", true);
+		mpMainConfig->SetBool("Graphics", "SSAOActive", false);
+		mpMainConfig->SetInt("Graphics", "ShadowQuality", eShadowMapQuality_Low);
+		mpMainConfig->SetInt("Graphics", "ShadowResolution", eShadowMapResolution_Low);
+		mpMainConfig->SetInt("Graphics", "TextureQuality", 1);
+		mpMainConfig->SetFloat("Graphics", "RenderScale", 0.75f);
+	}
+#endif
 
 	//Load some basic variables
 	mbSaveConfigAtExit = mpMainConfig->GetBool("Main","SaveConfig",true);
@@ -1446,6 +1469,18 @@ bool cLuxBase::InitEngine()
 	cRendererDeferred::SetNumOfGBufferTextures(mpMainConfig->GetInt("Graphics","NumOfGBufferTextures", 3));
 	cRendererDeferred::SetEdgeSmoothLoaded(mpConfigHandler->mbEdgeSmooth);
 
+#if defined(__ANDROID__)
+	const float fRenderScale = ClampDeferredRenderScale(
+		mpMainConfig->GetFloat("Graphics", "RenderScale", 0.75f), 0.75f);
+	cRendererDeferred::SetRenderScale(fRenderScale);
+	// Persist the effective value so an invalid or out-of-range manual setting
+	// does not have to be repaired again on every launch.
+	mpMainConfig->SetFloat("Graphics", "RenderScale",
+		cRendererDeferred::GetRenderScale());
+#else
+	cRendererDeferred::SetRenderScale(1.0f);
+#endif
+
 	cRendererDeferred::SetOcclusionTestLargeLights(mpConfigHandler->mbOcclusionTestLights);
 
 	iLowLevelGraphics::SetForceShaderModel3And4Off(mpConfigHandler->mbForceShaderModel3And4Off);
@@ -1456,10 +1491,14 @@ bool cLuxBase::InitEngine()
 	//cResources::SetCreateAndLoadCompressedMaps(mbPTestActivated || mpConfigHandler->mbCreateAndLoadCompressedMaps);
     
 	/////////////////////////
-	// Create the engine. Native Vulkan is the Linux default when compiled in;
+	// Create the engine. Native Vulkan is the default when compiled in;
 	// Graphics/Renderer or HPL2_RENDERER can select the OpenGL fallback.
 	eHplAPI hplApi = eHplAPI_OpenGL;
 #ifdef HPL2_ENABLE_VULKAN
+	#ifdef HPL2_VULKAN_ONLY
+	hplApi = eHplAPI_Vulkan;
+	Log(" Graphics renderer: Vulkan (platform requirement)\n");
+	#else
 	tString sRenderer = mpMainConfig->GetString("Graphics", "Renderer", "Vulkan");
 	const char* pRendererOverride = std::getenv("HPL2_RENDERER");
 	if(pRendererOverride != NULL && pRendererOverride[0] != '\0')
@@ -1479,6 +1518,7 @@ bool cLuxBase::InitEngine()
 		hplApi == eHplAPI_Vulkan ? "Vulkan" : "OpenGL",
 		pRendererOverride != NULL && pRendererOverride[0] != '\0'
 			? " (HPL2_RENDERER override)" : "");
+	#endif
 #endif
 	mpEngine = CreateHPLEngine(hplApi, eHplSetup_All, &vars);
 	

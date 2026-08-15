@@ -30,13 +30,17 @@ namespace hpl {
 		  mlEndSubmissionGeneration(0),
 		  mbActive(false),
 		  mbHasPendingResult(false),
-		  mbResultsAreFetched(true)
+		  mbResultsAreFetched(true),
+		  mbPreciseResults(false)
 	{
 		if(mpVulkanGraphics == NULL || mpVulkanGraphics->GetVulkanDevice() == VK_NULL_HANDLE)
 		{
 			Error("Could not create Vulkan occlusion query: Vulkan device is unavailable.\n");
 			return;
 		}
+		VkPhysicalDeviceFeatures features;
+		vkGetPhysicalDeviceFeatures(mpVulkanGraphics->GetVulkanPhysicalDevice(), &features);
+		mbPreciseResults = features.occlusionQueryPrecise == VK_TRUE;
 
 		VkQueryPoolCreateInfo createInfo;
 		memset(&createInfo, 0, sizeof(createInfo));
@@ -127,10 +131,8 @@ namespace hpl {
 			Warning("Could not begin Vulkan occlusion query: draw rendering could not be prepared.\n");
 			return;
 		}
-		// VulkanContext requires and enables occlusionQueryPrecise so HPL receives
-		// the sample count its legacy query contract promises, not just a boolean-
-		// quality implementation estimate.
-		vkCmdBeginQuery(commandBuffer, mQueryPool, 0, VK_QUERY_CONTROL_PRECISE_BIT);
+		vkCmdBeginQuery(commandBuffer, mQueryPool, 0,
+			mbPreciseResults ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
 
 		mlLastSampleCount = 0;
 		mbActive = true;

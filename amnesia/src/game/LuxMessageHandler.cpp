@@ -22,6 +22,11 @@
 #include "LuxMapHandler.h"
 #include "LuxInputHandler.h"
 #include "LuxHelpFuncs.h"
+#include "LuxJournal.h"
+
+#if defined(__ANDROID__)
+#include "LuxJournalTouchPolicy.h"
+#endif
 
 //-----------------------------------------------------------------------
 
@@ -80,7 +85,12 @@ void cLuxMessageHandler::Reset()
 	mfPauseMessageAlpha =0;
 
 	mbQuestMessageActive = false;
+#if defined(__ANDROID__)
+	mfQuestMessageAlpha = LuxJournalTouchIdleAlpha();
+	mbJournalNotificationSoundPending = false;
+#else
 	mfQuestMessageAlpha = 0;
+#endif
 	mfQuestMessageTime = 0;
 
 	mQuestOscill.SetUp(0,1,0, 1,1);
@@ -125,11 +135,35 @@ void cLuxMessageHandler::OnMapLeave(cLuxMap *apMap)
 
 void cLuxMessageHandler::StarQuestAddedMessage()
 {
+	StartJournalAddedMessage();
+}
+
+void cLuxMessageHandler::StartJournalAddedMessage()
+{
+#if defined(__ANDROID__)
+	if(!LuxJournalTouchShouldNotify(gpBase->mpJournal &&
+		gpBase->mpJournal->HasUnreadEntry())) return;
+#endif
 	if(mbQuestMessageActive) return;
 
 	mbQuestMessageActive = true;
+#if defined(__ANDROID__)
+	mfQuestMessageAlpha = LuxJournalTouchNotificationStartAlpha(
+		mfQuestMessageAlpha);
+	mbJournalNotificationSoundPending = true;
+#else
 	mfQuestMessageAlpha =0;
+#endif
 	mfQuestMessageTime =0;
+}
+
+void cLuxMessageHandler::AcknowledgeJournalEntry()
+{
+	mbQuestMessageActive = false;
+	mfQuestMessageTime = 0;
+#if defined(__ANDROID__)
+	mbJournalNotificationSoundPending = false;
+#endif
 }
 
 
@@ -182,6 +216,27 @@ void cLuxMessageHandler::Update(float afTimeStep)
 	// Quest message
 	if(mbQuestMessageActive)
 	{
+#if defined(__ANDROID__)
+		if(mbJournalNotificationSoundPending)
+		{
+			gpBase->mpHelpFuncs->PlayGuiSoundData(msQuestAddedSound,
+				eSoundEntryType_Gui);
+			mbJournalNotificationSoundPending = false;
+		}
+
+		if(mfQuestMessageAlpha < 1)
+		{
+			mfQuestMessageAlpha += afTimeStep;
+			if(mfQuestMessageAlpha > 1)
+				mfQuestMessageAlpha = 1;
+		}
+		else
+		{
+			mfQuestMessageTime += afTimeStep;
+			if(mfQuestMessageTime > 3)
+				mbQuestMessageActive = false;
+		}
+#else
 		if(mfQuestMessageAlpha < 0.1)
 		{
 			mfQuestMessageAlpha += afTimeStep;
@@ -204,14 +259,38 @@ void cLuxMessageHandler::Update(float afTimeStep)
 				mbQuestMessageActive = false;
 			}
 		}
+#endif
 	}
-	else if(mfQuestMessageAlpha > 0)
+	else
 	{
-		mfQuestMessageAlpha -= afTimeStep;
-		if(mfQuestMessageAlpha <0) mfQuestMessageAlpha =0;
+#if defined(__ANDROID__)
+		const float fTargetAlpha = LuxJournalTouchIdleAlpha();
+#else
+		const float fTargetAlpha = 0;
+#endif
+		if(mfQuestMessageAlpha < fTargetAlpha)
+		{
+			mfQuestMessageAlpha += afTimeStep;
+			if(mfQuestMessageAlpha > fTargetAlpha)
+				mfQuestMessageAlpha = fTargetAlpha;
+		}
+		else if(mfQuestMessageAlpha > fTargetAlpha)
+		{
+			mfQuestMessageAlpha -= afTimeStep;
+			if(mfQuestMessageAlpha < fTargetAlpha)
+				mfQuestMessageAlpha = fTargetAlpha;
+		}
 	}
 
+#if defined(__ANDROID__)
+	if(LuxJournalTouchShouldGlow(gpBase->mpJournal &&
+		gpBase->mpJournal->HasUnreadEntry()))
+	{
+		mQuestOscill.Update(afTimeStep);
+	}
+#else
 	if(mfQuestMessageAlpha >0) mQuestOscill.Update(afTimeStep);
+#endif
 
 
 	////////////////////////////////
@@ -281,17 +360,60 @@ void cLuxMessageHandler::DrawQuestAdded()
 {
 	if(mfQuestMessageAlpha <= 0 || mpQuestAddedIcon==NULL) return;
 
-	cVector2f vPos2D = gpBase->mvHudVirtualCenterSize - mpQuestAddedIcon->GetActiveSize() - cVector2f(20,20);
-	cVector3f vPos(vPos2D.x, vPos2D.y, 10);
-	// Keep edge-anchored HUD notifications within a centered 16:9 safe area
-	// on 32:9 and wider displays. Up through 16:9 this is the legacy offset.
-	vPos += LuxCalcGuiSafeOffset(gpBase->mvHudVirtualCenterSize, gpBase->mvHudVirtualOffset);
+	const cVector3f vPos = GetJournalNotificationPosition();
 
 	gpBase->mpGameHudSet->DrawGfx(mpQuestAddedIcon, vPos, -1, cColor(1, mfQuestMessageAlpha));
-	
+
+#if defined(__ANDROID__)
+	const bool bGlow = LuxJournalTouchShouldGlow(
+		gpBase->mpJournal && gpBase->mpJournal->HasUnreadEntry());
+#else
+	const bool bGlow = true;
+#endif
+	if(!bGlow) return;
+
 	for(int i=0; i<2; ++i)
 		gpBase->mpGameHudSet->DrawGfx(mpQuestAddedIcon, vPos+cVector3f(0,0,1), -1, cColor(mfQuestMessageAlpha*mQuestOscill.val, 1), eGuiMaterial_Additive);
 }
+
+//-----------------------------------------------------------------------
+
+cVector3f cLuxMessageHandler::GetJournalNotificationPosition() const
+{
+	const cVector2f vSafeOffset = LuxCalcGuiSafeOffset(
+		gpBase->mvHudVirtualCenterSize, gpBase->mvHudVirtualOffset);
+#if defined(__ANDROID__)
+	// Leave the top-left BAG control unobstructed while keeping the book within
+	// the same centered 16:9 safe area on ultra-wide displays.
+	return cVector3f(20.0f - vSafeOffset.x, 112.0f, 10.0f);
+#else
+	const cVector2f vPos2D = gpBase->mvHudVirtualCenterSize -
+		mpQuestAddedIcon->GetActiveSize() - cVector2f(20,20);
+	return cVector3f(vPos2D.x + vSafeOffset.x,
+		vPos2D.y + vSafeOffset.y, 10.0f);
+#endif
+}
+
+#if defined(__ANDROID__)
+bool cLuxMessageHandler::PointOverJournalNotification(
+	const cVector2f& avHudPos) const
+{
+	if(!LuxJournalTouchButtonIsInteractive(mpQuestAddedIcon != NULL,
+		gpBase->mpJournal != NULL))
+	{
+		return false;
+	}
+
+	const cVector3f vPos = GetJournalNotificationPosition();
+	const cVector2f vIconSize = mpQuestAddedIcon->GetActiveSize();
+	const cVector2f vCenter(vPos.x + vIconSize.x * 0.5f,
+		vPos.y + vIconSize.y * 0.5f);
+	const cVector2f vHalfSize(cMath::Max(40.0f, vIconSize.x * 0.5f),
+		cMath::Max(40.0f, vIconSize.y * 0.5f));
+	return cMath::Abs(avHudPos.x - vCenter.x) <= vHalfSize.x &&
+		cMath::Abs(avHudPos.y - vCenter.y) <= vHalfSize.y;
+}
+#endif
 
 //-----------------------------------------------------------------------
 

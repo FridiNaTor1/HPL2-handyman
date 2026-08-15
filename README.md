@@ -167,6 +167,84 @@ The `wine64` command above assumes a standalone Wine installation. On SteamOS,
 the packaged executable can instead be added to Steam as a non-Steam game and
 launched with Proton.
 
+## Linux ARM64 cross-build
+
+Install Podman, make sure it is available on `PATH`, and make sure it can
+download container images. Then run:
+
+```sh
+./amnesia/src/BuildScripts/build-linux-arm64.sh
+```
+
+The pinned Debian container cross-compiles the game for 64-bit ARM Linux with
+the Vulkan backend enabled. Debian supplies the ARM64 SDL2, OpenAL, Vorbis,
+Theora, DevIL, OpenGL, and Vulkan development packages. The container builds
+Shaderc 2025.4 and its Khronos dependencies from pinned source revisions as a
+static `shaderc_combined` library, builds the pinned Newton and AngelScript
+sources, and packages the result in `build-linux-arm64/package/`. Retail game
+data is not copied into the package.
+
+The build runs the Vulkan shader-translation test and an AngelScript
+CDECL/THISCALL, string, array, and module-reload test under AArch64 emulation.
+Packaging rejects non-AArch64 ELF files, verifies the game through the ARM64
+dynamic loader, recursively closes its non-system shared-library imports, and
+writes SHA-256, ELF, and import-closure manifests beside the executable.
+
+On an ARM64 Linux system with a Vulkan 1.3 driver, run the packaged game from
+the retail data directory:
+
+```sh
+cd "/path/to/Amnesia The Dark Descent"
+SDL_VIDEODRIVER=wayland HPL2_RENDERER=vulkan \
+  /path/to/HPL2-handyman/build-linux-arm64/package/Amnesia.bin.aarch64 -cwd
+```
+
+## Android ARM64 build and retail-data import
+
+The Android preview targets Android 13 (API 33) or newer and requires a Vulkan
+1.3 device. Build the default ARM64 debug APK with:
+
+```sh
+./amnesia/src/BuildScripts/build-android.sh
+```
+
+The resulting APK is written to
+`build/android/Amnesia-debug-arm64-v8a.apk`. An x86-64 emulator build is also
+available by setting `HPL2_ANDROID_ABIS=x86_64`. The containerized build pins
+the Android toolchain and verifies downloaded source archives; its first run
+downloads those public build dependencies.
+
+The APK contains the open-source engine and its native libraries, but no retail
+Amnesia assets. On first launch, Android's system folder picker asks for the
+root of a legally installed retail game—the folder containing `resources.cfg`
+and `config/main_init.cfg`. The launcher validates the selection, copies the
+needed files into app-private storage with visible progress, and atomically
+activates the completed copy. It never changes the selected source folder,
+retains no access grant after copying, and requests neither broad storage nor
+network permission. Ensure the device has enough free space for a second copy
+of the retail data.
+
+For development, a debuggable APK and retail installation can be installed and
+copied directly over adb:
+
+```sh
+./amnesia/src/BuildScripts/deploy-android.sh \
+  "/path/to/Amnesia The Dark Descent"
+```
+
+The game and importer remain landscape-only while allowing the device to flip
+between both landscape orientations. Release APKs produced with
+`HPL2_ANDROID_VARIANT=release` are unsigned and must be signed before use or
+distribution.
+
+Android renders the deferred 3D scene at 75% of the drawable width and height
+by default, then scales it to the native display before drawing the native-size
+post-effects and interface. This reduces the main 3D pixel workload to 56.25%
+without changing touch coordinates or interface resolution. The
+`Graphics/RenderScale` value in `main_settings.cfg` can be set from `0.5` to
+`1.0`; values outside that range are clamped. Other platforms default to
+native-resolution 3D rendering.
+
 ## Run with the retail data
 
 The process must start in the retail data directory. `-cwd` tells HPL2 to keep

@@ -29,6 +29,7 @@
 #include "LuxMap.h"
 #include "LuxInventory.h"
 #include "LuxHintHandler.h"
+#include "LuxMessageHandler.h"
 
 #include "LuxAchievementHandler.h"
 
@@ -331,6 +332,13 @@ cLuxJournal::cLuxJournal() : iLuxUpdateable("LuxJournal")
 
 	mpFontDefault = NULL;
 	mpFontMenu = NULL;
+
+#if defined(__ANDROID__)
+	mpTouchCloseButton = NULL;
+	mUnreadType = eLuxJournalUnread_None;
+	mlUnreadCategory = -1;
+	mlUnreadEntry = -1;
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -397,6 +405,12 @@ void cLuxJournal::Reset()
 
 	mlLastReadTextEntry = -1;
 	mlLastReadTextType = -1;
+
+#if defined(__ANDROID__)
+	mUnreadType = eLuxJournalUnread_None;
+	mlUnreadCategory = -1;
+	mlUnreadEntry = -1;
+#endif
 
 	mpVoiceEntry = NULL;
 
@@ -526,6 +540,11 @@ void cLuxJournal::OnEnterContainer(const tString& asOldContainer)
 	}
 #else
 	mpGuiSet->SetDrawMouse(true);
+#endif
+
+#if defined(__ANDROID__)
+	mpGuiSet->SetDrawMouse(false);
+	mpGuiSet->SetMouseMovementEnabled(true);
 #endif
 
 	mpGuiSet->ResetMouseOver();
@@ -687,6 +706,25 @@ void cLuxJournal::Exit()
 	mbActive = false;
 }
 
+#if defined(__ANDROID__)
+bool cLuxJournal::TouchClosePressed(iWidget* apWidget,
+	const cGuiMessageData& aData)
+{
+	(void)apWidget;
+	(void)aData;
+	if(mbActive == false) return true;
+
+	// ExitPressed advances narrated diary pages before considering its instant
+	// flag. This explicit CLOSE affordance must always close the journal.
+	Exit();
+	gpBase->mpHelpFuncs->PlayGuiSoundData("journal_close", eSoundEntryType_Gui);
+	gpBase->mpHintHandler->Add("RecentlyReadText",
+		kTranslate("Hints", "RecentlyReadText"), -1);
+	return true;
+}
+kGuiCallbackDeclaredFuncEnd(cLuxJournal, TouchClosePressed);
+#endif
+
 //-----------------------------------------------------------------------
 
 cLuxNote* cLuxJournal::AddNote(const tString& asNameAndTextEntry, const tString& asImage)
@@ -701,6 +739,10 @@ cLuxNote* cLuxJournal::AddNote(const tString& asNameAndTextEntry, const tString&
 	pNote->msIconFile = cString::SetFileExt( cString::SetFileExt(asImage,"")+"_icon",sExt);
 	
     mvNotes.push_back(pNote);
+
+#if defined(__ANDROID__)
+	SetLatestUnread(eLuxJournalUnread_Note, -1, (int)mvNotes.size()-1);
+#endif
 
 	if(gpBase->msGameName == "Amnesia - The Dark Descent -")
 	{
@@ -752,6 +794,20 @@ cLuxDiary* cLuxJournal::AddDiary(const tString& asNameAndTextEntry, const tStrin
 
 	pContainer->mvDiaries.push_back(pDiary);
 
+#if defined(__ANDROID__)
+	int lCategory = -1;
+	for(size_t i=0; i<mvDiaryContainers.size(); ++i)
+	{
+		if(mvDiaryContainers[i] == pContainer)
+		{
+			lCategory = (int)i;
+			break;
+		}
+	}
+	SetLatestUnread(eLuxJournalUnread_Diary, lCategory,
+		(int)pContainer->mvDiaries.size()-1);
+#endif
+
 	return pDiary;
 }
 
@@ -773,6 +829,11 @@ bool cLuxJournal::AddQuestNote(const tString& asName, const tString& asNameAndTe
 
 	mvQuestNotes.push_back(pQuestNote);
 
+#if defined(__ANDROID__)
+	SetLatestUnread(eLuxJournalUnread_Quest, -1,
+		(int)mvQuestNotes.size()-1);
+#endif
+
 	return true;
 }
 
@@ -787,6 +848,10 @@ bool cLuxJournal::DisableQuestNote(const tString& asName)
 			if(mvQuestNotes[i]->mbActive)
 			{
 				mvQuestNotes[i]->mbActive = false;
+#if defined(__ANDROID__)
+				if(LatestUnreadMatches(eLuxJournalUnread_Quest, -1, (int)i))
+					AcknowledgeLatestUnread();
+#endif
 				return true;
 			}
 			else
@@ -844,6 +909,14 @@ void cLuxJournal::ChangeState(eLuxJournalState aState)
 	}
 
 	mvStateData[mCurrentState]->OnEnter();
+
+#if defined(__ANDROID__)
+	if(aState == eLuxJournalState_QuestLog &&
+		mUnreadType == eLuxJournalUnread_Quest)
+	{
+		AcknowledgeLatestUnread();
+	}
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -863,6 +936,14 @@ void cLuxJournal::OpenNote(cLuxNote *apNote, bool abNarration)
 			break;
 		}
 	}
+
+#if defined(__ANDROID__)
+	if(LatestUnreadMatches(eLuxJournalUnread_Note, -1,
+		mlLastReadTextEntry))
+	{
+		AcknowledgeLatestUnread();
+	}
+#endif
 
 	///////////////////////////
 	// Open the diary
@@ -885,6 +966,14 @@ void cLuxJournal::OpenNote(cLuxNote *apNote, bool abNarration)
 void cLuxJournal::OpenDiary(cLuxDiary *apDiary, bool abNarration)
 {
 	SetDiaryAsLastRead(apDiary);
+
+#if defined(__ANDROID__)
+	if(LatestUnreadMatches(eLuxJournalUnread_Diary,
+		mlLastReadTextCat, mlLastReadTextEntry))
+	{
+		AcknowledgeLatestUnread();
+	}
+#endif
 		
 	///////////////////////////
 	// Open the diary
@@ -956,6 +1045,76 @@ void cLuxJournal::OpenLastReadText()
 		OpenDiary(mvDiaryContainers[mlLastReadTextCat]->mvDiaries[mlLastReadTextEntry], false);
 	}
 }
+
+#if defined(__ANDROID__)
+void cLuxJournal::SetLatestUnread(eLuxJournalUnreadType aType,
+	int alCategory, int alEntry)
+{
+	mUnreadType = aType;
+	mlUnreadCategory = alCategory;
+	mlUnreadEntry = alEntry;
+	if(gpBase->mpMessageHandler)
+		gpBase->mpMessageHandler->StartJournalAddedMessage();
+}
+
+bool cLuxJournal::LatestUnreadMatches(eLuxJournalUnreadType aType,
+	int alCategory, int alEntry) const
+{
+	return mUnreadType == aType && mlUnreadCategory == alCategory &&
+		mlUnreadEntry == alEntry;
+}
+
+void cLuxJournal::AcknowledgeLatestUnread()
+{
+	if(mUnreadType == eLuxJournalUnread_None) return;
+
+	mUnreadType = eLuxJournalUnread_None;
+	mlUnreadCategory = -1;
+	mlUnreadEntry = -1;
+	if(gpBase->mpMessageHandler)
+		gpBase->mpMessageHandler->AcknowledgeJournalEntry();
+}
+
+bool cLuxJournal::OpenLatestUnreadEntry()
+{
+	const eLuxJournalUnreadType unreadType = mUnreadType;
+	const int lCategory = mlUnreadCategory;
+	const int lEntry = mlUnreadEntry;
+
+	bool bValid = false;
+	if(unreadType == eLuxJournalUnread_Note)
+		bValid = lEntry >= 0 && lEntry < (int)mvNotes.size();
+	else if(unreadType == eLuxJournalUnread_Diary)
+		bValid = lCategory >= 0 && lCategory < (int)mvDiaryContainers.size() &&
+			lEntry >= 0 &&
+			lEntry < (int)mvDiaryContainers[lCategory]->mvDiaries.size();
+	else if(unreadType == eLuxJournalUnread_Quest)
+		bValid = lEntry >= 0 && lEntry < (int)mvQuestNotes.size();
+
+	if(!bValid)
+	{
+		AcknowledgeLatestUnread();
+		return false;
+	}
+
+	SetForceInstantExit(true);
+	gpBase->mpEngine->GetUpdater()->SetContainer("Journal");
+
+	if(unreadType == eLuxJournalUnread_Note)
+		OpenNote(mvNotes[lEntry], false);
+	else if(unreadType == eLuxJournalUnread_Diary)
+		OpenDiary(mvDiaryContainers[lCategory]->mvDiaries[lEntry], false);
+	else
+	{
+		ChangeState(eLuxJournalState_QuestLog);
+		// Quest entries are authored newest-first, so the newest addition is on
+		// the first page even though the legacy default starts on the last page.
+		SetNoteListPage(0, eLuxJournalState_QuestLog);
+	}
+
+	return true;
+}
+#endif
 
 //-----------------------------------------------------------------------
 
@@ -1413,12 +1572,28 @@ void cLuxJournal::CreateGui()
 	CreateQuestNotesGui();
 
 	ChangeState(eLuxJournalState_Main);
+
+#if defined(__ANDROID__)
+	mpTouchCloseButton = mpGuiSet->CreateWidgetButton(
+		cVector3f(640, 24, 100), cVector2f(128, 56), _W("CLOSE"));
+	mpTouchCloseButton->SetDefaultFontSize(18);
+	mpTouchCloseButton->AddCallback(eGuiMessage_ButtonPressed, this,
+		kGuiCallback(TouchClosePressed));
+#endif
 }
 
 //-----------------------------------------------------------------------
 
 void cLuxJournal::DestroyGui()
 {
+#if defined(__ANDROID__)
+	if(mpTouchCloseButton)
+	{
+		mpGuiSet->DestroyWidget(mpTouchCloseButton);
+		mpTouchCloseButton = NULL;
+	}
+#endif
+
 	for(size_t i=0; i<mvStateData.size(); ++i)
 	{
 		mvStateData[i]->DestroySessionWidgets();

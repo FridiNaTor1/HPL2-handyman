@@ -42,9 +42,12 @@ else()
 endif()
 
 
-add_executable(Amnesia MACOSX_BUNDLE
-    ${full_sources}
-)
+if(ANDROID)
+    add_library(Amnesia SHARED ${full_sources})
+    set_target_properties(Amnesia PROPERTIES OUTPUT_NAME main)
+else()
+    add_executable(Amnesia MACOSX_BUNDLE ${full_sources})
+endif()
 target_link_libraries(Amnesia HPL2)
 set_target_properties(Amnesia PROPERTIES
 	COMPILE_DEFINITIONS "${compile_defs}"
@@ -75,9 +78,12 @@ add_definitions(
     -DNOMINMAX
 )
 ENDIF()
-add_executable(AmnesiaDemo MACOSX_BUNDLE EXCLUDE_FROM_ALL
-    ${all_sources}
-)
+if(ANDROID)
+    add_library(AmnesiaDemo SHARED EXCLUDE_FROM_ALL ${all_sources})
+    set_target_properties(AmnesiaDemo PROPERTIES OUTPUT_NAME main-demo)
+else()
+    add_executable(AmnesiaDemo MACOSX_BUNDLE EXCLUDE_FROM_ALL ${all_sources})
+endif()
 target_link_libraries(AmnesiaDemo HPL2)
 set_target_properties(AmnesiaDemo PROPERTIES
 	COMPILE_DEFINITIONS "${demo_compile_defs}"
@@ -88,6 +94,37 @@ set_target_properties(AmnesiaDemo PROPERTIES
 	MACOSX_BUNDLE_GUI_IDENTIFIER "com.frictionalgames.AmnesiaDemo"
     MACOSX_BUNDLE_BUNDLE_NAME "Amnesia: The Dark Descent"
 )
+
+add_executable(LuxPointerModalityTest EXCLUDE_FROM_ALL
+	tests/LuxPointerModalityTest.cpp)
+target_include_directories(LuxPointerModalityTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
+
+add_executable(LuxTouchUseLatchTest EXCLUDE_FROM_ALL
+	tests/LuxTouchUseLatchTest.cpp)
+target_include_directories(LuxTouchUseLatchTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
+
+add_executable(LuxTouchUiQueueTest EXCLUDE_FROM_ALL
+	tests/LuxTouchUiQueueTest.cpp)
+target_include_directories(LuxTouchUiQueueTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
+
+add_executable(LuxImageTrailPolicyTest EXCLUDE_FROM_ALL
+	tests/LuxImageTrailPolicyTest.cpp)
+target_include_directories(LuxImageTrailPolicyTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}
+	${CMAKE_CURRENT_SOURCE_DIR}/../../../HPL2/core/include)
+
+add_executable(LuxJournalTouchPolicyTest EXCLUDE_FROM_ALL
+	tests/LuxJournalTouchPolicyTest.cpp)
+target_include_directories(LuxJournalTouchPolicyTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
+
+add_executable(LuxTouchFocusIconPolicyTest EXCLUDE_FROM_ALL
+	tests/LuxTouchFocusIconPolicyTest.cpp)
+target_include_directories(LuxTouchFocusIconPolicyTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
 
 IF(APPLE)
 	PostBuildMacBundle(Amnesia "${HPL2_FRAMEWORKS}" "${HPL2_LIBRARIES}")

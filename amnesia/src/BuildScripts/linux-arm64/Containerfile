@@ -1,0 +1,79 @@
+FROM docker.io/library/debian@sha256:362e64223cc0da95422b3b13c045186fc0a81250e765d31c025fbddf257f6143
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+ARG SHADERC_VERSION=v2025.4
+ARG SHADERC_SHA256=8a89fb6612ace8954470aae004623374a8fc8b7a34a4277bee5527173b064faf
+
+RUN dpkg --add-architecture arm64 \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        cmake \
+        curl \
+        file \
+        git \
+        make \
+        ninja-build \
+        patch \
+        patchelf \
+        perl \
+        pkg-config \
+        python3 \
+        qemu-user-static \
+        binutils-aarch64-linux-gnu \
+        gcc-aarch64-linux-gnu \
+        g++-aarch64-linux-gnu \
+        libdevil-dev:arm64 \
+        libgl-dev:arm64 \
+        libglew-dev:arm64 \
+        libglu1-mesa-dev:arm64 \
+        libogg-dev:arm64 \
+        libopenal-dev:arm64 \
+        libsdl2-dev:arm64 \
+        libtheora-dev:arm64 \
+        libvorbis-dev:arm64 \
+        libvulkan-dev:arm64 \
+        zlib1g-dev:arm64 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY toolchain-aarch64.cmake /tmp/toolchain-aarch64.cmake
+
+# Debian's arm64 libshaderc is assembled from separately packaged glslang and
+# SPIR-V libraries. Build Shaderc's combined archive with the exact dependency
+# revisions from its DEPS file so the compiler ABI is one coherent unit.
+RUN curl --fail --location --retry 3 \
+        --output /tmp/shaderc.tar.gz \
+        "https://github.com/google/shaderc/archive/refs/tags/${SHADERC_VERSION}.tar.gz" \
+    && printf '%s  %s\n' "${SHADERC_SHA256}" /tmp/shaderc.tar.gz \
+        | sha256sum --check --strict \
+    && mkdir /tmp/shaderc \
+    && tar --extract --gzip --file /tmp/shaderc.tar.gz \
+        --directory /tmp/shaderc --strip-components=1 \
+    && python3 /tmp/shaderc/utils/git-sync-deps \
+    && cmake -S /tmp/shaderc -B /tmp/shaderc-build -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE=/tmp/toolchain-aarch64.cmake \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DSHADERC_SKIP_TESTS=ON \
+        -DSHADERC_SKIP_EXAMPLES=ON \
+        -DSHADERC_SKIP_EXECUTABLES=ON \
+        -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
+        -DSHADERC_ENABLE_WERROR_COMPILE=OFF \
+        -DSPIRV_SKIP_TESTS=ON \
+    && cmake --build /tmp/shaderc-build --target shaderc_combined --parallel \
+    && install -d /opt/hpl2-aarch64/include /opt/hpl2-aarch64/lib \
+    && cp -a /tmp/shaderc/libshaderc/include/shaderc \
+        /opt/hpl2-aarch64/include/ \
+    && install -m 0644 \
+        /tmp/shaderc-build/libshaderc/libshaderc_combined.a \
+        /opt/hpl2-aarch64/lib/libshaderc_combined.a \
+    && aarch64-linux-gnu-readelf -h \
+        /opt/hpl2-aarch64/lib/libshaderc_combined.a >/dev/null \
+    && rm -rf /tmp/shaderc /tmp/shaderc-build /tmp/shaderc.tar.gz
+
+ENV PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
+ENV PKG_CONFIG_PATH=
+ENV PKG_CONFIG_SYSROOT_DIR=/
+
+WORKDIR /work

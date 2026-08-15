@@ -23,6 +23,7 @@
 #include "system/Script.h"
 #include "impl/LowLevelSystemSDL.h"
 #include <angelscript.h>
+#include <vector>
 
 
 namespace hpl {
@@ -47,6 +48,7 @@ namespace hpl {
         
 		asIScriptContext *mpContext;
 		asIScriptModule *mpModule;
+		std::vector<asIScriptFunction*> mvFunctionHandles;
 		
 		int mlHandle;
 		tString msModuleName;

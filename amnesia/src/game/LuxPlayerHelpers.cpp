@@ -1836,6 +1836,16 @@ void cLuxPlayerLantern::SetActive(bool abX, bool abUseEffects, bool abCheckForOi
 	}
 }
 
+bool cLuxPlayerLantern::CanUse()
+{
+	if(mpPlayer->GetCurrentStateData()->AllowLantern() == false)
+		return false;
+	if(mbActive)
+		return true;
+	return mbDisabled == false && mpPlayer->GetLampOil() > 0 &&
+		gpBase->mpInventory->HasItemOfType(eLuxItemType_Lantern);
+}
+
 //-----------------------------------------------------------------------
 
 void cLuxPlayerLantern::SetDisabled(bool abX)

@@ -13,8 +13,8 @@ include(BoilerPlate)
 
 set(HPL2_VERSION_MAJOR 2)
 set(HPL2_VERSION_MINOR 0)
-if(WIN32)
-    # BoilerPlate already distinguishes win32 from win64.
+if(WIN32 OR ANDROID)
+    # BoilerPlate already carries the complete Windows/Android ABI suffix.
     set(BIN_LIBROOT "${PLATFORM_PREFIX}")
 else()
     set(BIN_LIBROOT "${PLATFORM_PREFIX}64")
@@ -34,6 +34,16 @@ mark_as_advanced(
 
 include(UtilityFunctions)
 
+IF(ANDROID)
+    # The game entry point is an SDLActivity-loaded shared object, so every
+    # static dependency linked into it must be position independent.
+    SET(CMAKE_POSITION_INDEPENDENT_CODE ON)
+ENDIF()
+
+OPTION(HPL2_USE_SYSTEM_LIBRARIES
+    "Use target-system libraries instead of bundled desktop binaries"
+    OFF)
+
 IF(APPLE)
     SET(PRIVATE_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../dependencies CACHE PATH "")
     if(IS_APPLE_64)
@@ -41,7 +51,7 @@ IF(APPLE)
     else()
         SET(PRIVATE_LIB_SUFFIX "lib/macosx")
     endif()
-ELSEIF(LINUX)
+ELSEIF(LINUX AND NOT HPL2_USE_SYSTEM_LIBRARIES)
     SET(PRIVATE_LIB_SUFFIX "lib/linux64")
     SET(PRIVATE_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../dependencies CACHE PATH "")
 ENDIF()
@@ -59,13 +69,13 @@ OPTION(HPL2_ENABLE_PARALLEL_SKINNING
     "Use persistent worker threads for CPU software skinning"
     ON)
 
-if(WIN32)
+if(WIN32 OR ANDROID)
     set(HPL2_BUILD_LEGACY_DEPENDENCIES_DEFAULT ON)
 else()
     set(HPL2_BUILD_LEGACY_DEPENDENCIES_DEFAULT OFF)
 endif()
 OPTION(HPL2_BUILD_LEGACY_DEPENDENCIES
-    "Build the matching 64-bit Newton 2.31 and AngelScript 2.19.2 sources"
+    "Build pinned Newton and AngelScript sources for the target architecture"
     ${HPL2_BUILD_LEGACY_DEPENDENCIES_DEFAULT})
 set(HPL2_LEGACY_DEPENDENCIES_URL
     "https://github.com/OSS-Cosmic/AmnesiaTheDarkDescent/archive/bf41f7e0ad10ae9b6273edd57a65cc0a4bf04d3f.tar.gz"
@@ -73,14 +83,33 @@ set(HPL2_LEGACY_DEPENDENCIES_URL
 set(HPL2_LEGACY_DEPENDENCIES_SHA256
     "4ff6b57ddd81cad5223f32a378ae898b714ebf64e32023c3dca22de523eb7c3e"
     CACHE STRING "SHA-256 for HPL2_LEGACY_DEPENDENCIES_URL")
+set(HPL2_MODERN_ANGELSCRIPT_URL
+    "https://github.com/codecat/angelscript-mirror/archive/5ac1ca8f6168bd18967c49e1036a76ecf200addc.tar.gz"
+    CACHE STRING "Pinned modern AngelScript source archive")
+set(HPL2_MODERN_ANGELSCRIPT_SHA256
+    "b859e8de728d9a6a6968ece7f9b57ec26446841925f9df6ab001ac1259927468"
+    CACHE STRING "SHA-256 for HPL2_MODERN_ANGELSCRIPT_URL")
 
-IF(LINUX OR WIN32)
+SET(HPL2_TARGET_AARCH64 OFF)
+IF(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$" OR
+   (ANDROID AND ANDROID_ABI STREQUAL "arm64-v8a"))
+    SET(HPL2_TARGET_AARCH64 ON)
+ENDIF()
+SET(HPL2_USE_MODERN_ANGELSCRIPT_DEFAULT ${HPL2_TARGET_AARCH64})
+IF(ANDROID)
+    SET(HPL2_USE_MODERN_ANGELSCRIPT_DEFAULT ON)
+ENDIF()
+OPTION(HPL2_USE_MODERN_ANGELSCRIPT
+    "Use the pinned modern AngelScript runtime and compatibility addons"
+    ${HPL2_USE_MODERN_ANGELSCRIPT_DEFAULT})
+
+IF(LINUX OR WIN32 OR ANDROID)
     OPTION(HPL2_ENABLE_VULKAN "Build the native Vulkan graphics backend" ON)
 ELSE()
     SET(HPL2_ENABLE_VULKAN OFF)
 ENDIF()
 
-IF(LINUX OR WIN32)
+IF(LINUX OR WIN32 OR ANDROID)
     OPTION(HPL2_USE_SYSTEM_SDL2 "Use the system SDL2 instead of the bundled Linux SDL2" ON)
 ELSE()
     SET(HPL2_USE_SYSTEM_SDL2 OFF)
@@ -94,7 +123,24 @@ IF(HPL2_ENABLE_VULKAN AND (NOT USE_SDL2 OR NOT HPL2_USE_SYSTEM_SDL2))
     MESSAGE(FATAL_ERROR "HPL2_ENABLE_VULKAN requires USE_SDL2=ON and HPL2_USE_SYSTEM_SDL2=ON (the bundled SDL predates Vulkan/Wayland support)")
 ENDIF()
 
-IF((LINUX OR WIN32) AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
+IF(ANDROID AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
+    # SDL owns the Android Activity/JNI lifecycle. The Android application may
+    # add SDL as a subdirectory or provide an installed SDL2 CMake package.
+    IF(TARGET SDL2::SDL2)
+        SET(HPL2_SDL2_LINK_TARGET SDL2::SDL2)
+        GET_TARGET_PROPERTY(HPL2_SDL2_INCLUDE_DIRS SDL2::SDL2
+            INTERFACE_INCLUDE_DIRECTORIES)
+    ELSEIF(TARGET SDL2)
+        SET(HPL2_SDL2_LINK_TARGET SDL2)
+        GET_TARGET_PROPERTY(HPL2_SDL2_INCLUDE_DIRS SDL2
+            INTERFACE_INCLUDE_DIRECTORIES)
+    ELSE()
+        FIND_PACKAGE(SDL2 2.0.16 CONFIG REQUIRED)
+        SET(HPL2_SDL2_LINK_TARGET SDL2::SDL2)
+        SET(HPL2_SDL2_INCLUDE_DIRS ${SDL2_INCLUDE_DIRS})
+    ENDIF()
+    MESSAGE(STATUS "HPL2 SDL2: using Android SDL2 target (${HPL2_SDL2_LINK_TARGET})")
+ELSEIF((LINUX OR WIN32) AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
     # The bundled SDL 2.0.4 only contains the X11 video backend. Prefer a
     # current distribution SDL for native Wayland support, while keeping the
     # old library available through HPL2_USE_SYSTEM_SDL2=OFF.
@@ -125,10 +171,12 @@ ENDIF()
 # OALWrapper normally resolves SDL from the bundled dependency directory. Its
 # public build variables predate imported CMake targets, so seed those names
 # here to make the system-SDL choice apply consistently to the wrapper too.
-IF((LINUX OR WIN32) AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
+IF((LINUX OR WIN32 OR ANDROID) AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
     SET(SDL_LIBRARY ${HPL2_SDL2_LINK_TARGET})
     SET(SDL_INCLUDE_DIR ${HPL2_SDL2_INCLUDE_DIRS})
 ENDIF()
+include(cmake/PatchOALWrapper.cmake)
+hpl2_patch_oalwrapper("${CMAKE_CURRENT_LIST_DIR}/../dependencies/OALWrapper")
 add_subdirectory(../dependencies/OALWrapper OALWrapper)
 
 SET(HPL2_DEFINES
@@ -136,6 +184,7 @@ SET(HPL2_DEFINES
     PUBLIC $<$<BOOL:${HPL2_USE_SYSTEM_SDL2}>:HPL2_USE_SYSTEM_SDL2>
     PUBLIC $<$<BOOL:${HPL2_ENABLE_VULKAN}>:HPL2_ENABLE_VULKAN>
     PUBLIC $<$<BOOL:${HPL2_ENABLE_UPDATE_TIMING}>:HPL2_ENABLE_UPDATE_TIMING>
+    PUBLIC $<$<BOOL:${ANDROID}>:HPL2_VULKAN_ONLY>
     PRIVATE $<$<BOOL:${HPL2_ENABLE_PARALLEL_SKINNING}>:HPL2_ENABLE_PARALLEL_SKINNING>
 )
 
@@ -248,31 +297,63 @@ file(GLOB impl_sources RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
     sources/impl/MeshLoaderFBX.cpp
 )
 
+IF(ANDROID)
+    # Android has no desktop OpenGL/GLU/GLEW ABI. The mobile build is Vulkan
+    # only, while retaining the common SDL input, audio and resource layers.
+    LIST(REMOVE_ITEM impl_sources
+        sources/impl/FrameBufferGL.cpp
+        sources/impl/GLSLFragmentProgram.cpp
+        sources/impl/GLSLProgram.cpp
+        sources/impl/GLSLShader.cpp
+        sources/impl/GLSLVertexProgram.cpp
+        sources/impl/LowLevelGraphicsSDL.cpp
+        sources/impl/OcclusionQueryOGL.cpp
+        sources/impl/SDLFragmentProgram.cpp
+        sources/impl/SDLTexture.cpp
+        sources/impl/SDLVertexProgram.cpp
+        sources/impl/VertexBufferOGL_Array.cpp
+        sources/impl/VertexBufferOGL_VBO.cpp
+        sources/impl/VertexBufferOpenGL.cpp
+    )
+ENDIF()
+
 IF(HPL2_ENABLE_VULKAN)
     FIND_PACKAGE(Vulkan 1.3 REQUIRED)
-    IF(WIN32)
-        FIND_PATH(HPL2_SHADERC_INCLUDE_DIR shaderc/shaderc.hpp REQUIRED)
-        FIND_LIBRARY(HPL2_SHADERC_LIBRARY
-            NAMES shaderc_combined shaderc_shared shaderc REQUIRED)
-        ADD_LIBRARY(HPL2Shaderc UNKNOWN IMPORTED)
-        SET_TARGET_PROPERTIES(HPL2Shaderc PROPERTIES
-            IMPORTED_LOCATION "${HPL2_SHADERC_LIBRARY}"
-            INTERFACE_INCLUDE_DIRECTORIES "${HPL2_SHADERC_INCLUDE_DIR}")
-        SET(HPL2_SHADERC_LINK_TARGET HPL2Shaderc)
+    IF(WIN32 OR ANDROID OR HPL2_TARGET_AARCH64)
+        IF(ANDROID AND DEFINED HPL2_ANDROID_SHADERC_TARGET AND
+           TARGET ${HPL2_ANDROID_SHADERC_TARGET})
+            SET(HPL2_SHADERC_LINK_TARGET ${HPL2_ANDROID_SHADERC_TARGET})
+            LIST(APPEND HPL2_INCLUDES PUBLIC ${HPL2_SHADERC_INCLUDE_DIR})
+        ELSE()
+            FIND_PATH(HPL2_SHADERC_INCLUDE_DIR shaderc/shaderc.hpp REQUIRED)
+            FIND_LIBRARY(HPL2_SHADERC_LIBRARY
+                NAMES shaderc_combined shaderc_shared shaderc REQUIRED)
+            ADD_LIBRARY(HPL2Shaderc UNKNOWN IMPORTED)
+            SET_TARGET_PROPERTIES(HPL2Shaderc PROPERTIES
+                IMPORTED_LOCATION "${HPL2_SHADERC_LIBRARY}"
+                INTERFACE_INCLUDE_DIRECTORIES "${HPL2_SHADERC_INCLUDE_DIR}")
+            SET(HPL2_SHADERC_LINK_TARGET HPL2Shaderc)
+        ENDIF()
     ELSE()
         FIND_PACKAGE(PkgConfig REQUIRED)
         PKG_CHECK_MODULES(HPL2_SHADERC REQUIRED IMPORTED_TARGET shaderc)
+        PKG_CHECK_MODULES(HPL2_SPIRV QUIET IMPORTED_TARGET spirv)
         SET(HPL2_SHADERC_LINK_TARGET PkgConfig::HPL2_SHADERC)
+        IF(TARGET PkgConfig::HPL2_SPIRV)
+            LIST(APPEND HPL2_SHADERC_LINK_TARGET PkgConfig::HPL2_SPIRV)
+        ENDIF()
     ENDIF()
 
     LIST(APPEND impl_sources
         sources/impl/VulkanContext.cpp
+        sources/impl/VulkanDeviceFeaturePolicy.cpp
         sources/impl/VulkanShader.cpp
         sources/impl/VulkanShaderTranslator.cpp
         sources/impl/VulkanProgram.cpp
         sources/impl/LowLevelGraphicsVulkan.cpp
         sources/impl/VertexBufferVulkan.cpp
         sources/impl/VulkanTexture.cpp
+        sources/impl/VulkanTextureCompression.cpp
         sources/impl/DepthStencilBufferVulkan.cpp
         sources/impl/FrameBufferVulkan.cpp
         sources/impl/OcclusionQueryVulkan.cpp
@@ -296,6 +377,11 @@ ELSEIF(LINUX)
         sources/impl/PlatformUnix.cpp
         sources/impl/PlatformSDL.cpp
     )
+ELSEIF(ANDROID)
+    LIST(APPEND impl_sources
+        sources/impl/PlatformUnix.cpp
+        sources/impl/PlatformSDL.cpp
+    )
 ELSEIF(WIN32)
     LIST(APPEND impl_sources
         sources/impl/PlatformWin32.cpp
@@ -312,31 +398,33 @@ ELSEIF(LINUX)
     SET(BUILDID_SUFFIX Linux)
 ELSEIF(WIN32)
     SET(BUILDID_SUFFIX Win32)
+ELSEIF(ANDROID)
+    SET(BUILDID_SUFFIX Android)
 ELSE()
     message(FATAL_ERROR "Unknown platform")
 ENDIF()
 SET(BUILDID_SUFFIX ${BUILDID_SUFFIX} CACHE STRING "Build ID Suffix")
-IF(NOT BUILDID_BIN OR BUILDID_BIN MATCHES "-NOTFOUND$")
-    SET(BUILDID_BIN "${CMAKE_CURRENT_SOURCE_DIR}/buildcounter.pl" CACHE FILEPATH
-        "Host-side build ID generator" FORCE)
-ENDIF()
-IF(NOT EXISTS "${BUILDID_BIN}")
-    MESSAGE(FATAL_ERROR "Build ID generator was not found: ${BUILDID_BIN}")
-ENDIF()
-mark_as_advanced(BUILDID_SUFFIX BUILDID_BIN)
+SET(BUILDID_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateBuildID.cmake")
+mark_as_advanced(BUILDID_SUFFIX)
 
 function(GenerateBuildID outvar idname includedir sourcedir)
+    SET(generated_dir "${CMAKE_CURRENT_BINARY_DIR}/generated-build-id/${idname}")
+    SET(generated_header "${generated_dir}/BuildID_${idname}.h")
+    SET(generated_source
+        "${generated_dir}/BuildID_${idname}_${BUILDID_SUFFIX}.cpp")
     add_custom_command(
         OUTPUT
-            ${sourcedir}/BuildID_${idname}_${BUILDID_SUFFIX}.cpp
-            ${includedir}/BuildID_${idname}.h
-        COMMAND
-            ${BUILDID_BIN}
-        ARGS
-            ${idname} ${includedir} ${sourcedir}
+            "${generated_source}"
+            "${generated_header}"
+        COMMAND ${CMAKE_COMMAND}
+            "-DHPL2_BUILD_ID_NAME=${idname}"
+            "-DHPL2_BUILD_ID_HEADER=${generated_header}"
+            "-DHPL2_BUILD_ID_SOURCE=${generated_source}"
+            -P "${BUILDID_SCRIPT}"
+        DEPENDS "${BUILDID_SCRIPT}"
+        VERBATIM
     )
-    set(${outvar} ${sourcedir}/BuildID_${idname}_${BUILDID_SUFFIX}.cpp
-            ${includedir}/BuildID_${idname}.h PARENT_SCOPE)
+    set(${outvar} "${generated_source}" "${generated_header}" PARENT_SCOPE)
 endfunction()
 
 GenerateBuildID(version_source
@@ -384,11 +472,16 @@ IF(HPL2_BUILD_LEGACY_DEPENDENCIES)
                 ${CMAKE_COMMAND}
                 -DHPL2_LEGACY_SOURCE_DIR=<SOURCE_DIR>
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchLegacyDependenciesMinGW.cmake")
+    ELSEIF(HPL2_TARGET_AARCH64)
+        SET(HPL2_LEGACY_PATCH_ARGS
+            PATCH_COMMAND
+                ${CMAKE_COMMAND}
+                -DHPL2_LEGACY_SOURCE_DIR=<SOURCE_DIR>
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchLegacyDependenciesAArch64.cmake")
     ENDIF()
     FetchContent_Declare(hpl2_legacy_dependencies
         URL "${HPL2_LEGACY_DEPENDENCIES_URL}"
         URL_HASH "SHA256=${HPL2_LEGACY_DEPENDENCIES_SHA256}"
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
         # Populate the pinned archive without adding its unrelated top-level
         # engine. The two matching legacy libraries are added explicitly.
         SOURCE_SUBDIR hpl2-dependency-sources-only
@@ -398,20 +491,49 @@ IF(HPL2_BUILD_LEGACY_DEPENDENCIES)
     add_subdirectory(
         "${hpl2_legacy_dependencies_SOURCE_DIR}/external/Newton"
         "${CMAKE_CURRENT_BINARY_DIR}/legacy/Newton" EXCLUDE_FROM_ALL)
-    add_subdirectory(
-        "${hpl2_legacy_dependencies_SOURCE_DIR}/external/AngelScript"
-        "${CMAKE_CURRENT_BINARY_DIR}/legacy/AngelScript" EXCLUDE_FROM_ALL)
+    IF(HPL2_USE_MODERN_ANGELSCRIPT)
+        SET(HPL2_MODERN_ANGELSCRIPT_PATCH_ARGS)
+        IF(ANDROID)
+            SET(HPL2_MODERN_ANGELSCRIPT_PATCH_ARGS
+                PATCH_COMMAND
+                    ${CMAKE_COMMAND}
+                    -DHPL2_MODERN_ANGELSCRIPT_SOURCE_DIR=<SOURCE_DIR>
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchModernAngelScript.cmake")
+        ENDIF()
+        FetchContent_Declare(hpl2_modern_angelscript
+            URL "${HPL2_MODERN_ANGELSCRIPT_URL}"
+            URL_HASH "SHA256=${HPL2_MODERN_ANGELSCRIPT_SHA256}"
+            SOURCE_SUBDIR hpl2-dependency-sources-only
+            ${HPL2_MODERN_ANGELSCRIPT_PATCH_ARGS})
+        FetchContent_MakeAvailable(hpl2_modern_angelscript)
+        add_subdirectory(
+            "${hpl2_modern_angelscript_SOURCE_DIR}/sdk/angelscript/projects/cmake"
+            "${CMAKE_CURRENT_BINARY_DIR}/legacy/AngelScript" EXCLUDE_FROM_ALL)
+        SET(ANGELSCRIPT_LIBRARY angelscript)
+        SET(HPL2_ANGELSCRIPT_INCLUDE_DIR
+            "${hpl2_modern_angelscript_SOURCE_DIR}/sdk/angelscript/include")
+        SET(HPL2_ANGELSCRIPT_ADDON_DIR
+            "${hpl2_modern_angelscript_SOURCE_DIR}/sdk/add_on")
+    ELSE()
+        add_subdirectory(
+            "${hpl2_legacy_dependencies_SOURCE_DIR}/external/AngelScript"
+            "${CMAKE_CURRENT_BINARY_DIR}/legacy/AngelScript" EXCLUDE_FROM_ALL)
+        SET(ANGELSCRIPT_LIBRARY AngelScript)
+        SET(HPL2_ANGELSCRIPT_INCLUDE_DIR
+            "${hpl2_legacy_dependencies_SOURCE_DIR}/external/AngelScript/include")
+    ENDIF()
     IF(MINGW)
         # These pinned 2009-era sources produce tens of thousands of warnings
         # with current MinGW GCC. Keep project warnings readable.
         TARGET_COMPILE_OPTIONS(Newton PRIVATE -w)
-        TARGET_COMPILE_OPTIONS(AngelScript PRIVATE -w)
+        IF(TARGET AngelScript)
+            TARGET_COMPILE_OPTIONS(AngelScript PRIVATE -w)
+        ENDIF()
     ENDIF()
     SET(NEWTON_LIBRARY Newton)
-    SET(ANGELSCRIPT_LIBRARY AngelScript)
     SET(HPL2_LEGACY_INCLUDE_DIRS
         "${hpl2_legacy_dependencies_SOURCE_DIR}/external/Newton/include"
-        "${hpl2_legacy_dependencies_SOURCE_DIR}/external/AngelScript/include")
+        "${HPL2_ANGELSCRIPT_INCLUDE_DIR}")
     LIST(PREPEND HPL2_INCLUDES PUBLIC ${HPL2_LEGACY_INCLUDE_DIRS})
 ELSE()
     FindPrebuiltLibrary(NEWTON_LIBRARY Newton)
@@ -420,7 +542,14 @@ ENDIF()
 # I was unable to source this one...
 #FindPrebuiltLibrary(FBX_LIBRARY fbxsdk-2012.2-static)
 #FindPrebuiltLibrary(FBX_LIBRARY fbxsdk-2013.3-static)
-IF(WIN32 AND HPL2_USE_SYSTEM_SDL2)
+IF(ANDROID)
+    SET(GLEW_LIBRARY "")
+    FIND_LIBRARY(THEORA_LIBRARY NAMES theora REQUIRED)
+    FIND_PATH(HPL2_DEVIL_INCLUDE_DIR IL/il.h REQUIRED)
+    FIND_LIBRARY(DEVIL_LIBRARY NAMES IL DevIL REQUIRED)
+    LIST(APPEND HPL2_INCLUDES PUBLIC ${HPL2_DEVIL_INCLUDE_DIR})
+ELSEIF((WIN32 AND HPL2_USE_SYSTEM_SDL2) OR
+       (LINUX AND HPL2_USE_SYSTEM_LIBRARIES))
     FIND_PACKAGE(GLEW REQUIRED)
     IF(TARGET GLEW::GLEW)
         SET(GLEW_LIBRARY GLEW::GLEW)
@@ -437,14 +566,16 @@ ELSE()
     FindPrebuiltLibrary(DEVIL_LIBRARY IL)
 ENDIF()
 
-find_package(OpenGL REQUIRED)
-# With modern CMake's GLVND preference, OPENGL_gl_LIBRARY is intentionally
-# empty even though OpenGL was found.  Use the imported compatibility target
-# so the OpenGL fallback keeps its GL entry points in the final link.
-IF(TARGET OpenGL::GL)
-    SET(HPL2_OPENGL_LINK_TARGET OpenGL::GL)
-ELSE()
-    SET(HPL2_OPENGL_LINK_TARGET ${OPENGL_gl_LIBRARY})
+IF(NOT ANDROID)
+    find_package(OpenGL REQUIRED)
+    # With modern CMake's GLVND preference, OPENGL_gl_LIBRARY is intentionally
+    # empty even though OpenGL was found. Use the imported compatibility target
+    # so the OpenGL fallback keeps its GL entry points in the final link.
+    IF(TARGET OpenGL::GL)
+        SET(HPL2_OPENGL_LINK_TARGET OpenGL::GL)
+    ELSE()
+        SET(HPL2_OPENGL_LINK_TARGET ${OPENGL_gl_LIBRARY})
+    ENDIF()
 ENDIF()
 IF(LINUX)
     FIND_PATH(HPL2_GLU_INCLUDE_DIR
@@ -464,7 +595,7 @@ mark_as_advanced(NEWTON_LIBRARY ANGELSCRIPT_LIBRARY FBX_LIBRARY GLEW_LIBRARY THE
 
 add_library(HPL2 STATIC
     ${common_sources}
-    ${version_sources}
+    ${version_source}
     ${impl_sources}
 )
 
@@ -480,6 +611,22 @@ target_include_directories(HPL2
 target_compile_definitions(HPL2
     ${HPL2_DEFINES}
 )
+
+IF(HPL2_BUILD_LEGACY_DEPENDENCIES)
+    # Newton collision serialization is not compatible between the retail
+    # Newton 2.00 runtime and the pinned 2.31 sources. Keep source-built map
+    # caches in a separate namespace so neither runtime consumes the other's
+    # raw collision blobs.
+    TARGET_COMPILE_DEFINITIONS(HPL2 PRIVATE
+        HPL2_NEWTON_SERIALIZATION_CACHE_ABI=231)
+ENDIF()
+
+IF(HPL2_USE_MODERN_ANGELSCRIPT)
+    TARGET_SOURCES(HPL2 PRIVATE
+        "${HPL2_ANGELSCRIPT_ADDON_DIR}/scriptarray/scriptarray.cpp")
+    TARGET_INCLUDE_DIRECTORIES(HPL2 PRIVATE
+        "${HPL2_ANGELSCRIPT_ADDON_DIR}/scriptarray")
+ENDIF()
 
 if(HPL2_ENABLE_PARALLEL_SKINNING)
     target_compile_features(HPL2 PRIVATE cxx_std_11)
@@ -498,6 +645,12 @@ elseif(WIN32)
         shlwapi
         ole32
         uuid
+    )
+elseif(ANDROID)
+    set(PLATFORM_LIBS
+        android
+        log
+        dl
     )
 elseif(APPLE)
     FIND_LIBRARY(SC_LIBRARY SystemConfiguration)
@@ -527,7 +680,6 @@ target_link_libraries(HPL2
 IF(HPL2_ENABLE_VULKAN)
     target_link_libraries(HPL2 Vulkan::Vulkan ${HPL2_SHADERC_LINK_TARGET})
 ENDIF()
-
 
 if(APPLE)   
     # helper function to copy the needed frameworks in at build time
@@ -579,7 +731,35 @@ FUNCTION(AddTestTarget target_name)
     )
 ENDFUNCTION()
 
+FUNCTION(AddStandaloneTestTarget target_name)
+    add_executable(${target_name} EXCLUDE_FROM_ALL ${ARGN})
+    target_include_directories(${target_name} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    set_target_properties(${target_name} PROPERTIES
+        INSTALL_RPATH "${BIN_RPATH}")
+ENDFUNCTION()
+
+AddTestTarget(AngelScriptNativeCallTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/AngelScriptNativeCallTest.cpp
+)
+AddStandaloneTestTarget(StringUTF8Test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/StringUTF8Test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/sources/system/StringUTF8.cpp
+)
+AddStandaloneTestTarget(DeferredRenderScalePolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/DeferredRenderScalePolicyTest.cpp
+)
+AddStandaloneTestTarget(MapCacheCompressionTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/MapCacheCompressionTest.cpp
+)
+
 IF(HPL2_ENABLE_VULKAN)
+    AddStandaloneTestTarget(VulkanDeviceFeaturePolicyTest
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/VulkanDeviceFeaturePolicyTest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/VulkanDeviceFeaturePolicy.cpp)
+    AddStandaloneTestTarget(VulkanTextureCompressionTest
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/VulkanTextureCompressionTest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/VulkanTextureCompression.cpp)
     AddTestTarget(VulkanShaderTranslatorTest
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/VulkanShaderTranslatorTest.cpp
     )

@@ -26,6 +26,11 @@
 #include "LuxMessageHandler.h"
 #include "LuxCommentaryIcon.h"
 
+#if defined(__ANDROID__)
+#include "LuxConfigHandler.h"
+#include "LuxImageTrailPolicy.h"
+#endif
+
 
 //////////////////////////////////////////////////////////////////////////
 // CONSTRUCTORS
@@ -640,7 +645,12 @@ void cLuxEffect_ImageTrail::Update(float afTimeStep)
 	}
 	
 	cPostEffectParams_ImageTrail imageTrailParams;
+#if defined(__ANDROID__)
+	imageTrailParams.mfAmount = LuxScaledImageTrailAmount(mfAmount,
+		gpBase->mpConfigHandler->mfImageTrailAmountScale);
+#else
 	imageTrailParams.mfAmount = mfAmount;
+#endif
 	gpBase->mpMapHandler->GetPostEffect_ImageTrail()->SetParams(&imageTrailParams);
 	
 	if(mfAmount <=0)
@@ -1320,6 +1330,5 @@ void cLuxEffectHandler::SetPlayerIsPaused(bool abX)
 
 
 //-----------------------------------------------------------------------
-
 
 

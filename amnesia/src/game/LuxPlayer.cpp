@@ -38,6 +38,11 @@
 #include "LuxHintHandler.h"
 #include "LuxEffectHandler.h"
 
+#if defined(__ANDROID__)
+#include "LuxInputHandler.h"
+#include "LuxTouchFocusIconPolicy.h"
+#endif
+
 #include "LuxEntity.h"
 
 #include "LuxMoveState_Normal.h"
@@ -971,6 +976,36 @@ void cLuxPlayer::SetFocusText(const tWString &asText)
 	msFocusText = asText;
 }
 
+bool cLuxPlayer::HasInteractableFocus()
+{
+	if(mbActive == false || IsDead() || mpEntityInFocus == NULL ||
+		mvMoveStates[mMoveState]->GetAllowsInteraction() == false)
+	{
+		return false;
+	}
+
+	return mfCurrentFocusDistance <= mpEntityInFocus->GetMaxFocusDistance() &&
+		mpEntityInFocus->CanInteract(mpBodyInFocus) &&
+		mpEntityInFocus->GetInteractionDisabled() == false;
+}
+
+cGuiGfxElement* cLuxPlayer::GetCurrentInteractionCrosshair()
+{
+	if(!CanDrawCrossHair() || mState < 0 || mState >= eLuxPlayerState_LastEnum)
+		return NULL;
+
+	return mvStates[mState]->GetInteractionCrosshair();
+}
+
+bool cLuxPlayer::OnDrawCurrentInteractionCrosshair(cGuiGfxElement* apGfx,
+	const cVector3f& avPos, const cVector2f& avSize)
+{
+	if(apGfx == NULL || mState < 0 || mState >= eLuxPlayerState_LastEnum)
+		return false;
+
+	return mvStates[mState]->OnDrawCrossHair(apGfx, avPos, avSize);
+}
+
 //-----------------------------------------------------------------------
 
 void cLuxPlayer::AddCoins(int alX)
@@ -1129,6 +1164,16 @@ void cLuxPlayer::DrawHud(float afFrameTime)
 	if(CanDrawCrossHair())
 	{
         cGuiGfxElement *pCrossGfx = mvStates[mState]->GetCrosshair();
+#if defined(__ANDROID__)
+		cGuiGfxElement* pInteractionGfx = GetCurrentInteractionCrosshair();
+		if(LuxTouchRoutesFocusIcon(
+			gpBase->mpInputHandler &&
+				gpBase->mpInputHandler->UsesTouchGameplayControls(),
+			pInteractionGfx != NULL) && pCrossGfx == pInteractionGfx)
+		{
+			pCrossGfx = NULL;
+		}
+#endif
 		if(pCrossGfx)
 		{
 			cVector2f vGfxSize = pCrossGfx->GetImageSize();

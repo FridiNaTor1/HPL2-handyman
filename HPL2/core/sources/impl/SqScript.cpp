@@ -148,6 +148,12 @@ namespace hpl {
 		
 		/////////////////////////////////////////
 		// Create module
+	#if ANGELSCRIPT_VERSION >= 23000
+		// The modern API returns module-owned function pointers. A module reload
+		// invalidates every cached pointer from the previous generation.
+		mpContext->Unprepare();
+		mvFunctionHandles.clear();
+	#endif
 		mpModule = mpScriptEngine->GetModule(msModuleName.c_str(), asGM_ALWAYS_CREATE);
 		if(mpModule->AddScriptSection("main", pCharBuffer, lLength)<0)
 		{
@@ -180,7 +186,20 @@ namespace hpl {
 
 	int cSqScript::GetFuncHandle(const tString& asFunc)
 	{
+	#if ANGELSCRIPT_VERSION >= 23000
+		asIScriptFunction* pFunction = mpModule->GetFunctionByName(asFunc.c_str());
+		if(pFunction == NULL) return -1;
+
+		for(size_t i = 0; i < mvFunctionHandles.size(); ++i)
+		{
+			if(mvFunctionHandles[i] == pFunction) return static_cast<int>(i);
+		}
+
+		mvFunctionHandles.push_back(pFunction);
+		return static_cast<int>(mvFunctionHandles.size() - 1);
+	#else
 		return mpModule->GetFunctionIdByName(asFunc.c_str());
+	#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -203,12 +222,20 @@ namespace hpl {
 
 	bool cSqScript::Run(int alHandle)
 	{
+	#if ANGELSCRIPT_VERSION >= 23000
+		if(alHandle < 0 ||
+			static_cast<size_t>(alHandle) >= mvFunctionHandles.size())
+		{
+			return false;
+		}
+		if(mpContext->Prepare(mvFunctionHandles[alHandle]) < 0) return false;
+	#else
 		mpContext->Prepare(alHandle);
+	#endif
 
 		/* Set all the args here */
 
 		mpContext->Execute();
-
 		return true;
 	}
 
