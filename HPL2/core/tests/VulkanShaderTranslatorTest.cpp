@@ -6,6 +6,7 @@
 
 #include "impl/VulkanShaderTranslator.h"
 #include "impl/VulkanRenderTargetPolicy.h"
+#include "graphics/PostEffect_ImageTrail.h"
 #include "graphics/PostEffectComposite.h"
 #include "graphics/Renderer.h"
 
@@ -914,6 +915,33 @@ namespace {
 			"post effects retain descending priority order");
 	}
 
+	void TestImageTrailFrameRateIndependence()
+	{
+		using namespace hpl;
+		const float fAmount = 2.0f;
+		const float fAlpha60 = PostEffectImageTrailSourceAlpha(
+			fAmount, 1.0f / 60.0f);
+		const float fAlpha120 = PostEffectImageTrailSourceAlpha(
+			fAmount, 1.0f / 120.0f);
+		const float fAlpha240 = PostEffectImageTrailSourceAlpha(
+			fAmount, 1.0f / 240.0f);
+		const double fRetention60 = std::pow(1.0 - fAlpha60, 60.0);
+		const double fRetention120 = std::pow(1.0 - fAlpha120, 120.0);
+		const double fRetention240 = std::pow(1.0 - fAlpha240, 240.0);
+
+		Check(NearlyEqual(fAlpha60, std::exp(-1.8f), 0.000001),
+			"image trail exactly retains its authored 60 Hz source weight");
+		Check(NearlyEqual(fRetention60, fRetention120, 0.000001) &&
+			NearlyEqual(fRetention60, fRetention240, 0.000001),
+			"image-trail history decay is independent of render refresh rate");
+		Check(fAlpha240 > 0.04f && fAlpha240 < 0.05f,
+			"240 Hz image trail keeps incorporating the current frame");
+		Check(PostEffectImageTrailSourceAlpha(0.0f, 1.0f / 240.0f) == 1.0f,
+			"zero image-trail amount always presents the current frame");
+		Check(PostEffectImageTrailSourceAlpha(fAmount, 0.0f) == 0.0f,
+			"zero elapsed time does not advance temporal history");
+	}
+
 }
 
 int main()
@@ -930,6 +958,7 @@ int main()
 	TestDiagnostics();
 	TestVulkanRenderTargetPolicy();
 	TestScreenSpaceEffectScalingAndOrder();
+	TestImageTrailFrameRateIndependence();
 
 	if(gFailures != 0)
 	{

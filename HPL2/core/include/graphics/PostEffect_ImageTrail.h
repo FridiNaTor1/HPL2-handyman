@@ -22,7 +22,32 @@
 
 #include "graphics/PostEffect.h"
 
+#include <cmath>
+
 namespace hpl {
+
+	//------------------------------------------
+
+	inline float PostEffectImageTrailSourceAlpha(float afAmount,
+		float afFrameTime)
+	{
+		if(!(afAmount > 0.0f)) return 1.0f;
+		if(!(afFrameTime > 0.0f)) return 0.0f;
+
+		// Image-trail amounts were authored around the engine's original 60 Hz
+		// render cap. Convert that per-frame retention to the elapsed render time
+		// so unlocking the frame rate does not freeze old geometry in the history.
+		const double fReferenceSourceAlpha =
+			std::exp(-0.9 * static_cast<double>(afAmount));
+		const double fReferenceRetention = 1.0 - fReferenceSourceAlpha;
+		const double fRetention = std::pow(fReferenceRetention,
+			60.0 * static_cast<double>(afFrameTime));
+		const double fSourceAlpha = 1.0 - fRetention;
+
+		if(fSourceAlpha <= 0.0) return 0.0f;
+		if(fSourceAlpha >= 1.0) return 1.0f;
+		return static_cast<float>(fSourceAlpha);
+	}
 
 	//------------------------------------------
 	

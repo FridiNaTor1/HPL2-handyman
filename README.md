@@ -209,6 +209,10 @@ unlocked frame rate, then falls back to mailbox or FIFO if the surface does not
 support it. The effective presentation mode is written to `hpl.log`; a Wayland
 compositor may still impose its own pacing policy.
 
+Temporal image-trail effects retain their authored 60 Hz decay at unlocked
+render rates, so high-refresh presentation does not leave stale scene history
+on screen longer than intended.
+
 ## Performance options
 
 Release builds omit HPL2's detailed per-update timing instrumentation by

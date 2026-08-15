@@ -180,11 +180,8 @@ namespace hpl {
 		}
 		else
 		{
-			// Get the amount of blur depending frame time.
-			//*30 is just so that good amount values are still between 0 - 1
-			float fFrameTime = mpCurrentComposite->GetCurrentFrameTime();
-			float fPow = (1.0f / fFrameTime) * mParams.mfAmount; //The higher this is, the more blur!
-			float fAmount = exp(-fPow * 0.015f); 
+			const float fAmount = PostEffectImageTrailSourceAlpha(
+				mParams.mfAmount, mpCurrentComposite->GetCurrentFrameTime());
 			if(mpImageTrailType->mpProgram)
 				mpImageTrailType->mpProgram->SetFloat(kVar_afAlpha, fAmount);
 		}
