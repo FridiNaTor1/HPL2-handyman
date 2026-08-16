@@ -28,6 +28,7 @@
 #include "graphics/GPUShader.h"
 #include "graphics/FrameBuffer.h"
 #include "graphics/PostEffect.h"
+#include "graphics/PostEffectLogicalExtentPolicy.h"
 #include "graphics/VertexBuffer.h"
 
 namespace hpl {
@@ -42,10 +43,14 @@ namespace hpl {
 	{
 		mpGraphics = apGraphics;
 		SetupRenderFunctions(mpGraphics->GetLowLevel());
+		mbLogicalExtentActive = false;
+		mvLogicalExtentSize = cVector2l(0, 0);
+		mvLogicalAllocationSize = cVector2l(0, 0);
 
 		cVector2l vSize = mpLowLevelGraphics->GetScreenSizeInt();
 		for(int i=0; i<2; ++i)
 		{
+			mpLogicalTempBuffer[i] = NULL;
 			mpFinalTempBuffer[i] = mpGraphics->GetTempFrameBuffer(vSize,ePixelFormat_RGBA,i);
 		}
 	}
@@ -66,6 +71,11 @@ namespace hpl {
 
 	void cPostEffectComposite::OnScreenSizeChanged()
 	{
+		mbLogicalExtentActive = false;
+		mvLogicalExtentSize = cVector2l(0, 0);
+		mvLogicalAllocationSize = cVector2l(0, 0);
+		mpLogicalTempBuffer[0] = NULL;
+		mpLogicalTempBuffer[1] = NULL;
 		SetupRenderFunctions(mpGraphics->GetLowLevel());
 
 		const cVector2l vSize = mpLowLevelGraphics->GetScreenSizeInt();
@@ -88,8 +98,10 @@ namespace hpl {
 			avInputTextureSize, apRenderTarget);
 
 		////////////////////////////////
-		//Iterate post effects and find the last one.
+		//Iterate post effects, find the last one and verify that every active
+		//effect explicitly supports fixed-allocation logical-extent rendering.
 		iPostEffect *pLastEffect = NULL;
+		bool bAllEffectsSupportLogicalExtent = true;
 		tPostEffectMapIt it = m_mapPostEffects.begin();
         for(; it!= m_mapPostEffects.end(); ++it)
 		{
@@ -97,13 +109,64 @@ namespace hpl {
 			if(pPostEffect->IsActive()==false) continue;
 			
 			pLastEffect = pPostEffect;
+			if(pPostEffect->SupportsLogicalPostEffectExtent() == false)
+				bAllEffectsSupportLogicalExtent = false;
 		}
+
+		const cVector2l vDrawableSize =
+			mpLowLevelGraphics->GetScreenSizeInt();
+		const cVector2l vOutputBufferSize = apRenderTarget->mpFrameBuffer
+			? apRenderTarget->mpFrameBuffer->GetSize() : vDrawableSize;
+		cVector2l vOutputSize = apRenderTarget->mvSize;
+		if(vOutputSize.x < 0) vOutputSize.x = vOutputBufferSize.x;
+		if(vOutputSize.y < 0) vOutputSize.y = vOutputBufferSize.y;
+
+		cPostEffectLogicalExtentInputs logicalInputs;
+#if defined(__ANDROID__)
+		logicalInputs.mbMobile = true;
+#else
+		logicalInputs.mbMobile = false;
+#endif
+		logicalInputs.mbFullDrawableTarget =
+			apRenderTarget->mvPos == cVector2l(0, 0) &&
+			vOutputSize == vDrawableSize &&
+			vOutputBufferSize == vDrawableSize;
+		logicalInputs.mbAllEffectsCompatible =
+			pLastEffect != NULL && bAllEffectsSupportLogicalExtent;
+		logicalInputs.mbTextureOriginTop = mpLowLevelGraphics->GetCaps(
+			eGraphicCaps_RenderTargetTextureYOriginTop) != 0;
+		logicalInputs.mvActiveInputSize = avInputTextureSize;
+		logicalInputs.mvInputAllocationSize = apInputTexture
+			? apInputTexture->GetSizeInt2D() : cVector2l(0, 0);
+		logicalInputs.mvDrawableSize = vDrawableSize;
+
+		bool bUseLogicalExtent = apInputTexture != NULL &&
+			PostEffectShouldUseLogicalExtent(logicalInputs);
+		if(bUseLogicalExtent)
+		{
+			bUseLogicalExtent = EnsureLogicalTempBuffers(
+				logicalInputs.mvInputAllocationSize);
+			for(it = m_mapPostEffects.begin(); bUseLogicalExtent &&
+				it != m_mapPostEffects.end(); ++it)
+			{
+				iPostEffect *pPostEffect = it->second;
+				if(pPostEffect->IsActive() == false) continue;
+				bUseLogicalExtent = pPostEffect->PrepareLogicalPostEffectExtent(
+					avInputTextureSize,
+					logicalInputs.mvInputAllocationSize);
+			}
+		}
+		mbLogicalExtentActive = bUseLogicalExtent;
+		mvLogicalExtentSize = bUseLogicalExtent
+			? avInputTextureSize : mvRenderTargetSize;
+		mvLogicalAllocationSize = bUseLogicalExtent
+			? logicalInputs.mvInputAllocationSize : cVector2l(0, 0);
 
 		////////////////////////////////
 		//Iterate post effects and render them
 		int lCurrentTempBuffer =0;
 		iTexture *pInputTex = apInputTexture;
-		if(apInputTexture &&
+		if(!bUseLogicalExtent && apInputTexture &&
 			(avInputTextureSize != apInputTexture->GetSizeInt2D() ||
 			 avInputTextureSize != mvRenderTargetSize))
 		{
@@ -172,14 +235,22 @@ namespace hpl {
 		
 			bool bLastEffect = pPostEffect == pLastEffect;
 
-			pInputTex = pPostEffect->Render(this,pInputTex,mpFinalTempBuffer[lCurrentTempBuffer] ,bLastEffect);
+			iFrameBuffer *pTempBuffer = bUseLogicalExtent
+				? mpLogicalTempBuffer[lCurrentTempBuffer]
+				: mpFinalTempBuffer[lCurrentTempBuffer];
+			pInputTex = pPostEffect->Render(this, pInputTex, pTempBuffer,
+				bLastEffect);
 
 			lCurrentTempBuffer = lCurrentTempBuffer==0 ? 1 : 0;
 		}
 
+		if(bUseLogicalExtent && pInputTex)
+			CopyLogicalBufferToOutput(pInputTex);
+
 		///////////////////////////////
 		// Reset rendering stuff
 		EndRendering();
+		mbLogicalExtentActive = false;
 	}
 
 	//-----------------------------------------------------------------------
@@ -210,12 +281,105 @@ namespace hpl {
 
 		return bActiveEffect;
 	}
+
+	//-----------------------------------------------------------------------
+
+	void cPostEffectComposite::SetPostEffectFrameBuffer(
+		iFrameBuffer *apFrameBuffer)
+	{
+		if(mbLogicalExtentActive)
+		{
+			if(apFrameBuffer == NULL) return;
+			const cVector2l vActiveSize = GetPostEffectTextureActiveSize(
+				apFrameBuffer->GetSize());
+			if(vActiveSize.x <= 0 || vActiveSize.y <= 0) return;
+			SetFrameBufferViewport(apFrameBuffer, cVector2l(0, 0),
+				vActiveSize, false);
+			return;
+		}
+
+		SetFrameBuffer(apFrameBuffer, true);
+	}
+
+	//-----------------------------------------------------------------------
+
+	cVector2l cPostEffectComposite::GetPostEffectTextureActiveSize(
+		const cVector2l& avTextureAllocationSize) const
+	{
+		if(!mbLogicalExtentActive) return avTextureAllocationSize;
+		return PostEffectScaledExtent(mvLogicalExtentSize,
+			mvLogicalAllocationSize, avTextureAllocationSize);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cPostEffectComposite::GetPostEffectTextureSourceRect(
+		iTexture *apTexture, cVector2f& avMin, cVector2f& avMax,
+		bool abClampToTexelCenters) const
+	{
+		avMin = cVector2f(0, 0);
+		avMax = apTexture ? apTexture->GetSizeFloat2D() : cVector2f(0, 0);
+		if(!mbLogicalExtentActive || apTexture == NULL) return;
+
+		const cVector2l vAllocationSize = apTexture->GetSizeInt2D();
+		const cVector2l vActiveSize = GetPostEffectTextureActiveSize(
+			vAllocationSize);
+		const cPostEffectSourceRect source = abClampToTexelCenters
+			? PostEffectActiveSourceRectClamped(vActiveSize, vAllocationSize,
+				true)
+			: PostEffectActiveSourceRect(vActiveSize, vAllocationSize, true);
+		avMin = source.mvMin;
+		avMax = source.mvMax;
+	}
 	
 	//-----------------------------------------------------------------------
 
 	//////////////////////////////////////////////////////////////////////////
 	// PRIVATE METHODS
 	//////////////////////////////////////////////////////////////////////////
+
+	//-----------------------------------------------------------------------
+
+	bool cPostEffectComposite::EnsureLogicalTempBuffers(
+		const cVector2l& avAllocationSize)
+	{
+		if(avAllocationSize.x <= 0 || avAllocationSize.y <= 0) return false;
+		if(mvLogicalAllocationSize == avAllocationSize &&
+			mpLogicalTempBuffer[0] && mpLogicalTempBuffer[1])
+			return true;
+
+		iFrameBuffer *pBuffers[2] = {NULL, NULL};
+		for(int i=0; i<2; ++i)
+		{
+			pBuffers[i] = mpGraphics->GetTempFrameBuffer(avAllocationSize,
+				ePixelFormat_RGBA, i);
+			if(pBuffers[i] == NULL) return false;
+		}
+
+		mpLogicalTempBuffer[0] = pBuffers[0];
+		mpLogicalTempBuffer[1] = pBuffers[1];
+		mvLogicalAllocationSize = avAllocationSize;
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cPostEffectComposite::CopyLogicalBufferToOutput(
+		iTexture *apOutputTexture)
+	{
+		SetFlatProjection();
+		SetBlendMode(eMaterialBlendMode_None);
+		SetChannelMode(eMaterialChannelMode_RGBA);
+		SetFrameBuffer(mpCurrentRenderTarget->mpFrameBuffer, true);
+		SetProgram(NULL);
+		SetTexture(0, apOutputTexture);
+		SetTextureRange(NULL, 1);
+
+		cVector2f vMinUv, vMaxUv;
+		GetPostEffectTextureSourceRect(apOutputTexture, vMinUv, vMaxUv,
+			true);
+		DrawQuad(0, 1, vMinUv, vMaxUv, true);
+	}
 
 	//-----------------------------------------------------------------------
 	

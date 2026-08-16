@@ -714,6 +714,7 @@ namespace hpl {
 				glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS_EXT, &lMax);
 				return lMax;
 			}
+		case eGraphicCaps_NonBlockingOcclusionQueries:	return 1;
 		}
 		return 0;
 	}

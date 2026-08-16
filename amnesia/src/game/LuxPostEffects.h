@@ -86,6 +86,7 @@ public:
 	~cLuxPostEffect_Ultrawide();
 
 	bool IsReady() const { return mpProgram != NULL; }
+	bool SupportsLogicalPostEffectExtent() const { return true; }
 
 private:
 	iTexture* RenderEffect(iTexture *apInputTexture, iFrameBuffer *apFinalTempBuffer);

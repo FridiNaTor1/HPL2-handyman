@@ -28,7 +28,7 @@ public final class AmnesiaActivity extends SDLActivity implements SensorEventLis
         SurfaceHolder.Callback {
     private static final String TAG = "AmnesiaLean";
     private static final String FRAME_PACING_TAG = "AmnesiaFramePacing";
-    private static final float PREFERRED_GAME_FRAME_RATE_HZ = 60.0f;
+    private static final float NO_PREFERRED_FRAME_RATE_HZ = 0.0f;
     private static final int LEAN_SENSOR_NONE = 0;
     private static final int LEAN_SENSOR_GRAVITY = 1;
     private static final int LEAN_SENSOR_ACCELEROMETER = 2;
@@ -56,7 +56,7 @@ public final class AmnesiaActivity extends SDLActivity implements SensorEventLis
         super.onCreate(savedInstanceState);
         if (mSurface != null) {
             mSurface.getHolder().addCallback(this);
-            applyPreferredFrameRate(mSurface.getHolder());
+            clearPreferredFrameRate(mSurface.getHolder());
         }
         new File(getFilesDir(), "game").mkdirs();
         File externalFiles = getExternalFilesDir(null);
@@ -72,7 +72,7 @@ public final class AmnesiaActivity extends SDLActivity implements SensorEventLis
     protected void onResume() {
         super.onResume();
         startLeanSensor();
-        applyPreferredFrameRate();
+        clearPreferredFrameRate();
     }
 
     @Override
@@ -94,18 +94,18 @@ public final class AmnesiaActivity extends SDLActivity implements SensorEventLis
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             enterImmersiveMode();
-            applyPreferredFrameRate();
+            clearPreferredFrameRate();
         }
     }
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
-        applyPreferredFrameRate(holder);
+        clearPreferredFrameRate(holder);
     }
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-        applyPreferredFrameRate(holder);
+        clearPreferredFrameRate(holder);
     }
 
     @Override
@@ -343,29 +343,29 @@ public final class AmnesiaActivity extends SDLActivity implements SensorEventLis
             WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
     }
 
-    private void applyPreferredFrameRate() {
+    private void clearPreferredFrameRate() {
         if (mSurface != null) {
-            applyPreferredFrameRate(mSurface.getHolder());
+            clearPreferredFrameRate(mSurface.getHolder());
         }
     }
 
-    private void applyPreferredFrameRate(SurfaceHolder holder) {
+    private void clearPreferredFrameRate(SurfaceHolder holder) {
         Surface surface = holder.getSurface();
         if (surface == null || !surface.isValid()) {
             return;
         }
 
         try {
-            // DEFAULT is appropriate for rendered content whose delivery can
-            // vary under load. Seamless-only avoids a visible display-mode blink.
+            // Zero clears the old 60 Hz preference and lets Android choose the
+            // display refresh rate. It does not throttle an uncapped renderer.
             surface.setFrameRate(
-                PREFERRED_GAME_FRAME_RATE_HZ,
+                NO_PREFERRED_FRAME_RATE_HZ,
                 Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
                 Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
         } catch (IllegalArgumentException | IllegalStateException exception) {
             // Surface recreation can race lifecycle callbacks on some vendors;
             // surfaceCreated/onResume will try again for the replacement.
-            Log.w(FRAME_PACING_TAG, "Could not request the preferred frame rate", exception);
+            Log.w(FRAME_PACING_TAG, "Could not clear the preferred frame rate", exception);
         }
     }
 }

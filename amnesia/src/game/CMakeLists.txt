@@ -179,6 +179,13 @@ target_include_directories(LuxMainMenuMobilePolicyTest PRIVATE
 	${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME LuxMainMenuMobilePolicyTest COMMAND LuxMainMenuMobilePolicyTest)
 
+add_executable(LuxAndroidGraphicsPresetPolicyTest EXCLUDE_FROM_ALL
+	tests/LuxAndroidGraphicsPresetPolicyTest.cpp)
+target_include_directories(LuxAndroidGraphicsPresetPolicyTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME LuxAndroidGraphicsPresetPolicyTest
+	COMMAND LuxAndroidGraphicsPresetPolicyTest)
+
 add_executable(LuxPerformanceOverlayPolicyTest EXCLUDE_FROM_ALL
 	tests/LuxPerformanceOverlayPolicyTest.cpp)
 target_include_directories(LuxPerformanceOverlayPolicyTest PRIVATE

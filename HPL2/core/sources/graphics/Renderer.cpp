@@ -263,7 +263,16 @@ namespace hpl {
 		cOcclusionQueryObject *pObject = mvOcclusionObjectPool[mlCurrentOcclusionObject];
 
 		pObject->mlCustomID = alCustomIndex;
-		pObject->mpQuery = apRenderer->GetOcclusionQuery();
+		const bool bCanQueryWithoutBlocking =
+			apRenderer->mpLowLevelGraphics->GetCaps(
+				eGraphicCaps_NonBlockingOcclusionQueries) != 0;
+		pObject->mpQuery = bCanQueryWithoutBlocking
+			? apRenderer->GetOcclusionQuery() : NULL;
+		// Custom queries currently back halo visibility. If this backend cannot
+		// consume their same-frame result without a GPU stall, fail the pair closed
+		// (0 visible / 0 maximum). The billboard path then suppresses the halo
+		// instead of drawing it through walls and other occluders.
+		pObject->mlSampleResults = 0;
 		pObject->mpVtxBuffer = apVtxBuffer;
 		pObject->mpMatrix = apMatrix;
 		pObject->mbDepthTest = abDepthTest;
@@ -791,7 +800,9 @@ namespace hpl {
 	bool iRenderer::ShadowMapNeedsUpdate(iLight *apLight, cShadowMapData *apShadowData)
 	{
 		//Occlusion culling must always be updated!
-		if(apLight->GetOcclusionCullShadowCasters()) return true;
+		if(apLight->GetOcclusionCullShadowCasters() &&
+		   mpLowLevelGraphics->GetCaps(
+			   eGraphicCaps_NonBlockingOcclusionQueries) != 0) return true;
 
 		cShadowMapLightCache& cacheData = apShadowData->mCache;
 		
@@ -1741,7 +1752,9 @@ namespace hpl {
 
 		/////////////////////////
 		// If culling by occlusion, skip rest of function
-		if(apLight->GetOcclusionCullShadowCasters())
+		if(apLight->GetOcclusionCullShadowCasters() &&
+		   mpLowLevelGraphics->GetCaps(
+			   eGraphicCaps_NonBlockingOcclusionQueries) != 0)
 		{
 			//mvShadowCasters.resize(0); //Debug reasons only, remove later!
 			return true;
@@ -1866,7 +1879,9 @@ namespace hpl {
 		
 		/////////////////////////
 		// Render the shadow casters
-		if(apLight->GetOcclusionCullShadowCasters())
+		if(apLight->GetOcclusionCullShadowCasters() &&
+		   mpLowLevelGraphics->GetCaps(
+			   eGraphicCaps_NonBlockingOcclusionQueries) != 0)
 		{
 			gpTempLightFrustum = pLightFrustum;
 			CheckForVisibleObjectsAddToListAndRenderZ(	apLight->GetVisibleNodeTracker(),
@@ -1933,6 +1948,11 @@ namespace hpl {
 			iRenderable *pObject = objIt.Next();
 			pObject->AssignOcclusionQuery(this);
 		}
+
+		// The assigned objects above retain fail-closed cached results, allowing
+		// their normal retrieval path to suppress halos without query draws.
+		if(mpLowLevelGraphics->GetCaps(
+			eGraphicCaps_NonBlockingOcclusionQueries) == 0) return;
 
 		/////////////////////////////////////
 		//If no queries added, then skip any rendering

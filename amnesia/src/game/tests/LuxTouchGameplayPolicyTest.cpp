@@ -25,13 +25,33 @@ namespace
 
 int main()
 {
+	const cLuxTouchHudLayout move =
+		LuxTouchGetHudLayout(eLuxTouchHudControl_Move);
+	if(!Expect(NearlyEqual(LuxTouchRunEnterForwardPull(),
+		move.mfVisualRadius / move.mfHitRadius),
+		"reaching the visible movement ring must enter Run")) return 1;
+	if(!Expect(LuxTouchRunExitForwardPull() <
+		LuxTouchRunEnterForwardPull(),
+		"Run must have a non-empty hysteresis band")) return 1;
+
 	bool bRunning = false;
+	if(!Expect(!LuxTouchUpdateRunState(bRunning, true,
+		-LuxTouchRunEnterForwardPull() + 0.001f),
+		"a pull inside the visible ring must remain walking")) return 1;
 	bRunning = LuxTouchUpdateRunState(bRunning, true,
 		-LuxTouchRunEnterForwardPull());
 	if(!Expect(bRunning, "outer forward pull must enter Run")) return 1;
 
-	bRunning = LuxTouchUpdateRunState(bRunning, true, -0.60f);
+	const float fHysteresisPull = (LuxTouchRunEnterForwardPull() +
+		LuxTouchRunExitForwardPull()) * 0.5f;
+	if(!Expect(!LuxTouchUpdateRunState(false, true, -fHysteresisPull),
+		"the hysteresis band must not enter Run from walking")) return 1;
+	bRunning = LuxTouchUpdateRunState(bRunning, true, -fHysteresisPull);
 	if(!Expect(bRunning, "Run must survive movement inside the hysteresis band"))
+		return 1;
+	bRunning = LuxTouchUpdateRunState(bRunning, true,
+		-LuxTouchRunExitForwardPull() - 0.001f);
+	if(!Expect(bRunning, "Run must remain active just above its exit threshold"))
 		return 1;
 	bRunning = LuxTouchUpdateRunState(bRunning, true,
 		-LuxTouchRunExitForwardPull());

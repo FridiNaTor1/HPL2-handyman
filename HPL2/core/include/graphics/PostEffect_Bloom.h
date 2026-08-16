@@ -25,6 +25,10 @@
 namespace hpl {
 
 	//------------------------------------------
+
+	class iGpuShader;
+
+	//------------------------------------------
 	
 	class cPostEffectParams_Bloom : public iPostEffectParams
 	{
@@ -57,6 +61,9 @@ namespace hpl {
 	private:
 		iGpuProgram *mpBlurProgram[2];
 		iGpuProgram *mpBloomProgram;
+		iGpuProgram *mpLogicalBlurProgram;
+		iGpuShader *mpLogicalBlurVertexShader;
+		iGpuShader *mpLogicalBlurFragmentShader;
 	};
 	
 	//------------------------------------------
@@ -67,6 +74,9 @@ namespace hpl {
 		cPostEffect_Bloom(cGraphics *apGraphics,cResources *apResources, iPostEffectType *apType);
 		~cPostEffect_Bloom();
 		void OnScreenSizeChanged();
+		bool SupportsLogicalPostEffectExtent() const;
+		bool PrepareLogicalPostEffectExtent(const cVector2l& avActiveSize,
+			const cVector2l& avAllocationSize);
 
 	private:
 		void OnSetParams();
@@ -75,9 +85,16 @@ namespace hpl {
 		iTexture* RenderEffect(iTexture *apInputTexture, iFrameBuffer *apFinalTempBuffer);
 
 		void RenderBlur(iTexture *apInputTex);
+		bool EnsureLogicalBlurBuffers(const cVector2l& avAllocationSize);
+		iFrameBuffer *GetActiveBlurBuffer(int alIndex) const;
+		iTexture *GetActiveBlurTexture(int alIndex) const;
+		iGpuProgram *GetActiveBlurProgram(int alIndex) const;
 
 		iFrameBuffer *mpBlurBuffer[2];
 		iTexture *mpBlurTexture[2];
+		iFrameBuffer *mpLogicalBlurBuffer[2];
+		iTexture *mpLogicalBlurTexture[2];
+		cVector2l mvLogicalBlurAllocationSize;
 		
 		cPostEffectType_Bloom *mpBloomType;
 

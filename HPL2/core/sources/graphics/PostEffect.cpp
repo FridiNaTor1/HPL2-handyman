@@ -94,7 +94,8 @@ namespace hpl {
 		
 		//////////////////////////
 		// If last effect and final frame buffer has not been called, copy o rendertarget
-		if(mbIsLastEffect && mbFinalFrameBufferUsed == false)
+		if(mbIsLastEffect && mbFinalFrameBufferUsed == false &&
+			mpCurrentComposite->IsRenderingLogicalExtent() == false)
 		{
 			mpCurrentComposite->SetProgram(NULL);
 			mpCurrentComposite->SetBlendMode(eMaterialBlendMode_None);
@@ -149,6 +150,13 @@ namespace hpl {
 	void iPostEffect::SetFinalFrameBuffer(iFrameBuffer *apOutputBuffer)
 	{
 		mbFinalFrameBufferUsed = true;
+		if(mpCurrentComposite->IsRenderingLogicalExtent())
+		{
+			// The composite performs the only native-size resolve after every
+			// compatible effect has finished at the deferred logical extent.
+			mpCurrentComposite->SetPostEffectFrameBuffer(apOutputBuffer);
+			return;
+		}
 
 		///////////////////////
 		// Set the frame buffer
@@ -184,6 +192,12 @@ namespace hpl {
 
 	void iPostEffect::SetFrameBuffer(iFrameBuffer *apFrameBuffer)
 	{
+		if(mpCurrentComposite->IsRenderingLogicalExtent())
+		{
+			mpCurrentComposite->SetPostEffectFrameBuffer(apFrameBuffer);
+			return;
+		}
+
 		iTexture *pTex = apFrameBuffer->GetColorBuffer(0)->ToTexture();
 
 		/////////////////////
@@ -211,6 +225,15 @@ namespace hpl {
 
 	void iPostEffect::DrawQuad(const cVector3f& avPos,  const cVector2f& avSize, iTexture *apTexture, bool abFlipY)
 	{
+		if(mpCurrentComposite->IsRenderingLogicalExtent())
+		{
+			cVector2f vMin, vMax;
+			mpCurrentComposite->GetPostEffectTextureSourceRect(apTexture,
+				vMin, vMax, false);
+			mpCurrentComposite->DrawQuad(avPos, avSize, vMin, vMax, abFlipY);
+			return;
+		}
+
 		cVector2f vTexSize = apTexture->GetSizeFloat2D();
 		cVector2f vUvPos, vUvSize;
 		GetTextureUvPosAndSize(vTexSize,vUvPos,vUvSize);
@@ -226,6 +249,19 @@ namespace hpl {
 	void iPostEffect::DrawQuad(	const cVector3f& avPos,  const cVector2f& avSize, iTexture *apTexture0, iTexture *apTexture1, 
 								bool abFlipY0,bool abFlipY1)
 	{
+		if(mpCurrentComposite->IsRenderingLogicalExtent())
+		{
+			cVector2f vTexMin[2], vTexMax[2];
+			mpCurrentComposite->GetPostEffectTextureSourceRect(apTexture0,
+				vTexMin[0], vTexMax[0], true);
+			mpCurrentComposite->GetPostEffectTextureSourceRect(apTexture1,
+				vTexMin[1], vTexMax[1], false);
+			mpCurrentComposite->DrawQuad(avPos, avSize,
+				vTexMin[0], vTexMax[0], vTexMin[1], vTexMax[1],
+				abFlipY0, abFlipY1);
+			return;
+		}
+
 		cVector2f vTexSize[2] = {apTexture0->GetSizeFloat2D(), apTexture1->GetSizeFloat2D()};
 		cVector2f vTexMin[2], vTexMax[2];
 		

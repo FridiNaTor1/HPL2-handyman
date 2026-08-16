@@ -303,6 +303,11 @@ namespace hpl {
 	bool cRendererDeferred::LoadData()
 	{
 		MarkDeferredAllocationsForFullClear();
+		if(mpLowLevelGraphics->GetCaps(
+			eGraphicCaps_NonBlockingOcclusionQueries) == 0)
+		{
+			Log("Renderer visibility: frustum-only; synchronous GPU occlusion queries disabled.\n");
+		}
 		cVector2l vRelfectionSize = cVector2l(
 			std::max(1, mvAllocatedScreenSize.x/mlReflectionSizeDiv),
 			std::max(1, mvAllocatedScreenSize.y/mlReflectionSizeDiv));
@@ -411,6 +416,13 @@ namespace hpl {
 		//Create Refraction texture
 		mpRefractionTexture = mpGraphics->GetTempFrameBuffer(mvAllocatedScreenSize,ePixelFormat_RGBA,0)->GetColorBuffer(0)->ToTexture();
 		mpRefractionTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
+#if defined(__ANDROID__)
+		// The Android post chain reuses the maximum-size temp pair while drawing
+		// only its current logical viewport. Allocate the second half during map
+		// setup so the first visible frame never pays a GPU-resource warmup hitch.
+		mpGraphics->GetTempFrameBuffer(mvAllocatedScreenSize,
+			ePixelFormat_RGBA, 1);
+#endif
 
 		////////////////////////////////////
 		//Create Reflection texture
@@ -995,6 +1007,16 @@ namespace hpl {
 	{
 		//Set up variables used in rendering later on.
 		SetupRenderVariables();
+
+		// CHC assumes FetchResults is only an availability check. Vulkan cannot
+		// expose a query recorded in the current command stream without submitting
+		// and waiting, which otherwise serializes the frame once per hierarchy
+		// node. Keep the existing frustum-culling path and conservative custom
+		// query fallback on backends where that contract cannot be honored.
+		const bool bUseOcclusionCulling =
+			mpCurrentSettings->mbUseOcclusionCulling &&
+			mpLowLevelGraphics->GetCaps(
+				eGraphicCaps_NonBlockingOcclusionQueries) != 0;
 		
 		//Set up the frame buffers needed for G-buffer
 		SetupGBuffer();
@@ -1005,7 +1027,7 @@ namespace hpl {
 		
 		///////////////////////////
 		//Occlusion testing
-		if(mpCurrentSettings->mbUseOcclusionCulling)
+		if(bUseOcclusionCulling)
 		{
 			CheckForVisibleObjectsAddToListAndRenderZ(	mpCurrentSettings->mpVisibleNodeTracker,eObjectVariabilityFlag_All, lVisibleFlags, 
 														true, NULL);
@@ -1084,7 +1106,9 @@ namespace hpl {
 
 		RunCallback(eRendererMessage_PostTranslucent);
 
-		if(mbOcclusionTestLargeLights)
+		if(mbOcclusionTestLargeLights &&
+		   mpLowLevelGraphics->GetCaps(
+			   eGraphicCaps_NonBlockingOcclusionQueries) != 0)
 			RetrieveAllLightOcclusionPair(false); //false = we do not stop and wait.
 
 		//Debug for testing reflection!
@@ -1830,10 +1854,18 @@ namespace hpl {
 
 	void cRendererDeferred::SetupLightsAndRenderQueries()
 	{
+		const bool bCanUseLargeLightOcclusionQueries =
+			mbOcclusionTestLargeLights &&
+			mpLowLevelGraphics->GetCaps(
+				eGraphicCaps_NonBlockingOcclusionQueries) != 0;
+		const bool bRenderLargeLightVisibilityQueries =
+			bCanUseLargeLightOcclusionQueries &&
+			mpCurrentSettings->mbUseOcclusionCulling;
+
 		//////////////////////////
 		// Check query results from last frame and clear list.
 		tLightSet setPrevVisibleLights;
-		if(mbOcclusionTestLargeLights)
+		if(bCanUseLargeLightOcclusionQueries)
 		{
 			for(size_t i=0; i<mpCurrentSettings->mvLightOcclusionPairs.size(); ++i)
 			{
@@ -1998,7 +2030,7 @@ namespace hpl {
 			// Render Query
 			
 			//If not doing occlusion testing on large light, might as well just skip here
-			if(mbOcclusionTestLargeLights==false || mpCurrentSettings->mbUseOcclusionCulling==false) continue;
+			if(bRenderLargeLightVisibilityQueries==false) continue;
 
 			// If inside near plane or too small on screen skip queries
 			if(pLightData->mbInsideNearPlane || pLightData->mlArea < mlMinLargeLightArea) continue;
@@ -2024,7 +2056,7 @@ namespace hpl {
 			pLightData->mpQuery->End();
 		}
 
-		if(mbOcclusionTestLargeLights) 
+		if(bRenderLargeLightVisibilityQueries)
 		{
 			mpLowLevelGraphics->FlushRendering();
 		}
@@ -2355,6 +2387,10 @@ namespace hpl {
 	{
 		if(mvSortedLights[eDeferredLightList_StencilFront_RenderBack].empty()) return;
 		if(mbLog) Log("---\nRendering Lights StencilFront_RenderBack Begin\n");
+		const bool bUseLargeLightOcclusionQueries =
+			mbOcclusionTestLargeLights &&
+			mpLowLevelGraphics->GetCaps(
+				eGraphicCaps_NonBlockingOcclusionQueries) != 0;
 
 		//Check if stencil is dirty
 		if(mbStencilNeedClearing)
@@ -2468,7 +2504,7 @@ namespace hpl {
 				//Draw the light
 				////////////////////////
 				// If lights are occlusion tested, render a query with the front and push back into Light-Occlusion pair vector
-				if(mbOcclusionTestLargeLights)
+				if(bUseLargeLightOcclusionQueries)
 				{
 					cLightOcclusionPair loPair;
 					loPair.mpLight = pLight;
@@ -3168,7 +3204,9 @@ namespace hpl {
 				//Retrieve all occlusion queries before rendering new scene. 
 				//  Otherwise it will lead to problems on some cards.
 				WaitAndRetrieveAllOcclusionQueries();	//Queires for halos and such
-				if(mbOcclusionTestLargeLights)
+				if(mbOcclusionTestLargeLights &&
+				   mpLowLevelGraphics->GetCaps(
+					   eGraphicCaps_NonBlockingOcclusionQueries) != 0)
 					RetrieveAllLightOcclusionPair(false);	//Queries for light visibility (false = no stop and wait!)
 
 				///////////////////////////////////

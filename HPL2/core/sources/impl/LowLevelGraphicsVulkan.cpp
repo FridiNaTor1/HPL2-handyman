@@ -1581,6 +1581,11 @@ namespace hpl {
 
 	int cLowLevelGraphicsVulkan::GetCaps(eGraphicCaps aType)
 	{
+		// HPL consumes occlusion results while it is still recording the frame.
+		// Vulkan cannot make those results visible without a submit/wait; answer
+		// this backend-constant capability before querying physical-device state.
+		if(aType == eGraphicCaps_NonBlockingOcclusionQueries) return 0;
+
 		VkPhysicalDeviceProperties properties;
 		vkGetPhysicalDeviceProperties(GetVulkanPhysicalDevice(), &properties);
 		VkPhysicalDeviceFeatures features;

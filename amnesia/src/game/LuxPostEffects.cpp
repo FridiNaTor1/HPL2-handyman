@@ -37,6 +37,7 @@
 #define kVar_afUltrawideTangentHalfHorizontal	6
 #define kVar_avUltrawideTextureSize			7
 #define kVar_afUltrawideDistance				8
+#define kVar_afUltrawideClampToActiveExtent	9
 
 //-----------------------------------------------------------------------
 
@@ -179,6 +180,7 @@ cLuxPostEffect_Ultrawide::cLuxPostEffect_Ultrawide(cGraphics *apGraphics,
 		"uniform float afTangentHalfHorizontal;\n"
 		"uniform float afDistance;\n"
 		"uniform vec2 avTextureSize;\n"
+		"uniform float afClampToActiveExtent;\n"
 		"void main()\n"
 		"{\n"
 		"\tvec2 vTexCoord = gl_TexCoord[0].xy;\n"
@@ -210,6 +212,11 @@ cLuxPostEffect_Ultrawide::cLuxPostEffect_Ultrawide(cGraphics *apGraphics,
 		"\t\tmax(fVerticalScale, 1.0), -1.0, 1.0);\n"
 		"\tvTexCoord.x = (fSourceX * 0.5 + 0.5) * avTextureSize.x;\n"
 		"\tvTexCoord.y = (fSourceY * 0.5 + 0.5) * avTextureSize.y;\n"
+		"\tif(afClampToActiveExtent > 0.5)\n"
+		"\t{\n"
+		"\t\tvec2 vMaxCoord = max(avTextureSize - vec2(0.5), vec2(0.5));\n"
+		"\t\tvTexCoord = clamp(vTexCoord, vec2(0.5), vMaxCoord);\n"
+		"\t}\n"
 		"\tgl_FragColor = texture2DRect(diffuseMap, vTexCoord);\n"
 		"}\n";
 
@@ -243,6 +250,8 @@ cLuxPostEffect_Ultrawide::cLuxPostEffect_Ultrawide(cGraphics *apGraphics,
 		kVar_afUltrawideTangentHalfHorizontal);
 	mpProgram->GetVariableAsId("avTextureSize", kVar_avUltrawideTextureSize);
 	mpProgram->GetVariableAsId("afDistance", kVar_afUltrawideDistance);
+	mpProgram->GetVariableAsId("afClampToActiveExtent",
+		kVar_afUltrawideClampToActiveExtent);
 }
 
 //-----------------------------------------------------------------------
@@ -280,8 +289,16 @@ iTexture* cLuxPostEffect_Ultrawide::RenderEffect(iTexture *apInputTexture,
 		mpProgram->SetFloat(kVar_afUltrawideDistance,
 			LuxCalcUltrawidePaniniDistance(fAspect,
 				fTangentHalfHorizontal));
+		const bool bLogicalExtent =
+			mpCurrentComposite->IsRenderingLogicalExtent();
+		const cVector2l vTextureSize = bLogicalExtent
+			? mpCurrentComposite->GetPostEffectTextureActiveSize(
+				apInputTexture->GetSizeInt2D())
+			: apInputTexture->GetSizeInt2D();
 		mpProgram->SetVec2f(kVar_avUltrawideTextureSize,
-			apInputTexture->GetSizeFloat2D());
+			(float)vTextureSize.x, (float)vTextureSize.y);
+		mpProgram->SetFloat(kVar_afUltrawideClampToActiveExtent,
+			bLogicalExtent ? 1.0f : 0.0f);
 	}
 
 	DrawQuad(0, 1, apInputTexture, true);

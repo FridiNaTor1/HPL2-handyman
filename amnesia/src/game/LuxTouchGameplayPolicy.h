@@ -62,14 +62,22 @@ inline cLuxTouchHudLayout LuxTouchGetHudLayout(eLuxTouchHudControl aControl)
 
 inline float LuxTouchRunEnterForwardPull()
 {
-	// A full 45-degree forward diagonal has a forward projection of about
-	// 0.707, so this still permits diagonal sprinting while excluding strafe.
-	return 0.66f;
+	// Movement is normalized over the larger acquisition radius, while the
+	// player sees the smaller ring. Reaching the visible ring must therefore be
+	// enough to start running; requiring more made Run feel absent even though
+	// the hidden input range continued beyond the artwork.
+	const cLuxTouchHudLayout move =
+		LuxTouchGetHudLayout(eLuxTouchHudControl_Move);
+	return move.mfHitRadius > 0.0f
+		? move.mfVisualRadius / move.mfHitRadius : 1.0f;
 }
 
 inline float LuxTouchRunExitForwardPull()
 {
-	return 0.52f;
+	// A generous release band avoids toggling Run while a thumb rests around
+	// the ring boundary.
+	const float fExit = LuxTouchRunEnterForwardPull() - 0.12f;
+	return fExit > 0.0f ? fExit : 0.0f;
 }
 
 inline bool LuxTouchUpdateRunState(bool abWasRunning, bool abHasMoveFinger,

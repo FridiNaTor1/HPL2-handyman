@@ -112,6 +112,13 @@ namespace hpl {
 		virtual void Reset(){}
 		virtual void OnScreenSizeChanged(){}
 
+		// Logical-extent rendering is deliberately opt-in. Effects that keep
+		// screen-sized history, use native-pixel uniforms, or have unknown sample
+		// reach stay on the established native route.
+		virtual bool SupportsLogicalPostEffectExtent() const { return false; }
+		virtual bool PrepareLogicalPostEffectExtent(const cVector2l&,
+			const cVector2l&) { return true; }
+
 	protected:
 		virtual void OnSetActive(bool abX){}
 		virtual void OnSetParams()=0;

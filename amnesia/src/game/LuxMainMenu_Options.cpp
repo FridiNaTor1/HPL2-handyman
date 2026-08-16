@@ -30,6 +30,9 @@
 #include "LuxPlayer.h"
 #include "LuxHelpFuncs.h"
 #include "LuxMainMenuMobilePolicy.h"
+#if defined(__ANDROID__)
+#include "LuxAndroidGraphicsPresetPolicy.h"
+#endif
 
 //////////////////////////////////////////////////////////////////////////
 // HELPERS
@@ -132,6 +135,8 @@ cLuxMainMenu_Options::cLuxMainMenu_Options(cGuiSet *apGuiSet, cGuiSkin *apGuiSki
 	mbSettingInitialValues = false;
 
 	mbKeyConfigOpen = false;
+	mpChBVSync = NULL;
+	mpBToggleShowGfxOptions = NULL;
 }
 
 //-----------------------------------------------------------------------
@@ -429,16 +434,15 @@ void cLuxMainMenu_Options::AddGraphicsOptions(cWidgetTab* apTab)
 	mpDAdvancedGfxOptions->SetEnabled(false);
 	AddAdvancedGfxOptions(mpDAdvancedGfxOptions);
 
-	// Basic/Advanced toggle button
+	// Basic/Advanced toggle button. Android exposes the complete graphics state
+	// through presets, so there is no second hidden settings page to navigate to.
+#if !defined(__ANDROID__)
 	tWStringVec vToggleButtonStrings;
 	vToggleButtonStrings.push_back(kTranslate("OptionsMenu","AdvancedOptions"));
 	vToggleButtonStrings.push_back(kTranslate("OptionsMenu","BasicOptions"));
 
 	float fButtonWidth=0;
 	float fButtonHeight=25;
-#if defined(__ANDROID__)
-	fButtonHeight = LuxMainMenuMobileOptionsButtonHeight();
-#endif
 	mpBToggleShowGfxOptions = mpGuiSet->CreateWidgetButton(0, 
 														   cVector2f(0,fButtonHeight),
 														   vToggleButtonStrings[0],
@@ -465,10 +469,11 @@ void cLuxMainMenu_Options::AddGraphicsOptions(cWidgetTab* apTab)
 	mpChBRefraction->SetFocusNavigation(eUIArrow_Down, mpBToggleShowGfxOptions);
 
 	apTab->SetUserData(mpBToggleShowGfxOptions);
-#if defined(__ANDROID__)
-	apTab->GetTabLabel()->SetUserData(mpChBVSync);
-#else
 	apTab->GetTabLabel()->SetUserData(mpCBResolution);
+#else
+	mpSGamma->SetFocusNavigation(eUIArrow_Down, mpBOK);
+	apTab->SetUserData(mpSGamma);
+	apTab->GetTabLabel()->SetUserData(mpChBLimitFPS);
 #endif
 }
 
@@ -513,11 +518,8 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 		vPosInGroup = cVector3f(fBorderSize, fBorderSize, 0.1f);
 #endif
 
-#if defined(__ANDROID__)
-		const float fCheckY = 2.0f;
-#else
+#if !defined(__ANDROID__)
 		const float fCheckY = mpChBFullScreen->GetSize().y + 10;
-#endif
 		mpChBVSync = mpGuiSet->CreateWidgetCheckBox(vPosInGroup + cVector3f(0,fCheckY,0), 0, kTranslate("OptionsMenu","VSync"), pGroup);
 		SetUpInput(NULL, mpChBVSync, false, kTranslate("OptionsMenu","VSyncTip"));
 
@@ -527,6 +529,15 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 			_W("60 FPS limit"), pGroup);
 		SetUpInput(NULL, mpChBLimitFPS, false,
 			_W("Disable for high-refresh-rate and uncapped rendering."));
+#else
+		// Android presentation is controlled by the platform compositor. Do not
+		// create a redundant V-sync widget; the persisted value is forced off.
+		mpChBLimitFPS = mpGuiSet->CreateWidgetCheckBox(
+			vPosInGroup + cVector3f(0, 2, 0), 0,
+			_W("60 FPS limit"), pGroup);
+		SetUpInput(NULL, mpChBLimitFPS, false,
+			_W("Enable to cap rendering at 60 FPS."));
+#endif
 
 
 //		mpChBAdaptiveVSync = mpGuiSet->CreateWidgetCheckBox(vPosInGroup + cVector3f(mpChBVSync->GetSize().x+10,mpChBFullScreen->GetSize().y+10,0), 0, kTranslate("OptionsMenu","AdaptiveVSync"), pGroup);
@@ -537,16 +548,30 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 	vPos.y += pGroup->GetSize().y + 15;
 
 	/////////////////////////////////
-	// Texture Quality
+	// Texture quality on desktop; complete graphics presets on Android.
+#if defined(__ANDROID__)
+	pLabel = mpGuiSet->CreateWidgetLabel(vPos, -1, _W("Graphics Preset"), apDummy);
+	mpCBTextureSizeLevel = mpGuiSet->CreateWidgetComboBox(
+		pLabel->GetLocalPosition() + cVector3f(0,pLabel->GetSize().y + 5,0),
+		cVector2f(170, LuxMainMenuMobileOptionsButtonHeight()), _W(""), apDummy);
+	SetUpInput(pLabel, mpCBTextureSizeLevel, true,
+		_W("Selects a complete, performance-balanced graphics configuration."));
+	mpCBTextureSizeLevel->AddCallback(eGuiMessage_SelectionChange, this,
+		kGuiCallback(GraphicsPreset_OnChange));
+#else
 	pLabel = mpGuiSet->CreateWidgetLabel(vPos, -1, kTranslate("OptionsMenu","TexQuality"), apDummy);
 	mpCBTextureSizeLevel = mpGuiSet->CreateWidgetComboBox(pLabel->GetLocalPosition() + cVector3f(0,pLabel->GetSize().y +5,0), cVector2f(100,25), _W(""), apDummy);
 	SetUpInput(pLabel, mpCBTextureSizeLevel, true, kTranslate("OptionsMenu","TexQualityTip"));
+#endif
 
-	cMaterialManager* pMatMgr = gpBase->mpEngine->GetResources()->GetMaterialManager();
 	tWStringVec vTexQualityStrings;
 	vTexQualityStrings.push_back(kTranslate("OptionsMenu","Low"));
 	vTexQualityStrings.push_back(kTranslate("OptionsMenu","Medium"));
 	vTexQualityStrings.push_back(kTranslate("OptionsMenu","High"));
+#if defined(__ANDROID__)
+	vTexQualityStrings.push_back(_W("Ultra"));
+	vTexQualityStrings.push_back(_W("Ultra+"));
+#endif
 
 	mpCBTextureSizeLevel->ClearItems();
 	for(int i=0;i<(int)vTexQualityStrings.size();++i)
@@ -554,7 +579,11 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 
 	/////////////////////////////////
 	// Gamma
+#if defined(__ANDROID__)
+	vPos.x += 210;
+#else
 	vPos.x += 140;
+#endif
 
 	pLabel = mpGuiSet->CreateWidgetLabel(vPos, -1, kTranslate("OptionsMenu","Gamma"), apDummy);
 	{
@@ -583,12 +612,6 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 	}
 
 #if defined(__ANDROID__)
-	mpChBVSync->SetFocusNavigation(eUIArrow_Left, mpChBLimitFPS);
-	mpChBVSync->SetFocusNavigation(eUIArrow_Right, mpChBLimitFPS);
-	mpChBVSync->SetFocusNavigation(eUIArrow_Down, mpCBTextureSizeLevel);
-
-	mpChBLimitFPS->SetFocusNavigation(eUIArrow_Left, mpChBVSync);
-	mpChBLimitFPS->SetFocusNavigation(eUIArrow_Right, mpChBVSync);
 	mpChBLimitFPS->SetFocusNavigation(eUIArrow_Down, mpCBTextureSizeLevel);
 #else
 	mpCBResolution->SetFocusNavigation(eUIArrow_Down, mpCBTextureSizeLevel);
@@ -612,7 +635,7 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 //	mpChBAdaptiveVSync->SetFocusNavigation(eUIArrow_Down, mpCBTextureSizeLevel);
 
 #if defined(__ANDROID__)
-	mpCBTextureSizeLevel->SetFocusNavigation(eUIArrow_Up, mpChBVSync);
+	mpCBTextureSizeLevel->SetFocusNavigation(eUIArrow_Up, mpChBLimitFPS);
 #else
 	mpCBTextureSizeLevel->SetFocusNavigation(eUIArrow_Up, mpCBResolution);
 #endif
@@ -960,6 +983,39 @@ void cLuxMainMenu_Options::AddAdvancedGfxOptions(cWidgetDummy* apDummy)
 
 //-----------------------------------------------------------------------
 
+#if defined(__ANDROID__)
+void cLuxMainMenu_Options::SetAndroidGraphicsPresetWidgets(int alPreset)
+{
+	const cLuxAndroidGraphicsPresetSettings settings =
+		LuxAndroidGraphicsPresetSettings(
+			LuxAndroidGraphicsPresetFromIndex(alPreset));
+
+	mpCBTextureFilter->SetSelectedItem(settings.mlTextureFilter, true, false);
+	mpCBAnisotropy->SetSelectedItem(
+		GetIndexFromAnisotropy(settings.mfTextureAnisotropy), true, false);
+	mpCBParallaxQuality->SetSelectedItem(
+		settings.mbParallaxEnabled ? 1 : 0, true, false);
+	mpChBShadows->SetChecked(settings.mbShadowsActive, false);
+	mpCBShadowQuality->SetSelectedItem(settings.mlShadowQuality, true, false);
+	mpCBShadowRes->SetSelectedItem(settings.mlShadowResolution, true, false);
+	mpChBWorldReflection->SetChecked(settings.mbWorldReflection, false);
+	mpChBRefraction->SetChecked(settings.mbRefraction, false);
+	mpChEdgeSmooth->SetChecked(settings.mbEdgeSmooth, false);
+	mpChBSSAO->SetChecked(settings.mbSSAOActive, false);
+	mpCBSSAOSamples->SetSelectedItem(
+		GetIndexFromSSAOSamples(settings.mlSSAOSamples), true, false);
+	mpCBSSAOResolution->SetSelectedItem(
+		settings.mlSSAOResolution, true, false);
+	mpChBBloom->SetChecked(settings.mbPostEffectBloom, false);
+	mpChBImageTrail->SetChecked(settings.mbPostEffectImageTrail, false);
+	mpChBSepia->SetChecked(settings.mbPostEffectSepia, false);
+	mpChBRadialBlur->SetChecked(settings.mbPostEffectRadialBlur, false);
+	mpChBInsanity->SetChecked(settings.mbPostEffectInsanity, false);
+}
+#endif
+
+//-----------------------------------------------------------------------
+
 void cLuxMainMenu_Options::AddInputOptions(cWidgetTab* apTab)
 {
 	float fBorderSize = 15;
@@ -1229,16 +1285,26 @@ void cLuxMainMenu_Options::SetInputValues(cResourceVarsObject& aObj)
 		/////////////////////////
 		// Fullscreen & vsync
 		mpChBFullScreen->SetChecked(aObj.GetVarBool("FullScreen"), false);
+#if defined(__ANDROID__)
+		mpChBLimitFPS->SetChecked(aObj.GetVarBool("LimitFPS"), false);
+		mpCBTextureSizeLevel->SetSelectedItem(
+			static_cast<int>(LuxAndroidGraphicsPresetFromIndex(
+				aObj.GetVarInt("GraphicsPreset",
+					eLuxAndroidGraphicsPreset_Medium))), true, false);
+#else
 		mpChBVSync->SetChecked(aObj.GetVarBool("VSync"), false);
 		mpChBLimitFPS->SetChecked(aObj.GetVarBool("LimitFPS"), false);
+#endif
 //		mpChBAdaptiveVSync->SetChecked(aObj.GetVarBool("AdaptiveVsync"), false);
 
 		/////////////////////////
 		// Texture quality and filtering
 		{
 			/////////////////////////////////
-			// Texture Quality
+			// Texture Quality (the Android combo represents the full preset).
+#if !defined(__ANDROID__)
 			mpCBTextureSizeLevel->SetSelectedItem((mpCBTextureSizeLevel->GetItemNum()-1) - aObj.GetVarInt("TextureQuality"), true, false);
+#endif
 		
 			/////////////////////////////////
 			// Texture filtering
@@ -1506,6 +1572,16 @@ void cLuxMainMenu_Options::ApplyChanges()
 		cGraphics* pGfx = gpBase->mpEngine->GetGraphics();
 		cRenderSettings* pRenderSettings = gpBase->mpMapHandler->GetViewport()->GetRenderSettings();
 		cMaterialManager* pMatMgr = gpBase->mpEngine->GetResources()->GetMaterialManager();
+#if defined(__ANDROID__)
+		const eLuxAndroidGraphicsPreset androidPreset =
+			LuxAndroidGraphicsPresetFromIndex(
+				mpCBTextureSizeLevel->GetSelectedItem());
+		const cLuxAndroidGraphicsPresetSettings androidSettings =
+			LuxAndroidGraphicsPresetSettings(androidPreset);
+		// Make the preset authoritative even if a stale config or a cancelled
+		// earlier edit left the hidden backing widgets out of sync.
+		SetAndroidGraphicsPresetWidgets(static_cast<int>(androidPreset));
+#endif
 
 		cVideoMode vidMode = mvScreenSizes[mpCBResolution->GetSelectedItem()];
 		const bool bRequestedFullscreen = mpChBFullScreen->IsChecked();
@@ -1524,7 +1600,14 @@ void cLuxMainMenu_Options::ApplyChanges()
 		{
 			gpBase->mpMainMenu->RequestDisplayModeChange(vidMode, bRequestedFullscreen);
 		}
+#if defined(__ANDROID__)
+		pCfgHdr->mbVSync = false;
+		pCfgHdr->mbAdaptiveVSync = false;
+		gpBase->mpMainConfig->SetBool("Screen", "Vsync", false);
+		gpBase->mpMainConfig->SetBool("Screen", "AdaptiveVsync", false);
+#else
 		pCfgHdr->mbVSync = mpChBVSync->IsChecked();
+#endif
 //		pCfgHdr->mbAdaptiveVSync = mpChBAdaptiveVSync->IsChecked();
 		pGfx->GetLowLevel()->SetVsyncActive(pCfgHdr->mbVSync, pCfgHdr->mbAdaptiveVSync);
 		gpBase->mpEngine->SetLimitFPS(mpChBLimitFPS->IsChecked());
@@ -1534,11 +1617,20 @@ void cLuxMainMenu_Options::ApplyChanges()
 		//int lParallax = (int)mpCBParallaxQuality->GetSelectedItem() - 1;
 		//pCfgHdr->mlParallaxQuality = lParallax < 0  ? 0 : lParallax;
 		//pCfgHdr->mbParallaxEnabled = lParallax <0 ? false : true;
+#if defined(__ANDROID__)
+		pCfgHdr->mbParallaxEnabled = androidSettings.mbParallaxEnabled;
+		pCfgHdr->mlParallaxQuality = androidSettings.mlParallaxQuality;
+#else
 		pCfgHdr->mbParallaxEnabled = (mpCBParallaxQuality->GetSelectedItem()==1);
+#endif
 
 
 		// Texture
+#if defined(__ANDROID__)
+		pCfgHdr->mlTextureQuality = androidSettings.mlTextureQuality;
+#else
 		pCfgHdr->mlTextureQuality = (mpCBTextureSizeLevel->GetItemNum()-1) - mpCBTextureSizeLevel->GetSelectedItem();
+#endif
 		pCfgHdr->mlTextureFilter = mpCBTextureFilter->GetSelectedItem();
 		pCfgHdr->mfTextureAnisotropy = GetAnisotropyFromIndex(mpCBAnisotropy->GetSelectedItem());
 
@@ -1586,6 +1678,28 @@ void cLuxMainMenu_Options::ApplyChanges()
 		pCfgHdr->mbSSAOActive = mpChBSSAO->IsChecked();
 		pCfgHdr->mlSSAOSamples = GetSSAOSamplesFromIndex(mpCBSSAOSamples->GetSelectedItem());
 		pCfgHdr->mlSSAOResolution = mpCBSSAOResolution->GetSelectedItem();
+#if defined(__ANDROID__)
+		// These settings are initialized before renderer data is allocated, so the
+		// preset is explicitly restart-requiring. Persist the complete policy now;
+		// the existing restart dialog communicates when it becomes active.
+		pCfgHdr->mfImageTrailAmountScale =
+			androidSettings.mfPostEffectImageTrailAmountScale;
+		pCfgHdr->mbDynamicResolutionEnabled =
+			androidSettings.mbDynamicResolutionEnabled;
+		pCfgHdr->mfDynamicResolutionTargetFPS =
+			androidSettings.mfDynamicResolutionTargetFPS;
+		pCfgHdr->mfDynamicResolutionMinimumScale =
+			androidSettings.mfDynamicResolutionMinimumScale;
+		pCfgHdr->mfDynamicResolutionMaximumScale =
+			androidSettings.mfDynamicResolutionMaximumScale;
+		gpBase->mpMainConfig->SetInt("Graphics", "AndroidGraphicsPreset",
+			static_cast<int>(androidPreset));
+		gpBase->mpMainConfig->SetFloat("Graphics", "RenderScale",
+			androidSettings.mfRenderScale);
+		gpBase->mpMainConfig->SetBool("Graphics", "OcclusionTestLights", false);
+		pCfgHdr->mbOcclusionTestLights = false;
+		pCfgHdr->mbForceShaderModel3And4Off = false;
+#endif
 	}
 	
 
@@ -1836,9 +1950,18 @@ void cLuxMainMenu_Options::DumpInitialValues(cResourceVarsObject &aObj)
 		/////////////////////////
 		// Fullscreen & vsync
 		aObj.AddVarBool("FullScreen", gpBase->mpConfigHandler->mbFullscreen);
+#if defined(__ANDROID__)
+		aObj.AddVarBool("VSync", false);
+#else
 		aObj.AddVarBool("VSync", gpBase->mpConfigHandler->mbVSync);
+#endif
 		aObj.AddVarBool("LimitFPS", gpBase->mpEngine->GetLimitFPS());
 		aObj.AddVarBool("AdaptiveVsync", gpBase->mpConfigHandler->mbAdaptiveVSync);
+#if defined(__ANDROID__)
+		aObj.AddVarInt("GraphicsPreset", gpBase->mpMainConfig->GetInt(
+			"Graphics", "AndroidGraphicsPreset",
+			eLuxAndroidGraphicsPreset_Medium));
+#endif
 		
 		/////////////////////////
 		// Texture quality and filtering
@@ -1933,12 +2056,26 @@ void cLuxMainMenu_Options::DumpCurrentValues(cResourceVarsObject &aObj)
 		/////////////////////////
 		// Fullscreen & vsync
 		aObj.AddVarBool("FullScreen",	mpChBFullScreen->IsChecked());
+#if defined(__ANDROID__)
+		aObj.AddVarBool("VSync", false);
+#else
 		aObj.AddVarBool("VSync",		mpChBVSync->IsChecked());
+#endif
 		aObj.AddVarBool("LimitFPS",		mpChBLimitFPS->IsChecked());
+#if defined(__ANDROID__)
+		aObj.AddVarInt("GraphicsPreset",
+			mpCBTextureSizeLevel->GetSelectedItem());
+#endif
 		
 		/////////////////////////
 		// Texture quality and filtering
+#if defined(__ANDROID__)
+		aObj.AddVarInt("TextureQuality",
+			LuxAndroidGraphicsPresetSettings(LuxAndroidGraphicsPresetFromIndex(
+				mpCBTextureSizeLevel->GetSelectedItem())).mlTextureQuality);
+#else
 		aObj.AddVarInt("TextureQuality", (mpCBTextureSizeLevel->GetItemNum()-1) - mpCBTextureSizeLevel->GetSelectedItem());
+#endif
 		aObj.AddVarInt("TextureFilter", mpCBTextureFilter->GetSelectedItem());
 		aObj.AddVarFloat("TextureAnisotropy", GetAnisotropyFromIndex(mpCBAnisotropy->GetSelectedItem()));
 
@@ -2129,6 +2266,19 @@ kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_Options, Option_OnChangeValue);
 
 //-----------------------------------------------------------------------
 
+#if defined(__ANDROID__)
+bool cLuxMainMenu_Options::GraphicsPreset_OnChange(iWidget* apWidget,
+	const cGuiMessageData& aData)
+{
+	if(mbSettingInitialValues) return true;
+	SetAndroidGraphicsPresetWidgets(mpCBTextureSizeLevel->GetSelectedItem());
+	return true;
+}
+kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_Options, GraphicsPreset_OnChange);
+#endif
+
+//-----------------------------------------------------------------------
+
 bool cLuxMainMenu_Options::GammaSlider_OnMove(iWidget* apWidget, const cGuiMessageData& aData)
 {
 	float fGamma = GetGamma();
@@ -2188,6 +2338,10 @@ kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_Options, SoundSlider_OnMove);
 
 bool cLuxMainMenu_Options::PressToggleShowGfxOptions(iWidget* apWidget, const cGuiMessageData& aData)
 {
+#if defined(__ANDROID__)
+	// No Advanced Options button is created on Android.
+	return false;
+#else
 	bool bBasicVisible = mpDBasicGfxOptions->IsVisible();
 	tWString sText[] = { kTranslate("OptionsMenu", "BasicOptions"), kTranslate("OptionsMenu", "AdvancedOptions") };
 
@@ -2209,16 +2363,13 @@ bool cLuxMainMenu_Options::PressToggleShowGfxOptions(iWidget* apWidget, const cG
 	{
 		mpBToggleShowGfxOptions->SetFocusNavigation(eUIArrow_Up, mpSGamma);
 
-#if defined(__ANDROID__)
-		pTab->GetTabLabel()->SetUserData(mpChBVSync);
-#else
 		pTab->GetTabLabel()->SetUserData(mpCBResolution);
-#endif
 	}
 
 	apWidget->SetText(sText[bBasicVisible==false]);
 
 	return true;
+#endif
 }
 kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_Options, PressToggleShowGfxOptions);
 

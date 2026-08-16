@@ -62,6 +62,9 @@ private:
 
 	void AddBasicGfxOptions(cWidgetDummy* apDummy);
 	void AddAdvancedGfxOptions(cWidgetDummy* apDummy);
+#if defined(__ANDROID__)
+	void SetAndroidGraphicsPresetWidgets(int alPreset);
+#endif
 
 	void SetInputValues(cResourceVarsObject& pObj);
 
@@ -263,6 +266,12 @@ private:
 	
 	bool Option_OnChangeValue(iWidget* apWidget, const cGuiMessageData& aData);
 	kGuiCallbackDeclarationEnd(Option_OnChangeValue);	
+
+#if defined(__ANDROID__)
+	bool GraphicsPreset_OnChange(iWidget* apWidget,
+		const cGuiMessageData& aData);
+	kGuiCallbackDeclarationEnd(GraphicsPreset_OnChange);
+#endif
 
 	bool GammaSlider_OnMove(iWidget* apWidget, const cGuiMessageData& aData);
 	kGuiCallbackDeclarationEnd(GammaSlider_OnMove);

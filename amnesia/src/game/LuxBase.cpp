@@ -22,6 +22,10 @@
 #include "graphics/DeferredRenderScalePolicy.h"
 #if defined(__ANDROID__)
 #include "graphics/DeferredDynamicResolutionPolicy.h"
+#include "LuxAndroidGraphicsPresetPolicy.h"
+
+#include <jni.h>
+#include <SDL_system.h>
 #endif
 
 #include "LuxInputHandler.h"
@@ -116,6 +120,121 @@
 //-----------------------------------------------------------------------
 
 extern tString gsSerialKey;
+
+#if defined(__ANDROID__)
+namespace
+{
+	std::string LuxReadAndroidBuildString(const char* asField)
+	{
+		JNIEnv* pEnv = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
+		if(pEnv == NULL) return std::string();
+
+		jclass buildClass = pEnv->FindClass("android/os/Build");
+		if(buildClass == NULL)
+		{
+			if(pEnv->ExceptionCheck()) pEnv->ExceptionClear();
+			return std::string();
+		}
+
+		jfieldID field = pEnv->GetStaticFieldID(buildClass, asField,
+			"Ljava/lang/String;");
+		if(field == NULL)
+		{
+			if(pEnv->ExceptionCheck()) pEnv->ExceptionClear();
+			pEnv->DeleteLocalRef(buildClass);
+			return std::string();
+		}
+
+		jstring value = static_cast<jstring>(
+			pEnv->GetStaticObjectField(buildClass, field));
+		std::string result;
+		if(value != NULL)
+		{
+			const char* pText = pEnv->GetStringUTFChars(value, NULL);
+			if(pText != NULL)
+			{
+				result = pText;
+				pEnv->ReleaseStringUTFChars(value, pText);
+			}
+			pEnv->DeleteLocalRef(value);
+		}
+		if(pEnv->ExceptionCheck()) pEnv->ExceptionClear();
+		pEnv->DeleteLocalRef(buildClass);
+		return result;
+	}
+
+	cLuxAndroidDeviceIdentity LuxGetAndroidDeviceIdentity()
+	{
+		cLuxAndroidDeviceIdentity identity;
+		identity.msManufacturer = LuxReadAndroidBuildString("MANUFACTURER");
+		identity.msModel = LuxReadAndroidBuildString("MODEL");
+		identity.msDevice = LuxReadAndroidBuildString("DEVICE");
+		// SOC_MODEL was added in Android 12. Older devices simply leave it empty.
+		identity.msSocModel = LuxReadAndroidBuildString("SOC_MODEL");
+		return identity;
+	}
+
+	void LuxApplyAndroidGraphicsPreset(cConfigFile* apConfig,
+		eLuxAndroidGraphicsPreset aPreset)
+	{
+		const cLuxAndroidGraphicsPresetSettings settings =
+			LuxAndroidGraphicsPresetSettings(aPreset);
+
+		apConfig->SetInt("Graphics", "AndroidGraphicsPreset",
+			static_cast<int>(aPreset));
+		apConfig->SetInt("Graphics", "TextureQuality",
+			settings.mlTextureQuality);
+		apConfig->SetInt("Graphics", "TextureFilter",
+			settings.mlTextureFilter);
+		apConfig->SetFloat("Graphics", "TextureAnisotropy",
+			settings.mfTextureAnisotropy);
+		apConfig->SetBool("Graphics", "ShadowsActive",
+			settings.mbShadowsActive);
+		apConfig->SetInt("Graphics", "ShadowQuality",
+			settings.mlShadowQuality);
+		apConfig->SetInt("Graphics", "ShadowResolution",
+			settings.mlShadowResolution);
+		apConfig->SetBool("Graphics", "WorldReflection",
+			settings.mbWorldReflection);
+		apConfig->SetBool("Graphics", "Refraction", settings.mbRefraction);
+		apConfig->SetBool("Graphics", "ParallaxEnabled",
+			settings.mbParallaxEnabled);
+		apConfig->SetInt("Graphics", "ParallaxQuality",
+			settings.mlParallaxQuality);
+		apConfig->SetBool("Graphics", "EdgeSmooth", settings.mbEdgeSmooth);
+		apConfig->SetBool("Graphics", "SSAOActive", settings.mbSSAOActive);
+		apConfig->SetInt("Graphics", "SSAOSamples", settings.mlSSAOSamples);
+		apConfig->SetInt("Graphics", "SSAOResolution",
+			settings.mlSSAOResolution);
+		apConfig->SetBool("Graphics", "PostEffectBloom",
+			settings.mbPostEffectBloom);
+		apConfig->SetBool("Graphics", "PostEffectImageTrail",
+			settings.mbPostEffectImageTrail);
+		apConfig->SetBool("Graphics", "PostEffectSepia",
+			settings.mbPostEffectSepia);
+		apConfig->SetBool("Graphics", "PostEffectRadialBlur",
+			settings.mbPostEffectRadialBlur);
+		apConfig->SetBool("Graphics", "PostEffectInsanity",
+			settings.mbPostEffectInsanity);
+		apConfig->SetFloat("Graphics", "PostEffectImageTrailAmountScale",
+			settings.mfPostEffectImageTrailAmountScale);
+		apConfig->SetFloat("Graphics", "RenderScale", settings.mfRenderScale);
+		apConfig->SetBool("Graphics", "DynamicResolutionEnabled",
+			settings.mbDynamicResolutionEnabled);
+		apConfig->SetFloat("Graphics", "DynamicResolutionTargetFPS",
+			settings.mfDynamicResolutionTargetFPS);
+		apConfig->SetFloat("Graphics", "DynamicResolutionMinimumScale",
+			settings.mfDynamicResolutionMinimumScale);
+		apConfig->SetFloat("Graphics", "DynamicResolutionMaximumScale",
+			settings.mfDynamicResolutionMaximumScale);
+
+		// Vulkan deliberately uses frustum-only visibility on Android. This is a
+		// backend safety policy, not a quality tier, so no preset may re-enable it.
+		apConfig->SetBool("Graphics", "OcclusionTestLights", false);
+		apConfig->SetBool("Graphics", "ForceShaderModel3And4Off", false);
+	}
+}
+#endif
 
 //-----------------------------------------------------------------------
 
@@ -1250,12 +1369,12 @@ bool cLuxBase::InitMainConfig()
 #if defined(__ANDROID__)
 	if(bLoadedDefaultMainConfig)
 	{
-		mpMainConfig->SetBool("Screen", "Vsync", true);
+		mpMainConfig->SetBool("Screen", "Vsync", false);
 		mpMainConfig->SetBool("Screen", "AdaptiveVsync", false);
 		mpMainConfig->SetInt("Screen", "Width", 0);
 		mpMainConfig->SetInt("Screen", "Height", 0);
 		mpMainConfig->SetBool("Screen", "FullScreen", true);
-		mpMainConfig->SetBool("Engine", "LimitFPS", true);
+		mpMainConfig->SetBool("Engine", "LimitFPS", false);
 	}
 
 	// Apply the high-quality mobile baseline once to existing preview profiles as
@@ -1318,6 +1437,49 @@ bool cLuxBase::InitMainConfig()
 	}
 	mpMainConfig->SetInt("Graphics", "AndroidVisualDefaultsVersion",
 		lAndroidVisualDefaultsVersion);
+
+	// Frame pacing defaults have their own one-shot migration. Keeping this
+	// independent of visual presets prevents a later preset policy revision from
+	// ever turning a user's frame limiter back on.
+	int lAndroidFramePacingDefaultsVersion = mpMainConfig->GetInt(
+		"Engine", "AndroidFramePacingDefaultsVersion", 0);
+	if(lAndroidFramePacingDefaultsVersion < 1)
+	{
+		mpMainConfig->SetBool("Screen", "Vsync", false);
+		mpMainConfig->SetBool("Screen", "AdaptiveVsync", false);
+		mpMainConfig->SetBool("Engine", "LimitFPS", false);
+		lAndroidFramePacingDefaultsVersion = 1;
+	}
+	mpMainConfig->SetInt("Engine", "AndroidFramePacingDefaultsVersion",
+		lAndroidFramePacingDefaultsVersion);
+	// V-sync is not an Android user option. Keep legacy or manually copied
+	// desktop profiles from silently re-enabling a setting the mobile UI cannot
+	// represent; the independent 60 FPS limiter remains user-controlled.
+	mpMainConfig->SetBool("Screen", "Vsync", false);
+	mpMainConfig->SetBool("Screen", "AdaptiveVsync", false);
+
+	// Device selection is intentionally separate from AndroidVisualDefaultsVersion
+	// and executes exactly once. Preset changes made by the player are therefore
+	// persistent and can never be replaced by a later model re-detection.
+	int lAndroidGraphicsPresetAutoVersion = mpMainConfig->GetInt(
+		"Graphics", "AndroidGraphicsPresetAutoVersion", 0);
+	if(lAndroidGraphicsPresetAutoVersion < 1)
+	{
+		const cLuxAndroidDeviceIdentity identity = LuxGetAndroidDeviceIdentity();
+		const eLuxAndroidGraphicsPreset preset =
+			LuxAndroidGraphicsPresetForDevice(identity);
+		LuxApplyAndroidGraphicsPreset(mpMainConfig, preset);
+		mpMainConfig->SetString("Graphics", "AndroidGraphicsPresetAutoModel",
+			identity.msModel);
+		lAndroidGraphicsPresetAutoVersion = 1;
+		Log(" Android graphics preset: %s (manufacturer='%s', model='%s', "
+			"device='%s', SoC='%s'; automatic selection complete).\n",
+			LuxAndroidGraphicsPresetName(preset),
+			identity.msManufacturer.c_str(), identity.msModel.c_str(),
+			identity.msDevice.c_str(), identity.msSocModel.c_str());
+	}
+	mpMainConfig->SetInt("Graphics", "AndroidGraphicsPresetAutoVersion",
+		lAndroidGraphicsPresetAutoVersion);
 #endif
 
 	//Load some basic variables

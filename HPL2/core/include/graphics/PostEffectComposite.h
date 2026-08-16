@@ -58,6 +58,14 @@ namespace hpl {
 		bool HasActiveEffects();
 
 		float GetCurrentFrameTime(){ return mfCurrentFrameTime;}
+		bool IsRenderingLogicalExtent() const { return mbLogicalExtentActive; }
+		const cVector2l& GetPostEffectRenderSize() const
+			{ return mbLogicalExtentActive ? mvLogicalExtentSize : mvRenderTargetSize; }
+		cVector2l GetPostEffectTextureActiveSize(
+			const cVector2l& avTextureAllocationSize) const;
+		void GetPostEffectTextureSourceRect(iTexture *apTexture,
+			cVector2f& avMin, cVector2f& avMax, bool abClampToTexelCenters) const;
+		void SetPostEffectFrameBuffer(iFrameBuffer *apFrameBuffer);
 	
 	private:
 		void BeginRendering(float afFrameTime, cFrustum *apFrustum,
@@ -65,11 +73,17 @@ namespace hpl {
 			cRenderTarget *apRenderTarget);
 		void EndRendering();
 		void CopyToFrameBuffer(iTexture *apOutputTexture);
+		bool EnsureLogicalTempBuffers(const cVector2l& avAllocationSize);
+		void CopyLogicalBufferToOutput(iTexture *apOutputTexture);
 
 		tPostEffectMap m_mapPostEffects;
 		std::vector<iPostEffect*> mvPostEffects;
 
 		iFrameBuffer *mpFinalTempBuffer[2];
+		iFrameBuffer *mpLogicalTempBuffer[2];
+		cVector2l mvLogicalExtentSize;
+		cVector2l mvLogicalAllocationSize;
+		bool mbLogicalExtentActive;
 
 		float mfCurrentFrameTime;
 	};

@@ -23,6 +23,7 @@
 
 #include "graphics/LowLevelGraphics.h"
 #include "graphics/PostEffectComposite.h"
+#include "graphics/PostEffectLogicalExtentPolicy.h"
 #include "graphics/FrameBuffer.h"
 #include "graphics/Texture.h"
 #include "graphics/GPUProgram.h"
@@ -39,6 +40,8 @@ namespace hpl {
 	#define kVar_avRgbToIntensity	0
 
 	#define kVar_afBlurSize			2
+	#define kVar_avLogicalTextureSize	3
+	#define kVar_avLogicalBlurDirection	4
 	
 
 
@@ -50,6 +53,10 @@ namespace hpl {
 	
 	cPostEffectType_Bloom::cPostEffectType_Bloom(cGraphics *apGraphics, cResources *apResources) : iPostEffectType("Bloom",apGraphics,apResources)
 	{
+		mpLogicalBlurProgram = NULL;
+		mpLogicalBlurVertexShader = NULL;
+		mpLogicalBlurFragmentShader = NULL;
+
 		///////////////////////////
 		// Load programs
 		for(int i=0; i<2; ++i)
@@ -64,7 +71,6 @@ namespace hpl {
 				mpBlurProgram[i]->GetVariableAsId("afBlurSize",kVar_afBlurSize);
 			}
 		}
-
 		cParserVarContainer vars;
 		vars.Add("UseUv");
 		vars.Add("UseUvCoord1");
@@ -74,13 +80,99 @@ namespace hpl {
 		{
 			mpBloomProgram->GetVariableAsId("avRgbToIntensity",kVar_avRgbToIntensity);
 		}
+
+#if defined(__ANDROID__)
+		// The deferred targets keep their maximum allocation while dynamic
+		// resolution changes the active rectangle. The retail Bloom shader relies
+		// on allocation-edge sampler clamping, so use an equivalent Android-only
+		// shader that clamps every tap to the active logical texel centers.
+		static const char *pLogicalBlurVertexSource =
+			"#version 120\n"
+			"void main()\n"
+			"{\n"
+			"\tgl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;\n"
+			"\tgl_TexCoord[0] = gl_MultiTexCoord0;\n"
+			"}\n";
+		static const char *pLogicalBlurFragmentSource =
+			"#version 120\n"
+			"#extension GL_ARB_texture_rectangle : enable\n"
+			"uniform sampler2DRect diffuseMap;\n"
+			"uniform float afBlurSize;\n"
+			"uniform vec2 avTextureSize;\n"
+			"uniform vec2 avBlurDirection;\n"
+			"vec3 SampleTap(float afOffset)\n"
+			"{\n"
+			"\tvec2 vMaxCoord = max(avTextureSize - vec2(0.5), vec2(0.5));\n"
+			"\tvec2 vCoord = clamp(gl_TexCoord[0].xy +\n"
+			"\t\tavBlurDirection * (afOffset * afBlurSize),\n"
+			"\t\tvec2(0.5), vMaxCoord);\n"
+			"\treturn texture2DRect(diffuseMap, vCoord).xyz;\n"
+			"}\n"
+			"void main()\n"
+			"{\n"
+			"\tvec3 vAmount = SampleTap(-2.5) * 0.25 +\n"
+			"\t\tSampleTap(-0.75) * 0.3 +\n"
+			"\t\tSampleTap(0.0) * 0.5 +\n"
+			"\t\tSampleTap(0.75) * 0.3 +\n"
+			"\t\tSampleTap(2.5) * 0.25;\n"
+			"\tgl_FragColor = vec4(vAmount / 1.6, 1.0);\n"
+			"}\n";
+
+		iLowLevelGraphics *pLowLevel = mpGraphics->GetLowLevel();
+		mpLogicalBlurVertexShader = pLowLevel->CreateGpuShader(
+			"BloomLogicalBlurVertex", eGpuShaderType_Vertex);
+		mpLogicalBlurFragmentShader = pLowLevel->CreateGpuShader(
+			"BloomLogicalBlurFragment", eGpuShaderType_Fragment);
+		if(mpLogicalBlurVertexShader && mpLogicalBlurFragmentShader &&
+			mpLogicalBlurVertexShader->CreateFromString(
+				pLogicalBlurVertexSource) &&
+			mpLogicalBlurFragmentShader->CreateFromString(
+				pLogicalBlurFragmentSource))
+		{
+			mpLogicalBlurFragmentShader->AddSamplerUnit("diffuseMap", 0);
+			mpLogicalBlurProgram = mpGraphics->CreateGpuProgram(
+				"BloomLogicalBlur");
+			if(mpLogicalBlurProgram == NULL)
+			{
+				Error("Could not create the logical-extent Bloom blur program.\n");
+				return;
+			}
+			mpLogicalBlurProgram->SetAutoDestroyShaders(false);
+			mpLogicalBlurProgram->SetShader(eGpuShaderType_Vertex,
+				mpLogicalBlurVertexShader);
+			mpLogicalBlurProgram->SetShader(eGpuShaderType_Fragment,
+				mpLogicalBlurFragmentShader);
+			if(mpLogicalBlurProgram->Link())
+			{
+				mpLogicalBlurProgram->GetVariableAsId("afBlurSize",
+					kVar_afBlurSize);
+				mpLogicalBlurProgram->GetVariableAsId("avTextureSize",
+					kVar_avLogicalTextureSize);
+				mpLogicalBlurProgram->GetVariableAsId("avBlurDirection",
+					kVar_avLogicalBlurDirection);
+			}
+			else
+			{
+				Error("Could not link the logical-extent Bloom blur program.\n");
+				mpGraphics->DestroyGpuProgram(mpLogicalBlurProgram);
+				mpLogicalBlurProgram = NULL;
+			}
+		}
+		else
+		{
+			Error("Could not create the logical-extent Bloom blur shaders.\n");
+		}
+#endif
 	}
 	
 	//-----------------------------------------------------------------------
 
 	cPostEffectType_Bloom::~cPostEffectType_Bloom()
 	{
-
+		if(mpLogicalBlurProgram)
+			mpGraphics->DestroyGpuProgram(mpLogicalBlurProgram);
+		hplDelete(mpLogicalBlurVertexShader);
+		hplDelete(mpLogicalBlurFragmentShader);
 	}
 
 	//-----------------------------------------------------------------------
@@ -103,10 +195,13 @@ namespace hpl {
 
 	cPostEffect_Bloom::cPostEffect_Bloom(cGraphics *apGraphics, cResources *apResources, iPostEffectType *apType) : iPostEffect(apGraphics,apResources,apType)
 	{
+		mvLogicalBlurAllocationSize = cVector2l(0, 0);
 		for(int i=0;i<2; ++i)
 		{
 			mpBlurBuffer[i] = NULL;
 			mpBlurTexture[i] = NULL;
+			mpLogicalBlurBuffer[i] = NULL;
+			mpLogicalBlurTexture[i] = NULL;
 		}
 
 		mpBloomType = static_cast<cPostEffectType_Bloom*>(mpType);
@@ -117,13 +212,17 @@ namespace hpl {
 
 	cPostEffect_Bloom::~cPostEffect_Bloom()
 	{
-
 	}
 
 	//-----------------------------------------------------------------------
 
 	void cPostEffect_Bloom::OnScreenSizeChanged()
 	{
+		mvLogicalBlurAllocationSize = cVector2l(0, 0);
+		mpLogicalBlurBuffer[0] = NULL;
+		mpLogicalBlurBuffer[1] = NULL;
+		mpLogicalBlurTexture[0] = NULL;
+		mpLogicalBlurTexture[1] = NULL;
 		const cVector2l vSize = mpLowLevelGraphics->GetScreenSizeInt();
 		for(int i=0; i<2; ++i)
 		{
@@ -132,6 +231,23 @@ namespace hpl {
 			mpBlurTexture[i] = mpBlurBuffer[i]
 				? mpBlurBuffer[i]->GetColorBuffer(0)->ToTexture() : NULL;
 		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cPostEffect_Bloom::SupportsLogicalPostEffectExtent() const
+	{
+		return mpBloomType->mpLogicalBlurProgram != NULL &&
+			mpBloomType->mpBloomProgram != NULL;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cPostEffect_Bloom::PrepareLogicalPostEffectExtent(
+		const cVector2l&, const cVector2l& avAllocationSize)
+	{
+		return SupportsLogicalPostEffectExtent() &&
+			EnsureLogicalBlurBuffers(avAllocationSize);
 	}
 
 	//-----------------------------------------------------------------------
@@ -160,13 +276,19 @@ namespace hpl {
 				mpBloomType->mpBlurProgram[1-i]->SetFloat(kVar_afBlurSize, mParams.mfBlurSize);	
 			}
 		}
+		if(mpCurrentComposite->IsRenderingLogicalExtent() &&
+			mpBloomType->mpLogicalBlurProgram)
+		{
+			mpBloomType->mpLogicalBlurProgram->SetFloat(kVar_afBlurSize,
+				mParams.mfBlurSize);
+		}
 		
 		/////////////////////////
 		// Render blur
 		RenderBlur(apInputTexture);
 		for(int i=1; i<mParams.mlBlurIterations;++i)
 		{
-			RenderBlur(mpBlurTexture[1]);
+			RenderBlur(GetActiveBlurTexture(1));
 		}
 		
 
@@ -175,7 +297,8 @@ namespace hpl {
 		// This function sets to frame buffer is post effect is last!
         SetFinalFrameBuffer(apFinalTempBuffer);
 
-		mpCurrentComposite->SetTexture(0, mpBlurTexture[1]);
+		iTexture *pBlurTexture = GetActiveBlurTexture(1);
+		mpCurrentComposite->SetTexture(0, pBlurTexture);
 		mpCurrentComposite->SetTexture(1, apInputTexture);
 		
 		mpCurrentComposite->SetProgram(mpBloomType->mpBloomProgram);
@@ -184,7 +307,7 @@ namespace hpl {
 			mpBloomType->mpBloomProgram->SetVec3f(kVar_avRgbToIntensity, mParams.mvRgbToIntensity);
 		}
 		
-		DrawQuad(0,1,mpBlurTexture[1], apInputTexture, true, true);
+		DrawQuad(0,1,pBlurTexture, apInputTexture, true, true);
 		
 		return apFinalTempBuffer->GetColorBuffer(0)->ToTexture();
 	}
@@ -193,15 +316,109 @@ namespace hpl {
 
 	void cPostEffect_Bloom::RenderBlur(iTexture *apInputTex)
 	{
-		SetFrameBuffer(mpBlurBuffer[0]);
-		mpCurrentComposite->SetProgram(mpBloomType->mpBlurProgram[0]);
+		SetFrameBuffer(GetActiveBlurBuffer(0));
+		iGpuProgram *pBlurProgram = GetActiveBlurProgram(0);
+		mpCurrentComposite->SetProgram(pBlurProgram);
+		if(mpCurrentComposite->IsRenderingLogicalExtent() && pBlurProgram)
+		{
+			const cVector2l vInputSize =
+				mpCurrentComposite->GetPostEffectTextureActiveSize(
+					apInputTex->GetSizeInt2D());
+			const cVector2l vLogicalSize =
+				mpCurrentComposite->GetPostEffectRenderSize();
+			const cVector2l vNativeSize =
+				mpLowLevelGraphics->GetScreenSizeInt();
+			const float fVerticalScale = PostEffectLogicalToNativeScale(
+				vLogicalSize.y, vNativeSize.y);
+			pBlurProgram->SetVec2f(kVar_avLogicalTextureSize,
+				(float)vInputSize.x, (float)vInputSize.y);
+			pBlurProgram->SetVec2f(kVar_avLogicalBlurDirection, 0.0f,
+				fVerticalScale);
+		}
 		mpCurrentComposite->SetTexture(0, apInputTex);
 		DrawQuad(0,1,apInputTex,true);
 
-		SetFrameBuffer(mpBlurBuffer[1]);
-		mpCurrentComposite->SetProgram(mpBloomType->mpBlurProgram[1]);
-		mpCurrentComposite->SetTexture(0, mpBlurTexture[0]);
-		DrawQuad(0,1,mpBlurTexture[0],true);
+		SetFrameBuffer(GetActiveBlurBuffer(1));
+		pBlurProgram = GetActiveBlurProgram(1);
+		mpCurrentComposite->SetProgram(pBlurProgram);
+		iTexture *pFirstBlurTexture = GetActiveBlurTexture(0);
+		if(mpCurrentComposite->IsRenderingLogicalExtent() && pBlurProgram)
+		{
+			const cVector2l vInputSize =
+				mpCurrentComposite->GetPostEffectTextureActiveSize(
+					pFirstBlurTexture->GetSizeInt2D());
+			const cVector2l vLogicalSize =
+				mpCurrentComposite->GetPostEffectRenderSize();
+			const cVector2l vNativeSize =
+				mpLowLevelGraphics->GetScreenSizeInt();
+			const float fHorizontalScale = PostEffectLogicalToNativeScale(
+				vLogicalSize.x, vNativeSize.x);
+			pBlurProgram->SetVec2f(kVar_avLogicalTextureSize,
+				(float)vInputSize.x, (float)vInputSize.y);
+			pBlurProgram->SetVec2f(kVar_avLogicalBlurDirection,
+				fHorizontalScale, 0.0f);
+		}
+		mpCurrentComposite->SetTexture(0, pFirstBlurTexture);
+		DrawQuad(0,1,pFirstBlurTexture,true);
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cPostEffect_Bloom::EnsureLogicalBlurBuffers(
+		const cVector2l& avAllocationSize)
+	{
+		const cVector2l vBlurAllocationSize = PostEffectDownsampledExtent(
+			avAllocationSize, 4);
+		if(vBlurAllocationSize.x <= 0 || vBlurAllocationSize.y <= 0)
+			return false;
+		if(mvLogicalBlurAllocationSize == vBlurAllocationSize &&
+			mpLogicalBlurBuffer[0] &&
+			mpLogicalBlurBuffer[1] && mpLogicalBlurTexture[0] &&
+			mpLogicalBlurTexture[1])
+			return true;
+
+		iFrameBuffer *pBuffers[2] = {NULL, NULL};
+		iTexture *pTextures[2] = {NULL, NULL};
+		for(int i=0; i<2; ++i)
+		{
+			pBuffers[i] = mpGraphics->GetTempFrameBuffer(vBlurAllocationSize,
+				ePixelFormat_RGBA, i);
+			if(pBuffers[i] == NULL) return false;
+			pTextures[i] = pBuffers[i]->GetColorBuffer(0)->ToTexture();
+			if(pTextures[i] == NULL) return false;
+		}
+
+		mpLogicalBlurBuffer[0] = pBuffers[0];
+		mpLogicalBlurBuffer[1] = pBuffers[1];
+		mpLogicalBlurTexture[0] = pTextures[0];
+		mpLogicalBlurTexture[1] = pTextures[1];
+		mvLogicalBlurAllocationSize = vBlurAllocationSize;
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	iFrameBuffer *cPostEffect_Bloom::GetActiveBlurBuffer(int alIndex) const
+	{
+		return mpCurrentComposite->IsRenderingLogicalExtent()
+			? mpLogicalBlurBuffer[alIndex] : mpBlurBuffer[alIndex];
+	}
+
+	//-----------------------------------------------------------------------
+
+	iTexture *cPostEffect_Bloom::GetActiveBlurTexture(int alIndex) const
+	{
+		return mpCurrentComposite->IsRenderingLogicalExtent()
+			? mpLogicalBlurTexture[alIndex] : mpBlurTexture[alIndex];
+	}
+
+	//-----------------------------------------------------------------------
+
+	iGpuProgram *cPostEffect_Bloom::GetActiveBlurProgram(int alIndex) const
+	{
+		return mpCurrentComposite->IsRenderingLogicalExtent()
+			? mpBloomType->mpLogicalBlurProgram
+			: mpBloomType->mpBlurProgram[alIndex];
 	}
 
 	//-----------------------------------------------------------------------

@@ -187,13 +187,12 @@ namespace hpl {
 		{
 			cFrameData()
 				: mCommandBuffer(VK_NULL_HANDLE), mImageAvailable(VK_NULL_HANDLE),
-				  mRenderFinished(VK_NULL_HANDLE), mInFlight(VK_NULL_HANDLE)
+				  mInFlight(VK_NULL_HANDLE)
 			{
 			}
 
 			VkCommandBuffer mCommandBuffer;
 			VkSemaphore mImageAvailable;
-			VkSemaphore mRenderFinished;
 			VkFence mInFlight;
 		};
 
@@ -839,9 +838,6 @@ namespace hpl {
 				VkResult result = vkCreateSemaphore(
 					mDevice, &semaphoreInfo, NULL, &mvFrames[i].mImageAvailable);
 				if (!VkSucceeded(result, "vkCreateSemaphore(image available)")) return false;
-				result = vkCreateSemaphore(
-					mDevice, &semaphoreInfo, NULL, &mvFrames[i].mRenderFinished);
-				if (!VkSucceeded(result, "vkCreateSemaphore(render finished)")) return false;
 				result = vkCreateFence(mDevice, &fenceInfo, NULL, &mvFrames[i].mInFlight);
 				if (!VkSucceeded(result, "vkCreateFence(in flight)")) return false;
 			}
@@ -858,12 +854,9 @@ namespace hpl {
 			{
 				if(mvFrames[i].mImageAvailable != VK_NULL_HANDLE)
 					vkDestroySemaphore(mDevice, mvFrames[i].mImageAvailable, NULL);
-				if(mvFrames[i].mRenderFinished != VK_NULL_HANDLE)
-					vkDestroySemaphore(mDevice, mvFrames[i].mRenderFinished, NULL);
 				if(mvFrames[i].mInFlight != VK_NULL_HANDLE)
 					vkDestroyFence(mDevice, mvFrames[i].mInFlight, NULL);
 				mvFrames[i].mImageAvailable = VK_NULL_HANDLE;
-				mvFrames[i].mRenderFinished = VK_NULL_HANDLE;
 				mvFrames[i].mInFlight = VK_NULL_HANDLE;
 			}
 			mbAcquireWaitPending = false;
@@ -1065,8 +1058,37 @@ namespace hpl {
 				}
 			}
 
+			// A frame fence only proves that rendering has completed; it does not
+			// prove that the presentation engine has consumed its wait semaphore.
+			// Associate render-finished semaphores with swapchain images instead.
+			// Reacquiring an image is the WSI guarantee that makes its semaphore
+			// safe to signal again.
+			std::vector<VkSemaphore> newRenderFinished(newImageCount, VK_NULL_HANDLE);
+			VkSemaphoreCreateInfo semaphoreInfo;
+			std::memset(&semaphoreInfo, 0, sizeof(semaphoreInfo));
+			semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+			for(unsigned int i = 0; i < newImageCount; ++i)
+			{
+				result = vkCreateSemaphore(mDevice, &semaphoreInfo, NULL,
+					&newRenderFinished[i]);
+				if(result != VK_SUCCESS)
+				{
+					Error("[Vulkan] vkCreateSemaphore for swapchain image %u failed: %s (%d).\n",
+						i, VkResultName(result), (int)result);
+					for(unsigned int j = 0; j < i; ++j)
+						vkDestroySemaphore(mDevice, newRenderFinished[j], NULL);
+					for(size_t j = 0; j < newViews.size(); ++j)
+						vkDestroyImageView(mDevice, newViews[j], NULL);
+					vkDestroySwapchainKHR(mDevice, newSwapchain, NULL);
+					DestroySwapchain();
+					return eSwapchainResult_Failed;
+				}
+			}
+
 			for (size_t i = 0; i < mvSwapchainImageViews.size(); ++i)
 				vkDestroyImageView(mDevice, mvSwapchainImageViews[i], NULL);
+			for(size_t i = 0; i < mvSwapchainRenderFinished.size(); ++i)
+				vkDestroySemaphore(mDevice, mvSwapchainRenderFinished[i], NULL);
 			if (mSwapchain != VK_NULL_HANDLE)
 				vkDestroySwapchainKHR(mDevice, mSwapchain, NULL);
 
@@ -1081,6 +1103,7 @@ namespace hpl {
 			mPresentMode = presentMode;
 			mvSwapchainImages.swap(newImages);
 			mvSwapchainImageViews.swap(newViews);
+			mvSwapchainRenderFinished.swap(newRenderFinished);
 			mvSwapchainImageLayouts.assign(newImageCount, VK_IMAGE_LAYOUT_UNDEFINED);
 			mvSwapchainImageFences.assign(newImageCount, VK_NULL_HANDLE);
 			mlCurrentImage = 0;
@@ -1139,9 +1162,8 @@ namespace hpl {
 				return false;
 
 			DestroySwapchain();
-			// A surface-lost present may leave a binary render-finished semaphore
-			// signaled without a successful presentation wait. Device-idle followed
-			// by rebuilding the frame sync set makes every semaphore state known.
+			// Device-idle followed by rebuilding the synchronization set makes every
+			// semaphore state known after replacing a lost surface.
 			DestroySyncObjects();
 			if(!CreateSyncObjects()) return false;
 			if(mSurface != VK_NULL_HANDLE)
@@ -1270,6 +1292,11 @@ namespace hpl {
 		{
 			if (mDevice != VK_NULL_HANDLE)
 			{
+				for(size_t i = 0; i < mvSwapchainRenderFinished.size(); ++i)
+				{
+					if(mvSwapchainRenderFinished[i] != VK_NULL_HANDLE)
+						vkDestroySemaphore(mDevice, mvSwapchainRenderFinished[i], NULL);
+				}
 				for (size_t i = 0; i < mvSwapchainImageViews.size(); ++i)
 				{
 					if (mvSwapchainImageViews[i] != VK_NULL_HANDLE)
@@ -1287,6 +1314,7 @@ namespace hpl {
 			mSwapchainExtent.height = 0;
 			mvSwapchainImages.clear();
 			mvSwapchainImageViews.clear();
+			mvSwapchainRenderFinished.clear();
 			mvSwapchainImageLayouts.clear();
 			mvSwapchainImageFences.clear();
 		}
@@ -1409,6 +1437,7 @@ namespace hpl {
 		VkExtent2D mAndroidLockedExtent;
 		std::vector<VkImage> mvSwapchainImages;
 		std::vector<VkImageView> mvSwapchainImageViews;
+		std::vector<VkSemaphore> mvSwapchainRenderFinished;
 		std::vector<VkImageLayout> mvSwapchainImageLayouts;
 		std::vector<VkFence> mvSwapchainImageFences;
 		std::vector<cFrameData> mvFrames;
@@ -1669,7 +1698,9 @@ namespace hpl {
 		submitInfo.commandBufferCount = 1;
 		submitInfo.pCommandBuffers = &frame.mCommandBuffer;
 		submitInfo.signalSemaphoreCount = 1;
-		submitInfo.pSignalSemaphores = &frame.mRenderFinished;
+		const VkSemaphore renderFinished =
+			mpImpl->mvSwapchainRenderFinished[mpImpl->mlCurrentImage];
+		submitInfo.pSignalSemaphores = &renderFinished;
 
 		result = vkQueueSubmit(mpImpl->mGraphicsQueue, 1, &submitInfo, frame.mInFlight);
 		mpImpl->mbAcquireWaitPending = false;
@@ -1687,7 +1718,7 @@ namespace hpl {
 		std::memset(&presentInfo, 0, sizeof(presentInfo));
 		presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
 		presentInfo.waitSemaphoreCount = 1;
-		presentInfo.pWaitSemaphores = &frame.mRenderFinished;
+		presentInfo.pWaitSemaphores = &renderFinished;
 		presentInfo.swapchainCount = 1;
 		presentInfo.pSwapchains = &mpImpl->mSwapchain;
 		presentInfo.pImageIndices = &mpImpl->mlCurrentImage;

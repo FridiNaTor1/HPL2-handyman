@@ -294,6 +294,10 @@ namespace hpl {
 		// match HPL's upper-left screen coordinates directly.
 		eGraphicCaps_RenderTargetTextureYOriginTop,
 
+		// True when checking query availability does not require submitting and
+		// waiting for the command stream that recorded the query.
+		eGraphicCaps_NonBlockingOcclusionQueries,
+
 		eGraphicCaps_LastEnum
 	};
 	

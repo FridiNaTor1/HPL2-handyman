@@ -753,6 +753,9 @@ AddStandaloneTestTarget(DeferredRenderScalePolicyTest
 AddStandaloneTestTarget(DeferredDynamicResolutionPolicyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/DeferredDynamicResolutionPolicyTest.cpp
 )
+AddStandaloneTestTarget(PostEffectLogicalExtentPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/PostEffectLogicalExtentPolicyTest.cpp
+)
 AddStandaloneTestTarget(AndroidLeanInputTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/AndroidLeanInputTest.cpp
 )
