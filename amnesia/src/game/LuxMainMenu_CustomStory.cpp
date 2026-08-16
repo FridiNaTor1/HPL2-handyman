@@ -22,6 +22,10 @@
 #include "LuxInputHandler.h"
 #include "LuxSaveHandler.h"
 #include "LuxProgressLogHandler.h"
+#include "LuxCustomStoryAndroidBridge.h"
+
+#include <cstdio>
+#include <system_error>
 
 
 //-----------------------------------------------------------------------
@@ -321,12 +325,22 @@ cLuxMainMenu_CustomStoryList::cLuxMainMenu_CustomStoryList(cGuiSet *apGuiSet, cG
 	mvWindowSize = cVector2f(600,440);
 
 	mpStoryWindow = apWindow;
+	mpImportButton = NULL;
+	mbImportRunning.store(false);
+	mbImportCancelRequested.store(false);
+	mbImportFinished = false;
+	mbAndroidPickerOutstanding = false;
+	cLuxCustomStoryAndroidPickerSnapshot pickerSnapshot;
+	LuxCustomStoryAndroid_GetPickerSnapshot(pickerSnapshot);
+	mlAndroidPickerSequence = pickerSnapshot.mlSequence;
 }
 
 //-----------------------------------------------------------------------
 
 cLuxMainMenu_CustomStoryList::~cLuxMainMenu_CustomStoryList()
 {
+	mbImportCancelRequested.store(true, std::memory_order_relaxed);
+	if(mImportThread.joinable()) mImportThread.join();
 }
 
 //-----------------------------------------------------------------------
@@ -361,6 +375,16 @@ void cLuxMainMenu_CustomStoryList::CreateGui()
 	vPos.x = mpWindow->GetSize().x - fButtonWidth*2-fButtonSepp-5;
 	vPos.y = mpWindow->GetSize().y - 25 - 10;
 
+	//Import archive (the secure atomic installer is currently supported on
+	//Linux and Android).
+#if defined(LINUX) || defined(__ANDROID__)
+	mpImportButton = mpGuiSet->CreateWidgetButton(
+		cVector3f(fBorderSize, vPos.y, vPos.z), cVector2f(205,30),
+		_W("Import Custom Story"), mpWindow);
+	mpImportButton->AddCallback(eGuiMessage_ButtonPressed, this,
+		kGuiCallback(PressImport));
+#endif
+
 	//Start
 	cWidgetButton* pButton  = mpGuiSet->CreateWidgetButton(vPos,cVector2f(fButtonWidth,30),kTranslate("Global","OK"),mpWindow);
 	pButton->AddCallback(eGuiMessage_ButtonPressed,this, kGuiCallback(PressOK));
@@ -392,7 +416,11 @@ void cLuxMainMenu_CustomStoryList::ExitPressed()
 void cLuxMainMenu_CustomStoryList::OnSetActive(bool abX)
 {
 	if(abX)
+	{
 		PopulateStoryList();
+		PollAndroidPicker();
+		PollArchiveImport();
+	}
 	else
 		ClearStoryList();
 }
@@ -505,6 +533,8 @@ void cLuxMainMenu_CustomStoryList::LoadStory(int alIdx)
 
 bool cLuxMainMenu_CustomStoryList::WindowOnUpdate(iWidget* apWidget, const cGuiMessageData& aData)
 {
+	PollAndroidPicker();
+	PollArchiveImport();
 	return true; 
 }
 kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_CustomStoryList, WindowOnUpdate);
@@ -555,6 +585,181 @@ bool cLuxMainMenu_CustomStoryList::PressCancel(iWidget* apWidget, const cGuiMess
 	return true; 
 }
 kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_CustomStoryList, PressCancel);
+
+//-----------------------------------------------------------------------
+
+bool cLuxMainMenu_CustomStoryList::PressImport(iWidget* apWidget,
+	const cGuiMessageData& aData)
+{
+	if(mbImportRunning.load() || mbAndroidPickerOutstanding ||
+		mpGuiSet->PopUpIsActive()) return true;
+
+#ifdef __ANDROID__
+	std::string error;
+	if(!LuxCustomStoryAndroid_RequestArchivePicker(error))
+	{
+		mpGuiSet->CreatePopUpMessageBox(_W("Custom Story Import"),
+			cString::To16Char(error), kTranslate("Global", "OK"), _W(""),
+			NULL, NULL);
+		return true;
+	}
+	mbAndroidPickerOutstanding = true;
+	SetImportButtonBusy(true, _W("Choose an archive..."));
+#elif defined(LINUX)
+	mvPickedArchives.clear();
+	cGuiPopUpFilePicker* picker = mpGuiSet->CreatePopUpLoadFilePicker(
+		mvPickedArchives, false,
+		cPlatform::GetSystemSpecialPath(eSystemPath_Personal), false,
+		this, kGuiCallback(ImportPickerCallback));
+	picker->SetAddPickedPathToResources(false);
+	const int category = picker->AddCategory(
+		_W("Custom Story archives"), _W("*.zip"));
+	picker->AddFilter(category, _W("*.tar"));
+	picker->AddFilter(category, _W("*.tar.gz"));
+	picker->AddFilter(category, _W("*.tgz"));
+#else
+	return true;
+#endif
+	return true;
+}
+kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_CustomStoryList, PressImport);
+
+//-----------------------------------------------------------------------
+
+bool cLuxMainMenu_CustomStoryList::ImportPickerCallback(iWidget* apWidget,
+	const cGuiMessageData& aData)
+{
+	if(aData.mlVal != 0 && !mvPickedArchives.empty())
+	{
+		const tWString& archive = mvPickedArchives[0];
+		StartArchiveImport(cString::To8Char(archive),
+			cString::To8Char(cString::GetFileNameW(archive)), false);
+	}
+	return true;
+}
+kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_CustomStoryList,
+	ImportPickerCallback);
+
+//-----------------------------------------------------------------------
+
+std::string cLuxMainMenu_CustomStoryList::GetImportDestination() const
+{
+#ifdef USERDIR_RESOURCES
+	const tWString root = gpBase->msUserResourceDir +
+		cString::To16Char(gpBase->msCustomStoryPath);
+#else
+	const tWString root = cString::To16Char(gpBase->msCustomStoryPath);
+#endif
+	return cString::To8Char(root);
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxMainMenu_CustomStoryList::StartArchiveImport(
+	const std::string& asArchivePath, const std::string& asDisplayName,
+	bool abDeleteSource)
+{
+	if(asArchivePath.empty() || mbImportRunning.load()) return;
+	if(mImportThread.joinable()) mImportThread.join();
+	{
+		std::lock_guard<std::mutex> lock(mImportMutex);
+		mbImportRunning.store(true);
+		mbImportCancelRequested.store(false, std::memory_order_relaxed);
+		mbImportFinished = false;
+	}
+	SetImportButtonBusy(true, _W("Importing..."));
+	try
+	{
+		mImportThread = std::thread(
+			&cLuxMainMenu_CustomStoryList::ImportArchiveWorker, this,
+			asArchivePath, asDisplayName, GetImportDestination(), abDeleteSource);
+	}
+	catch(const std::system_error&)
+	{
+		mbImportRunning.store(false);
+		SetImportButtonBusy(false, _W("Import Custom Story"));
+		mpGuiSet->CreatePopUpMessageBox(_W("Custom Story Import Failed"),
+			_W("The background import task could not be started."),
+			kTranslate("Global", "OK"), _W(""), NULL, NULL);
+	}
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxMainMenu_CustomStoryList::ImportArchiveWorker(
+	std::string asArchivePath, std::string asDisplayName,
+	std::string asInstallRoot, bool abDeleteSource)
+{
+	cLuxCustomStoryArchiveImportResult result = LuxImportCustomStoryArchive(
+		asArchivePath, asDisplayName, asInstallRoot,
+		&mbImportCancelRequested);
+	if(abDeleteSource) std::remove(asArchivePath.c_str());
+	std::lock_guard<std::mutex> lock(mImportMutex);
+	mImportResult = result;
+	mbImportRunning.store(false);
+	mbImportFinished = true;
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxMainMenu_CustomStoryList::PollArchiveImport()
+{
+	cLuxCustomStoryArchiveImportResult result;
+	{
+		std::lock_guard<std::mutex> lock(mImportMutex);
+		if(!mbImportFinished) return;
+		result = mImportResult;
+		mbImportFinished = false;
+	}
+	if(mImportThread.joinable()) mImportThread.join();
+	SetImportButtonBusy(false, _W("Import Custom Story"));
+	if(result.mResult == eLuxCustomStoryArchiveResult_Success)
+		PopulateStoryList();
+
+	const tWString title = result.mResult ==
+		eLuxCustomStoryArchiveResult_Success ?
+		_W("Custom Story Imported") : _W("Custom Story Import Failed");
+	mpGuiSet->CreatePopUpMessageBox(title,
+		cString::To16Char(result.msMessage), kTranslate("Global", "OK"),
+		_W(""), NULL, NULL);
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxMainMenu_CustomStoryList::PollAndroidPicker()
+{
+#ifdef __ANDROID__
+	cLuxCustomStoryAndroidPickerSnapshot snapshot;
+	LuxCustomStoryAndroid_GetPickerSnapshot(snapshot);
+	if(snapshot.mlSequence == mlAndroidPickerSequence) return;
+	mlAndroidPickerSequence = snapshot.mlSequence;
+	mbAndroidPickerOutstanding = false;
+	if(snapshot.mStatus == eLuxCustomStoryAndroidPickerStatus_Selected)
+	{
+		StartArchiveImport(snapshot.msArchivePath, snapshot.msDisplayName, true);
+		return;
+	}
+	SetImportButtonBusy(false, _W("Import Custom Story"));
+	if(snapshot.mStatus == eLuxCustomStoryAndroidPickerStatus_Error)
+	{
+		const std::string message = snapshot.msMessage.empty() ?
+			"Android could not read the selected archive." : snapshot.msMessage;
+		mpGuiSet->CreatePopUpMessageBox(_W("Custom Story Import Failed"),
+			cString::To16Char(message), kTranslate("Global", "OK"), _W(""),
+			NULL, NULL);
+	}
+#endif
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxMainMenu_CustomStoryList::SetImportButtonBusy(bool abBusy,
+	const tWString& asText)
+{
+	if(mpImportButton == NULL) return;
+	mpImportButton->SetEnabled(!abBusy);
+	mpImportButton->SetText(asText);
+}
 
 //-----------------------------------------------------------------------
 

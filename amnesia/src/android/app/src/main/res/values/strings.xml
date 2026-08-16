@@ -1,15 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Amnesia: The Dark Descent</string>
-    <string name="import_title">Retail game data required</string>
-    <string name="import_instructions">Choose the root of a legally installed Amnesia: The Dark Descent game. The required data will be copied into this app’s private storage. The original folder will not be changed.</string>
-    <string name="import_choose_button">Choose retail folder</string>
-    <string name="import_retry_button">Choose another folder</string>
-    <string name="import_validating">Checking the selected folder…</string>
-    <string name="import_progress">Copying %1$d files (%2$.1f MiB)…\n%3$s</string>
+    <string name="import_title">Game data required</string>
+    <string name="import_instructions">This app does not include the retail game assets. On a computer where you legally own Amnesia: The Dark Descent, create a ZIP, TAR, TAR.GZ, or TGZ archive of the game folder, copy it to this device, then import it here. The archive may contain the game inside one top-level folder. Import is only needed once; after it succeeds, the original archive can be deleted to recover space.</string>
+    <string name="import_choose_button">Import game data</string>
+    <string name="import_retry_button">Choose another archive</string>
+    <string name="import_validating">Checking and unpacking the selected archive…</string>
+    <string name="import_progress">Unpacked %1$d files (%2$.1f MiB)…\n%3$s</string>
     <string name="import_complete">Imported %1$d files (%2$.1f MiB).</string>
-    <string name="import_failed">Import failed: %1$s\n\nSelect the retail game folder and try again.</string>
-    <string name="import_no_folder">No folder was selected.</string>
-    <string name="import_picker_unavailable">This device does not provide a compatible folder picker.</string>
-    <string name="import_invalid_folder">That is not the retail game root. Select the folder containing resources.cfg and config/main_init.cfg.</string>
+    <string name="import_failed">Import failed: %1$s\n\nChoose a complete archive of the retail game folder and try again.</string>
+    <string name="import_no_archive">No archive was selected.</string>
+    <string name="import_picker_unavailable">This device does not provide a compatible file picker.</string>
 </resources>

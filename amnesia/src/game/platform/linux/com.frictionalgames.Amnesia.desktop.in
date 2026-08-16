@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Amnesia: The Dark Descent
+Comment=Play Amnesia: The Dark Descent
+Exec=@AMNESIA_DESKTOP_EXECUTABLE@
+TryExec=@AMNESIA_DESKTOP_EXECUTABLE@
+Icon=@AMNESIA_APP_ID@
+Terminal=false
+NoDisplay=true
+Categories=Game;AdventureGame;
+StartupWMClass=@AMNESIA_APP_ID@
+Keywords=Amnesia;Horror;Adventure;

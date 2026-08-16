@@ -127,6 +127,18 @@ The game executable is `build/Amnesia.bin.x86_64`. `GameRelease` also builds
 the old FLTK launcher; the launcher itself remains X11-based, so a pure
 Wayland session can build or run the `Amnesia` target directly.
 
+The game registers its own SDL window icon and Linux application id. Install
+the matching desktop entry and hicolor icon into a standard prefix so Wayland
+compositors and taskbars can associate the running window with Amnesia:
+
+```sh
+cmake --install build --prefix ~/.local
+```
+
+The desktop entry is association-only (hidden from application launchers),
+because the game still needs to be started with the retail data directory as
+its working directory.
+
 To build only the original bundled-SDL/OpenGL path:
 
 ```sh
@@ -215,14 +227,30 @@ the Android toolchain and verifies downloaded source archives; its first run
 downloads those public build dependencies.
 
 The APK contains the open-source engine and its native libraries, but no retail
-Amnesia assets. On first launch, Android's system folder picker asks for the
-root of a legally installed retail game—the folder containing `resources.cfg`
-and `config/main_init.cfg`. The launcher validates the selection, copies the
-needed files into app-private storage with visible progress, and atomically
-activates the completed copy. It never changes the selected source folder,
-retains no access grant after copying, and requests neither broad storage nor
-network permission. Ensure the device has enough free space for a second copy
-of the retail data.
+Amnesia assets. On first launch, the app explains what is missing and displays
+an **Import Game Data** button. Create a ZIP, TAR, TAR.GZ, or TGZ archive of a
+legally installed *Amnesia: The Dark Descent* Steam folder, copy that archive
+to the phone, and select it with Android's system document picker. A normal
+`steamapps/common/...` directory wrapper is allowed.
+
+The launcher locates and validates the complete retail data inside the
+archive, extracts it into app-private staging storage with visible progress,
+and atomically activates it only after validation succeeds. A failed import
+cannot partially replace a working installation. The selected source archive
+is never modified, its access grant is released after import, and the app
+requests neither broad storage nor network permission. This is normally a
+one-time operation; later launches go directly to the game. Ensure the device
+has enough temporary free space for the archive and extracted retail data.
+For strict ZIP metadata and link validation, select an archive from a local,
+seekable document provider rather than a streaming-only cloud provider.
+
+Custom Stories can also be installed without a file manager. Open **Custom
+Stories**, choose **Import Custom Story**, and select one ZIP, TAR, TAR.GZ, or
+TGZ archive. The importer accepts exactly one story per archive, verifies its
+`custom_story_settings.cfg` and declared start map, rejects unsafe paths,
+links, special files, duplicate entries, and oversized archives, then installs
+it without overwriting an existing story. Linux provides the same button using
+the game's native file picker.
 
 For development, a debuggable APK and retail installation can be installed and
 copied directly over adb:
@@ -337,3 +365,7 @@ maximum refresh rate.
 ## License
 
 All code is under the GNU General Public License version 3. See `LICENSE`.
+The Android archive importer also distributes Apache Commons libraries under
+the Apache License 2.0; exact versions and the license/NOTICE files packaged
+in the APK are listed in
+[`amnesia/src/android/THIRD_PARTY_NOTICES.md`](amnesia/src/android/THIRD_PARTY_NOTICES.md).

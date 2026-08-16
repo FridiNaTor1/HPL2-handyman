@@ -255,6 +255,7 @@ namespace hpl {
 				cPlatform::CreateMessageBox(_W("Warning!"),
 					_W("Could not set displaymode and 640x480 is used instead!\n"));
 		}
+		ApplyRegisteredSDLWindowIcon(mpScreen);
 
 		SDL_ClearError();
 		if(!ApplySDLWindowStartupFullscreen(mpScreen, startupMode))

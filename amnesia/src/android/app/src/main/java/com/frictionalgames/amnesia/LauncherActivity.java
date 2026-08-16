@@ -10,59 +10,64 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.DocumentsContract;
+import android.os.ParcelFileDescriptor;
+import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
-import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
+import java.io.FileInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.StandardCopyOption;
-import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Verifies or imports the user's retail data before entering SDLActivity.
- * The selected document tree is read once and copied into app-private storage;
- * the application never requests broad storage access.
+ * A selected archive is securely unpacked once into app-private storage; the
+ * application never requests broad storage access.
  */
 public final class LauncherActivity extends Activity {
     public static final String EXTRA_PREPARE_ONLY = "hpl2.prepare_only";
 
-    private static final int REQUEST_RETAIL_TREE = 1001;
-    private static final int COPY_BUFFER_SIZE = 128 * 1024;
-    private static final int MAX_TREE_DEPTH = 64;
+    private static final int REQUEST_RETAIL_ARCHIVE = 1001;
     private static final long PROGRESS_INTERVAL_NANOS = 200_000_000L;
 
     private static final String GAME_DIRECTORY = "game";
-    private static final String STAGING_DIRECTORY = "game.importing";
+    private static final String LEGACY_STAGING_DIRECTORY = "game.importing";
+    private static final String LEGACY_READY_DIRECTORY = "game.ready";
+    private static final String STAGING_DIRECTORY_PREFIX = "game.importing.";
+    private static final String READY_DIRECTORY_PREFIX = "game.ready.";
     private static final String BACKUP_DIRECTORY = "game.previous";
 
-    private static final String[] CHILD_PROJECTION = {
-        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-        DocumentsContract.Document.COLUMN_MIME_TYPE
-    };
+    private static final Object PROMOTION_LOCK = new Object();
+    private static final Set<String> ACTIVE_IMPORT_DIRECTORIES = new HashSet<>();
+    private static final AtomicLong NEXT_IMPORT_GENERATION = new AtomicLong();
 
-    private static final String[] SKIPPED_FILE_SUFFIXES = {
-        ".exe", ".dll", ".so", ".dylib", ".bin", ".a", ".pdb",
-        ".pdf", ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2",
-        ".xz", ".appimage", ".bat", ".sh"
+    private static final String[] ARCHIVE_MIME_TYPES = {
+        "application/zip",
+        "application/x-zip",
+        "application/x-zip-compressed",
+        "application/tar",
+        "application/x-tar",
+        "application/gzip",
+        "application/x-gzip",
+        "application/x-compressed-tar",
+        "application/x-gtar",
+        "application/x-tgz",
+        "application/octet-stream"
     };
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -72,6 +77,7 @@ public final class LauncherActivity extends Activity {
     private ProgressBar progressView;
     private Button chooseButton;
     private boolean importRunning;
+    private long lastProgressUpdateNanos;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -88,15 +94,21 @@ public final class LauncherActivity extends Activity {
 
         final File filesDirectory = getFilesDir();
         final File gameDirectory = new File(filesDirectory, GAME_DIRECTORY);
-        final File stagingDirectory = new File(filesDirectory, STAGING_DIRECTORY);
         final File backupDirectory = new File(filesDirectory, BACKUP_DIRECTORY);
 
-        recoverInterruptedPromotion(gameDirectory, backupDirectory);
-        if (isValidRetailDirectory(gameDirectory)) {
+        final boolean hasValidPrivateData;
+        synchronized (PROMOTION_LOCK) {
+            recoverInterruptedPromotion(gameDirectory, backupDirectory);
+            hasValidPrivateData =
+                GameDataImportPolicy.isValidRetailDirectory(gameDirectory);
+        }
+        if (hasValidPrivateData) {
             importExecutor.execute(() -> {
-                deleteRecursively(stagingDirectory);
-                deleteRecursively(backupDirectory);
-                deleteDiscardedDirectories(filesDirectory);
+                synchronized (PROMOTION_LOCK) {
+                    deleteInactiveImportDirectories(filesDirectory);
+                    deleteRecursively(backupDirectory);
+                    deleteDiscardedDirectories(filesDirectory);
+                }
             });
             launchGame();
             return;
@@ -106,16 +118,13 @@ public final class LauncherActivity extends Activity {
         // the app-specific external directory. Keep that development fallback;
         // production builds always require the canonical private import above.
         if (isDebuggable() && externalFilesDirectory != null
-            && isValidRetailDirectory(new File(externalFilesDirectory,
+            && GameDataImportPolicy.isValidRetailDirectory(new File(externalFilesDirectory,
                 GAME_DIRECTORY))) {
             launchGame();
             return;
         }
 
         createImportView();
-        if (savedInstanceState == null) {
-            mainHandler.post(this::requestRetailTree);
-        }
     }
 
     private boolean isDebuggable() {
@@ -129,18 +138,25 @@ public final class LauncherActivity extends Activity {
     }
 
     @Override
+    public void onBackPressed() {
+        if (!importRunning) {
+            super.onBackPressed();
+        }
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQUEST_RETAIL_TREE) {
+        if (requestCode != REQUEST_RETAIL_ARCHIVE) {
             return;
         }
 
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
-            showError(getString(R.string.import_no_folder));
+            showError(getString(R.string.import_no_archive));
             return;
         }
 
-        beginImport(data.getData());
+        beginImport(data.getData(), queryDisplayName(data.getData()));
     }
 
     private void createImportView() {
@@ -177,7 +193,7 @@ public final class LauncherActivity extends Activity {
 
         chooseButton = new Button(this);
         chooseButton.setText(R.string.import_choose_button);
-        chooseButton.setOnClickListener(view -> requestRetailTree());
+        chooseButton.setOnClickListener(view -> requestRetailArchive());
         LinearLayout.LayoutParams buttonParameters = wrapParameters();
         buttonParameters.setMargins(0, itemSpacing, 0, 0);
         page.addView(chooseButton, buttonParameters);
@@ -197,62 +213,97 @@ public final class LauncherActivity extends Activity {
             LinearLayout.LayoutParams.WRAP_CONTENT);
     }
 
-    private void requestRetailTree() {
+    private void requestRetailArchive() {
         if (importRunning) {
             return;
         }
 
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-            | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, ARCHIVE_MIME_TYPES);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
-            startActivityForResult(intent, REQUEST_RETAIL_TREE);
+            startActivityForResult(intent, REQUEST_RETAIL_ARCHIVE);
         } catch (RuntimeException exception) {
             showError(getString(R.string.import_picker_unavailable));
         }
     }
 
-    private void beginImport(Uri treeUri) {
+    private void beginImport(Uri archiveUri, String displayName) {
         if (importRunning) {
             return;
         }
 
         importRunning = true;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         progressView.setVisibility(View.VISIBLE);
         chooseButton.setEnabled(false);
         statusView.setText(R.string.import_validating);
 
-        importExecutor.execute(() -> importRetailTree(treeUri));
+        importExecutor.execute(() -> importRetailArchive(archiveUri, displayName));
     }
 
-    private void importRetailTree(Uri treeUri) {
+    private void importRetailArchive(Uri archiveUri, String displayName) {
         final File filesDirectory = getFilesDir();
         final File gameDirectory = new File(filesDirectory, GAME_DIRECTORY);
-        final File stagingDirectory = new File(filesDirectory, STAGING_DIRECTORY);
         final File backupDirectory = new File(filesDirectory, BACKUP_DIRECTORY);
+        final String generation = Long.toUnsignedString(System.nanoTime()) + "."
+            + Long.toUnsignedString(NEXT_IMPORT_GENERATION.incrementAndGet());
+        final File stagingDirectory = new File(filesDirectory,
+            STAGING_DIRECTORY_PREFIX + generation);
+        final File readyDirectory = new File(filesDirectory,
+            READY_DIRECTORY_PREFIX + generation);
+        boolean registered = false;
 
         try {
-            Uri rootUri = buildRootDocumentUri(treeUri);
-            validateSelectedRetailRoot(treeUri, rootUri);
-
-            deleteDiscardedDirectories(filesDirectory);
-            deleteRecursively(stagingDirectory);
+            checkImportInterrupted();
+            synchronized (PROMOTION_LOCK) {
+                ACTIVE_IMPORT_DIRECTORIES.add(stagingDirectory.getName());
+                ACTIVE_IMPORT_DIRECTORIES.add(readyDirectory.getName());
+                registered = true;
+                deleteInactiveImportDirectories(filesDirectory);
+                deleteDiscardedDirectories(filesDirectory);
+            }
             if (!stagingDirectory.mkdir()) {
                 throw new IOException("Could not create the private staging directory.");
             }
 
-            CopyProgress progress = new CopyProgress();
-            Set<String> visitedDocuments = new HashSet<>();
-            copyDirectory(treeUri, rootUri, stagingDirectory, visitedDocuments,
-                progress, 0);
-
-            if (!isValidRetailDirectory(stagingDirectory)) {
-                throw new IOException("The copied folder is missing required game files.");
+            final GameDataArchiveExtractor.Result progress;
+            ContentResolver resolver = getContentResolver();
+            ParcelFileDescriptor descriptor = resolver.openFileDescriptor(
+                archiveUri, "r");
+            if (descriptor == null) {
+                throw new IOException("The selected archive could not be opened.");
+            }
+            try (FileInputStream input =
+                     new ParcelFileDescriptor.AutoCloseInputStream(descriptor)) {
+                progress = GameDataArchiveExtractor.extract(input.getChannel(), displayName,
+                    stagingDirectory, this::postImportProgress);
             }
 
-            promoteStagingDirectory(stagingDirectory, gameDirectory,
-                backupDirectory);
-            deleteRecursively(backupDirectory);
+            File retailRoot = GameDataImportPolicy.locateRetailRoot(stagingDirectory);
+            checkImportInterrupted();
+            atomicMove(retailRoot, readyDirectory);
+            if (!retailRoot.equals(stagingDirectory)) {
+                deleteRecursively(stagingDirectory);
+            }
+            GameDataImportPolicy.validateRetailDirectory(readyDirectory);
+
+            checkImportInterrupted();
+            synchronized (PROMOTION_LOCK) {
+                checkImportInterrupted();
+                recoverInterruptedPromotion(gameDirectory, backupDirectory);
+                if (GameDataImportPolicy.isValidRetailDirectory(gameDirectory)) {
+                    // A previous Activity's import completed while this archive
+                    // was unpacking. Preserve that valid install.
+                    deleteRecursively(readyDirectory);
+                } else {
+                    promoteStagingDirectory(readyDirectory, gameDirectory,
+                        backupDirectory);
+                    deleteRecursively(backupDirectory);
+                }
+            }
 
             mainHandler.post(() -> {
                 if (isFinishing() || isDestroyed()) {
@@ -264,221 +315,74 @@ public final class LauncherActivity extends Activity {
             });
         } catch (Exception exception) {
             deleteRecursively(stagingDirectory);
+            deleteRecursively(readyDirectory);
             final String detail = exception.getMessage() == null
                 ? exception.getClass().getSimpleName() : exception.getMessage();
             mainHandler.post(() -> showError(detail));
         } finally {
+            if (registered) {
+                synchronized (PROMOTION_LOCK) {
+                    ACTIVE_IMPORT_DIRECTORIES.remove(stagingDirectory.getName());
+                    ACTIVE_IMPORT_DIRECTORIES.remove(readyDirectory.getName());
+                }
+            }
             try {
-                revokeUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                revokeUriPermission(archiveUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             } catch (RuntimeException ignored) {
                 // The provider may already have withdrawn its transient grant.
             }
         }
     }
 
-    private Uri buildRootDocumentUri(Uri treeUri) throws IOException {
-        try {
-            String rootDocumentId = DocumentsContract.getTreeDocumentId(treeUri);
-            return DocumentsContract.buildDocumentUriUsingTree(treeUri,
-                rootDocumentId);
-        } catch (RuntimeException exception) {
-            throw new IOException("The selected provider returned an invalid folder.",
-                exception);
-        }
-    }
-
-    private void validateSelectedRetailRoot(Uri treeUri, Uri rootUri)
-        throws IOException {
-        List<DocumentEntry> rootEntries = listChildren(treeUri, rootUri);
-        DocumentEntry resources = findChild(rootEntries, "resources.cfg");
-        DocumentEntry config = findChild(rootEntries, "config");
-        if (resources == null || resources.isDirectory
-            || config == null || !config.isDirectory) {
-            throw new IOException(getString(R.string.import_invalid_folder));
-        }
-
-        Uri configUri = DocumentsContract.buildDocumentUriUsingTree(treeUri,
-            config.documentId);
-        DocumentEntry mainInit = findChild(listChildren(treeUri, configUri),
-            "main_init.cfg");
-        if (mainInit == null || mainInit.isDirectory) {
-            throw new IOException(getString(R.string.import_invalid_folder));
-        }
-    }
-
-    private static DocumentEntry findChild(List<DocumentEntry> entries,
-        String wantedName) {
-        for (DocumentEntry entry : entries) {
-            if (wantedName.equals(entry.displayName)) {
-                return entry;
-            }
-        }
-        return null;
-    }
-
-    private List<DocumentEntry> listChildren(Uri treeUri, Uri parentUri)
-        throws IOException {
-        final Uri childrenUri;
-        try {
-            childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-                treeUri, DocumentsContract.getDocumentId(parentUri));
-        } catch (RuntimeException exception) {
-            throw new IOException("The selected provider returned an invalid directory.",
-                exception);
-        }
-
-        List<DocumentEntry> entries = new ArrayList<>();
-        Set<String> names = new HashSet<>();
-        ContentResolver resolver = getContentResolver();
-        try (Cursor cursor = resolver.query(childrenUri, CHILD_PROJECTION,
-            null, null, null)) {
-            if (cursor == null) {
-                throw new IOException("The selected folder could not be read.");
-            }
-
-            while (cursor.moveToNext()) {
-                String documentId = cursor.getString(0);
-                String displayName = cursor.getString(1);
-                String mimeType = cursor.getString(2);
-                validateDocumentEntry(documentId, displayName, names);
-                entries.add(new DocumentEntry(documentId, displayName,
-                    DocumentsContract.Document.MIME_TYPE_DIR.equals(mimeType)));
-            }
-        } catch (SecurityException exception) {
-            throw new IOException("Access to the selected folder was denied.",
-                exception);
-        } catch (RuntimeException exception) {
-            throw new IOException("The selected folder could not be read.",
-                exception);
-        }
-        return entries;
-    }
-
-    private static void validateDocumentEntry(String documentId,
-        String displayName, Set<String> siblingNames) throws IOException {
-        if (documentId == null || documentId.isEmpty()
-            || displayName == null || displayName.isEmpty()
-            || ".".equals(displayName) || "..".equals(displayName)
-            || displayName.indexOf('/') >= 0 || displayName.indexOf('\\') >= 0
-            || displayName.indexOf('\0') >= 0) {
-            throw new IOException("The selected folder contains an invalid file name.");
-        }
-        if (!siblingNames.add(displayName)) {
-            throw new IOException("The selected folder contains duplicate file names.");
-        }
-    }
-
-    private void copyDirectory(Uri treeUri, Uri sourceDirectory,
-        File destinationDirectory, Set<String> visitedDocuments,
-        CopyProgress progress, int depth) throws IOException {
-        checkInterrupted();
-        if (depth > MAX_TREE_DEPTH) {
-            throw new IOException("The selected folder is nested too deeply.");
-        }
-
-        String directoryId = DocumentsContract.getDocumentId(sourceDirectory);
-        if (!visitedDocuments.add(directoryId)) {
-            throw new IOException("The selected provider returned a directory cycle.");
-        }
-
-        for (DocumentEntry entry : listChildren(treeUri, sourceDirectory)) {
-            checkInterrupted();
-            Uri source = DocumentsContract.buildDocumentUriUsingTree(treeUri,
-                entry.documentId);
-            File destination = new File(destinationDirectory, entry.displayName);
-
-            if (entry.isDirectory) {
-                if (!destination.mkdir()) {
-                    throw new IOException("Could not create " + entry.displayName + ".");
-                }
-                copyDirectory(treeUri, source, destination, visitedDocuments,
-                    progress, depth + 1);
-            } else if (!shouldSkipFile(entry.displayName)) {
-                copyFile(source, destination, progress);
-            }
-        }
-    }
-
-    private void copyFile(Uri source, File destination, CopyProgress progress)
-        throws IOException {
-        ContentResolver resolver = getContentResolver();
-        try (InputStream rawInput = resolver.openInputStream(source)) {
-            if (rawInput == null) {
-                throw new IOException("Could not open " + destination.getName() + ".");
-            }
-            try (BufferedInputStream input = new BufferedInputStream(rawInput,
-                     COPY_BUFFER_SIZE);
-                 FileOutputStream rawOutput = new FileOutputStream(destination);
-                 BufferedOutputStream output = new BufferedOutputStream(rawOutput,
-                     COPY_BUFFER_SIZE)) {
-                byte[] buffer = new byte[COPY_BUFFER_SIZE];
-                int count;
-                while ((count = input.read(buffer)) != -1) {
-                    checkInterrupted();
-                    output.write(buffer, 0, count);
-                    progress.byteCount += count;
-                    maybePostProgress(progress, destination.getName());
+    private String queryDisplayName(Uri archiveUri) {
+        try (Cursor cursor = getContentResolver().query(archiveUri,
+            new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String displayName = cursor.getString(0);
+                if (displayName != null && !displayName.isEmpty()) {
+                    return displayName;
                 }
             }
-            progress.fileCount++;
-            maybePostProgress(progress, destination.getName());
-        } catch (SecurityException exception) {
-            throw new IOException("Access to " + destination.getName()
-                + " was denied.", exception);
-        } catch (IOException exception) {
-            destination.delete();
-            throw exception;
+        } catch (RuntimeException ignored) {
+            // Format detection primarily uses the file signature. A display
+            // name is only needed for legacy TAR files without a ustar marker.
         }
+        return "selected archive";
     }
 
-    private void maybePostProgress(CopyProgress progress, String currentName) {
+    private void postImportProgress(long fileCount, long byteCount,
+        String currentName) {
         long now = System.nanoTime();
-        if (now - progress.lastUpdateNanos < PROGRESS_INTERVAL_NANOS) {
+        if (now - lastProgressUpdateNanos < PROGRESS_INTERVAL_NANOS) {
             return;
         }
-        progress.lastUpdateNanos = now;
-        final long files = progress.fileCount;
-        final double megabytes = formatMegabytes(progress.byteCount);
+        lastProgressUpdateNanos = now;
+        final double megabytes = formatMegabytes(byteCount);
         mainHandler.post(() -> {
             if (!isFinishing() && !isDestroyed() && statusView != null) {
                 statusView.setText(getString(R.string.import_progress,
-                    files, megabytes, currentName));
+                    fileCount, megabytes, currentName));
             }
         });
-    }
-
-    private static boolean shouldSkipFile(String displayName) {
-        String lowerName = displayName.toLowerCase(Locale.ROOT);
-        for (String suffix : SKIPPED_FILE_SUFFIXES) {
-            if (lowerName.endsWith(suffix)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static double formatMegabytes(long bytes) {
         return bytes / (1024.0 * 1024.0);
     }
 
-    private static void checkInterrupted() throws InterruptedIOException {
+    private static void checkImportInterrupted() throws InterruptedIOException {
         if (Thread.currentThread().isInterrupted()) {
             throw new InterruptedIOException("Import was interrupted.");
         }
     }
 
-    private static boolean isValidRetailDirectory(File directory) {
-        return new File(directory, "resources.cfg").isFile()
-            && new File(directory, "config/main_init.cfg").isFile();
-    }
-
     private static void recoverInterruptedPromotion(File gameDirectory,
         File backupDirectory) {
-        if (isValidRetailDirectory(gameDirectory)) {
+        if (GameDataImportPolicy.isValidRetailDirectory(gameDirectory)) {
             return;
         }
 
-        if (isValidRetailDirectory(backupDirectory)) {
+        if (GameDataImportPolicy.isValidRetailDirectory(backupDirectory)) {
             File discardedDirectory = null;
             try {
                 if (gameDirectory.exists()) {
@@ -507,9 +411,9 @@ public final class LauncherActivity extends Activity {
                 // the backup after it has been staged successfully.
             }
         }
-        // A staging tree is never promoted after process death because its two
-        // marker files may have been copied before the rest of the retail data.
-        // It is removed on the import worker rather than blocking the UI thread.
+        // Staging and ready trees are never promoted after process death. They
+        // are removed on the next import or successful-launch cleanup rather
+        // than blocking the UI thread.
     }
 
     private static void promoteStagingDirectory(File stagingDirectory,
@@ -564,6 +468,23 @@ public final class LauncherActivity extends Activity {
         }
     }
 
+    private static void deleteInactiveImportDirectories(File filesDirectory) {
+        File[] children = filesDirectory.listFiles();
+        if (children == null) {
+            return;
+        }
+        for (File child : children) {
+            String name = child.getName();
+            boolean isImportDirectory = LEGACY_STAGING_DIRECTORY.equals(name)
+                || LEGACY_READY_DIRECTORY.equals(name)
+                || name.startsWith(STAGING_DIRECTORY_PREFIX)
+                || name.startsWith(READY_DIRECTORY_PREFIX);
+            if (isImportDirectory && !ACTIVE_IMPORT_DIRECTORIES.contains(name)) {
+                deleteRecursively(child);
+            }
+        }
+    }
+
     private static void atomicMove(File source, File destination)
         throws IOException {
         try {
@@ -579,7 +500,7 @@ public final class LauncherActivity extends Activity {
         if (target == null || !target.exists()) {
             return;
         }
-        if (target.isDirectory()) {
+        if (Files.isDirectory(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             File[] children = target.listFiles();
             if (children != null) {
                 for (File child : children) {
@@ -596,34 +517,18 @@ public final class LauncherActivity extends Activity {
             return;
         }
         progressView.setVisibility(View.GONE);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         statusView.setText(getString(R.string.import_failed, detail));
         chooseButton.setText(R.string.import_retry_button);
         chooseButton.setEnabled(true);
     }
 
     private void launchGame() {
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         Intent intent = new Intent(this, AmnesiaActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
         startActivity(intent);
         finish();
     }
 
-    private static final class DocumentEntry {
-        final String documentId;
-        final String displayName;
-        final boolean isDirectory;
-
-        DocumentEntry(String documentId, String displayName,
-            boolean isDirectory) {
-            this.documentId = documentId;
-            this.displayName = displayName;
-            this.isDirectory = isDirectory;
-        }
-    }
-
-    private static final class CopyProgress {
-        long fileCount;
-        long byteCount;
-        long lastUpdateNanos;
-    }
 }

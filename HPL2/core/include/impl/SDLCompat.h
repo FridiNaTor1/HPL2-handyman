@@ -27,6 +27,39 @@
 
 namespace hpl
 {
+#if USE_SDL2
+    typedef SDL_Surface* (*tSDLWindowIconProvider)();
+
+    inline tSDLWindowIconProvider& SDLWindowIconProviderStorage()
+    {
+        static tSDLWindowIconProvider pProvider = NULL;
+        return pProvider;
+    }
+
+    /**
+     * Register application-owned icon data without making the reusable engine
+     * depend on a particular game's artwork or filesystem layout.
+     */
+    inline void RegisterSDLWindowIconProvider(tSDLWindowIconProvider apProvider)
+    {
+        SDLWindowIconProviderStorage() = apProvider;
+    }
+
+    inline void ApplyRegisteredSDLWindowIcon(SDL_Window* apWindow)
+    {
+        tSDLWindowIconProvider pProvider = SDLWindowIconProviderStorage();
+        if(apWindow == NULL || pProvider == NULL)
+            return;
+
+        SDL_Surface* pIcon = pProvider();
+        if(pIcon == NULL)
+            return;
+
+        SDL_SetWindowIcon(apWindow, pIcon);
+        SDL_FreeSurface(pIcon);
+    }
+#endif
+
     /**
      * Select native Wayland before SDL initializes its video subsystem.
      *

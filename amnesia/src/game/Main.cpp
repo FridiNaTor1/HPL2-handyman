@@ -18,6 +18,7 @@
  */
 
 #include "LuxBase.h"
+#include "LuxAppIcon.h"
 
 //---------------------------------------
 #ifdef WIN32
@@ -33,6 +34,10 @@ cLuxBase* gpBase = NULL;
 
 int hplMain(const tString &asCommandline)
 {
+	// This must run before cLuxBase constructs SDL's video subsystem so native
+	// Wayland creates the toplevel with the desktop-file application id.
+	LuxConfigureApplicationIcon();
+
 	//////////////////////////
 	// Init BlackBox
 	#ifdef WIN32

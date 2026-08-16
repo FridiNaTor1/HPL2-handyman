@@ -49,6 +49,12 @@ namespace hpl {
 
 		void SetSaveFileDest( tWString &asFileName );
 		void SetLoadFileListDest( tWStringVec &asFileList );
+		// Legacy callers expect the selected directory to become a resource
+		// directory. Data/archive importers can explicitly opt out.
+		void SetAddPickedPathToResources(bool abAdd)
+		{
+			mbAddPickedPathToResources = abAdd;
+		}
 
 	protected:
 		/////////////////////////////
@@ -92,6 +98,7 @@ namespace hpl {
 		tWStringVec* mpLoadFileListDest;
 
 		eFilePickerType mPickerType;
+		bool mbAddPickedPathToResources;
 
 		cGuiGfxElement* mvGfxFileTypeIcons[6];
 		cGuiGfxElement* mpGfxUpButton;

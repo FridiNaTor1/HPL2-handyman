@@ -1,0 +1,2 @@
+// Generated from the checked-in Amnesia application icon at configure time.
+static const unsigned char kLuxWindowIconBmp[] = { @AMNESIA_WINDOW_ICON_BYTES@ };

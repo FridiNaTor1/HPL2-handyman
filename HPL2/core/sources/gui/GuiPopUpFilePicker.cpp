@@ -59,6 +59,7 @@ namespace hpl {
 		mpSkin = apSkin;
 
 		mPickerType = aType;
+		mbAddPickedPathToResources = true;
 
 		mpCallbackObject = apCallbackObject;
 		mpCallback = apCallback;
@@ -557,7 +558,7 @@ namespace hpl {
 
 	void cGuiPopUpFilePicker::ClosePopUp(bool abPickedFile)
 	{
-		if(abPickedFile)
+		if(abPickedFile && mbAddPickedPathToResources)
 			mpSet->GetResources()->AddResourceDir(GetCurrentFullPath(), false);
 
 		int lIntMessageData = (int)abPickedFile;
@@ -568,7 +569,6 @@ namespace hpl {
 	//-------------------------------------------------------------------------
 
 };
-
 
 
 

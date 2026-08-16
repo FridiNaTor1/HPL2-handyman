@@ -1357,6 +1357,7 @@ namespace hpl {
 			Error("Unable to create the SDL Vulkan window: %s\n", SDL_GetError());
 			return false;
 		}
+		ApplyRegisteredSDLWindowIcon(mpImpl->mpWindow);
 
 		// Creating a configured windowed xdg_toplevel first avoids depending on
 		// KWin's initial 0x0 fullscreen configure path. Promote it only after SDL

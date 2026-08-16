@@ -23,6 +23,12 @@
 //----------------------------------------------
 
 #include "LuxMainMenu.h"
+#include "LuxCustomStoryArchive.h"
+
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <thread>
 
 //----------------------------------------------
 
@@ -91,6 +97,15 @@ private:
 	void PopulateUserDirStoryList();
 #endif
 	void ClearStoryList();
+	void StartArchiveImport(const std::string& asArchivePath,
+		const std::string& asDisplayName, bool abDeleteSource);
+	void ImportArchiveWorker(std::string asArchivePath,
+		std::string asDisplayName, std::string asInstallRoot,
+		bool abDeleteSource);
+	void PollArchiveImport();
+	void PollAndroidPicker();
+	void SetImportButtonBusy(bool abBusy, const tWString& asText);
+	std::string GetImportDestination() const;
 
 	////////////////////////
 	// Properties
@@ -101,6 +116,19 @@ private:
 	////////////////////////
 	// Layout
 	cWidgetListBox* mpLBStories;
+	cWidgetButton* mpImportButton;
+	tWStringVec mvPickedArchives;
+
+	////////////////////////
+	// Import state
+	std::thread mImportThread;
+	std::mutex mImportMutex;
+	std::atomic<bool> mbImportRunning;
+	std::atomic<bool> mbImportCancelRequested;
+	bool mbImportFinished;
+	bool mbAndroidPickerOutstanding;
+	std::uint64_t mlAndroidPickerSequence;
+	cLuxCustomStoryArchiveImportResult mImportResult;
 
 	////////////////////////
 	// Callbacks
@@ -117,6 +145,12 @@ private:
 
 	bool PressCancel(iWidget* apWidget, const cGuiMessageData& aData);
 	kGuiCallbackDeclarationEnd(PressCancel);
+
+	bool PressImport(iWidget* apWidget, const cGuiMessageData& aData);
+	kGuiCallbackDeclarationEnd(PressImport);
+
+	bool ImportPickerCallback(iWidget* apWidget, const cGuiMessageData& aData);
+	kGuiCallbackDeclarationEnd(ImportPickerCallback);
 
 	bool LoadStoryCallback(iWidget* apWidget, const cGuiMessageData& aData);
 	kGuiCallbackDeclarationEnd(LoadStoryCallback);
