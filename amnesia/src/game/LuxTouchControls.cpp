@@ -14,6 +14,8 @@
 #include "LuxBase.h"
 #include "LuxTouchFocusIconPolicy.h"
 #include "LuxTouchGameplayPolicy.h"
+#include "LuxTouchHudGfx.h"
+#include "LuxTouchHudVisualPolicy.h"
 
 #if defined(__ANDROID__)
 #include "LuxMessageHandler.h"
@@ -31,6 +33,8 @@
 #include "gui/Gui.h"
 #include "gui/GuiSet.h"
 #include "gui/Widget.h"
+#include "resources/FontManager.h"
+#include "resources/Resources.h"
 #endif
 
 namespace
@@ -78,7 +82,8 @@ cLuxTouchControls::cLuxTouchControls()
 	: mState(eLuxInputState_Null), mvMove(0), mvLook(0),
 	  mbBackPulse(false), mbMoveRunActive(false), mbHadUiTouch(false),
 	  mbJournalNotificationTap(false),
-	  mbTextInputActive(false), mbInputPollArmed(true), mpControlGfx(NULL),
+	  mbTextInputActive(false), mbInputPollArmed(true),
+	  mbLegacyControlMask(false), mpControlFont(NULL), mpControlGfx(NULL),
 	  mpUseGfx(NULL), mpLanternGfx(NULL)
 {
 	for(int i = 0; i < eTouchButton_LastEnum; ++i)
@@ -97,11 +102,21 @@ cLuxTouchControls::cLuxTouchControls()
 	if(gpBase && gpBase->mpEngine)
 	{
 		cGui* pGui = gpBase->mpEngine->GetGui();
-		// The retail active-crosshair image is a compact radial alpha mask.
-		// Scaling one shared Gfx gives every control a soft circular backing
-		// without adding geometry strips or a texture per button.
-		mpControlGfx = pGui->CreateGfxImage(
-			"hud_crosshair_active.tga", eGuiMaterial_Alpha);
+		// This managed 24px BMFont is already part of the game data. At the
+		// touch label's display size it is downsampled instead of enlarged.
+		mpControlFont = gpBase->mpEngine->GetResources()->GetFontManager()->
+			CreateFontData("menu_gui_default.fnt");
+		// A generated high-resolution mask keeps the native-screen HUD crisp
+		// without adding a retail-derived asset or changing touch geometry.
+		mpControlGfx = LuxCreateTouchControlBacking(pGui);
+		if(mpControlGfx == NULL)
+		{
+			Warning("Could not create the touch-control backing; using the "
+				"legacy mask.\n");
+			mbLegacyControlMask = true;
+			mpControlGfx = pGui->CreateGfxImage(
+				"hud_crosshair_active.tga", eGuiMaterial_Alpha);
+		}
 		mpUseGfx = pGui->CreateGfxImage(
 			"hud_crosshair_over_grab.tga", eGuiMaterial_Alpha);
 		mpLanternGfx = pGui->CreateGfxImage("lantern.tga", eGuiMaterial_Alpha);
@@ -116,10 +131,14 @@ cLuxTouchControls::~cLuxTouchControls()
 	if(gpBase && gpBase->mpEngine)
 	{
 		cGui* pGui = gpBase->mpEngine->GetGui();
+		if(mpControlFont)
+			gpBase->mpEngine->GetResources()->GetFontManager()->Destroy(
+				mpControlFont);
 		if(mpControlGfx) pGui->DestroyGfx(mpControlGfx);
 		if(mpUseGfx) pGui->DestroyGfx(mpUseGfx);
 		if(mpLanternGfx) pGui->DestroyGfx(mpLanternGfx);
 	}
+	mpControlFont = NULL;
 	mpControlGfx = NULL;
 	mpUseGfx = NULL;
 	mpLanternGfx = NULL;
@@ -662,11 +681,12 @@ void cLuxTouchControls::DrawButton(int alButton,
 	const cVector2f vCenter = ScreenToHud(avCenter);
 	DrawControlBackground(alButton, avCenter, afRadius, true);
 
-	if(gpBase->mpDefaultFont && !asLabel.empty())
+	iFontData* pFont = mpControlFont ? mpControlFont : gpBase->mpDefaultFont;
+	if(pFont && !asLabel.empty())
 	{
 		const float fFontSize = cMath::Max(10.0f, fSize * 0.20f);
 		const float fAlpha = IsButtonDownCurrent(alButton) ? 0.95f : 0.76f;
-		gpBase->mpGameHudSet->DrawFont(asLabel, gpBase->mpDefaultFont,
+		gpBase->mpGameHudSet->DrawFont(asLabel, pFont,
 			cVector3f(vCenter.x, vCenter.y - fFontSize * 0.5f, 901.0f),
 			cVector2f(fFontSize), cColor(1, fAlpha), eFontAlign_Center,
 			eGuiMaterial_FontNormal);
@@ -688,8 +708,8 @@ void cLuxTouchControls::DrawControlBackground(int alButton,
 	const bool bDown = alButton >= 0 && IsButtonDownCurrent(alButton);
 	const float fAlpha = bDown ? 0.46f : (abEnabled ? 0.27f : 0.13f);
 	const float fVisualDiameter = afRadius * 2.0f * gpBase->mvHudVirtualSize.y;
-	// The opaque core occupies roughly one quarter of the retail mask.
-	const float fMaskSize = fVisualDiameter * 4.0f;
+	const float fMaskSize = fVisualDiameter *
+		(mbLegacyControlMask ? 4.0f : 1.0f);
 	const cVector2f vCenter = ScreenToHud(avCenter);
 	const cVector3f vPos(vCenter.x - fMaskSize * 0.5f,
 		vCenter.y - fMaskSize * 0.5f, 900.0f);
@@ -727,11 +747,13 @@ void cLuxTouchControls::DrawUseButton(const cVector2f& avCenter,
 	const float fAlpha = bLatched ? 1.0f :
 		(bPressed ? 0.9f : (bUsable ? 0.78f : 0.28f));
 	const float fSize = afRadius * 2.0f * gpBase->mvHudVirtualSize.y;
-	cVector2f vDrawSize(fSize);
+	const float fIconSize = LuxTouchIconVisualDiameter(fSize);
+	cVector2f vDrawSize(fIconSize);
 	const cVector2f vImageSize = pGfx->GetImageSize();
 	if(vImageSize.x > 0 && vImageSize.y > 0)
 	{
-		const float fScale = fSize / cMath::Max(vImageSize.x, vImageSize.y);
+		const float fScale = fIconSize /
+			cMath::Max(vImageSize.x, vImageSize.y);
 		vDrawSize = vImageSize * fScale;
 	}
 	const cVector2f vCenter = ScreenToHud(avCenter);
@@ -773,16 +795,17 @@ void cLuxTouchControls::DrawLanternButton(const cVector2f& avCenter,
 	const float fAlpha = bActive ? 1.0f :
 		(bPressed ? 0.9f : (bUsable ? 0.78f : 0.28f));
 	const float fSize = afRadius * 2.0f * gpBase->mvHudVirtualSize.y;
+	const float fIconSize = LuxTouchIconVisualDiameter(fSize);
 	const cVector2f vCenter = ScreenToHud(avCenter);
-	const cVector3f vPos(vCenter.x - fSize * 0.5f,
-		vCenter.y - fSize * 0.5f, 901.0f);
+	const cVector3f vPos(vCenter.x - fIconSize * 0.5f,
+		vCenter.y - fIconSize * 0.5f, 901.0f);
 
-	gpBase->mpGameHudSet->DrawGfx(mpLanternGfx, vPos, cVector2f(fSize),
+	gpBase->mpGameHudSet->DrawGfx(mpLanternGfx, vPos, cVector2f(fIconSize),
 		cColor(1, fAlpha));
 	if(bActive)
 	{
 		gpBase->mpGameHudSet->DrawGfx(mpLanternGfx,
-			vPos + cVector3f(0, 0, 0.5f), cVector2f(fSize),
+			vPos + cVector3f(0, 0, 0.5f), cVector2f(fIconSize),
 			cColor(1.0f, 0.75f, 0.35f, 0.5f), eGuiMaterial_Additive);
 	}
 #else

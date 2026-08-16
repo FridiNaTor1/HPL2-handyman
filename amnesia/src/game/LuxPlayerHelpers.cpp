@@ -1259,13 +1259,17 @@ void cLuxPlayerSanity::OnDraw(float afFrameTime)
 
 void cLuxPlayerSanity::UpdateInsanityVisuals(float afTimeStep)
 {
+	cLuxPostEffect_Insanity *pInsanity =
+		gpBase->mpPostEffectHandler->GetInsanity();
 	if(mpPlayer->GetSanity() > mfSanityEffectsStart && mfSanityDrainVolume <=0 && mfInsaneWaveAlpha <=0)
 	{
-		gpBase->mpPostEffectHandler->GetInsanity()->SetActive(false);
+		pInsanity->SetActive(false);
 		return;
 	}
 
-	gpBase->mpPostEffectHandler->GetInsanity()->SetActive(true);
+#if !defined(__ANDROID__)
+	pInsanity->SetActive(true);
+#endif
 
 	float fSanity = mpPlayer->GetSanity();
 	float fGoalAlpha = 1 - fSanity / mfSanityEffectsStart;
@@ -1290,9 +1294,15 @@ void cLuxPlayerSanity::UpdateInsanityVisuals(float afTimeStep)
 	
 	float fZoomMul = (sin(mfT*2)+1)*0.5f*0.4f + 0.6f; 
 
-	gpBase->mpPostEffectHandler->GetInsanity()->SetWaveAlpha(mfInsaneWaveAlpha * mfSanityWaveAlphaMul);//mfInsaneWaveAlpha);
-	gpBase->mpPostEffectHandler->GetInsanity()->SetWaveSpeed(mfInsaneWaveAlpha * mfSanityWaveSpeedMul);//*mfInsaneWaveAlpha);
-	gpBase->mpPostEffectHandler->GetInsanity()->SetZoomAlpha(mfSanityDrainVolume * fZoomMul);
+	const float fWaveAlpha = mfInsaneWaveAlpha * mfSanityWaveAlphaMul;
+	const float fZoomAlpha = mfSanityDrainVolume * fZoomMul;
+	pInsanity->SetWaveAlpha(fWaveAlpha);
+	pInsanity->SetWaveSpeed(mfInsaneWaveAlpha * mfSanityWaveSpeedMul);
+	pInsanity->SetZoomAlpha(fZoomAlpha);
+#if defined(__ANDROID__)
+	pInsanity->SetActive(
+		LuxInsanityPostEffectHasVisibleDistortion(fWaveAlpha, fZoomAlpha));
+#endif
 }
 
 //-----------------------------------------------------------------------

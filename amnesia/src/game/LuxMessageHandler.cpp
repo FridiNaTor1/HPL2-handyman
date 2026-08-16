@@ -26,6 +26,7 @@
 
 #if defined(__ANDROID__)
 #include "LuxJournalTouchPolicy.h"
+#include "LuxTouchHudGfx.h"
 #endif
 
 //-----------------------------------------------------------------------
@@ -49,10 +50,14 @@ cLuxMessageHandler::cLuxMessageHandler() : iLuxUpdateable("LuxMusicHandler")
 	if(sQuestAddedImage != "")	mpQuestAddedIcon = pGui->CreateGfxImage(sQuestAddedImage, eGuiMaterial_Alpha);
 	else					mpQuestAddedIcon = NULL;
 #if defined(__ANDROID__)
-	// Reuse the retail radial crosshair mask so the persistent journal icon
-	// belongs to the same soft circular touch-control family.
-	mpJournalTouchBackgroundGfx = pGui->CreateGfxImage(
-		"hud_crosshair_active.tga", eGuiMaterial_Alpha);
+	mbJournalTouchLegacyMask = false;
+	mpJournalTouchBackgroundGfx = LuxCreateTouchControlBacking(pGui);
+	if(mpJournalTouchBackgroundGfx == NULL)
+	{
+		mbJournalTouchLegacyMask = true;
+		mpJournalTouchBackgroundGfx = pGui->CreateGfxImage(
+			"hud_crosshair_active.tga", eGuiMaterial_Alpha);
+	}
 #endif
 
 	mvFontSize = gpBase->mpMenuCfg->GetVector2f("Messages", "GameMessageFontSize",0);
@@ -380,7 +385,8 @@ void cLuxMessageHandler::DrawQuestAdded()
 		const cVector2f vCenter(vPos.x + vIconSize.x * 0.5f,
 			vPos.y + vIconSize.y * 0.5f);
 		const float fVisualDiameter = cMath::Max(vIconSize.x, vIconSize.y) * 1.15f;
-		const float fMaskSize = fVisualDiameter * 4.0f;
+		const float fMaskSize = fVisualDiameter *
+			(mbJournalTouchLegacyMask ? 4.0f : 1.0f);
 		gpBase->mpGameHudSet->DrawGfx(mpJournalTouchBackgroundGfx,
 			cVector3f(vCenter.x - fMaskSize * 0.5f,
 				vCenter.y - fMaskSize * 0.5f, vPos.z - 0.1f),

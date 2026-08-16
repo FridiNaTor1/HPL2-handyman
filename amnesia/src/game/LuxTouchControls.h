@@ -39,6 +39,11 @@ public:
 	bool IsInteractLatched() const { return mUseLatch.IsLatched(); }
 	const std::vector<cLuxTouchUiEvent>& GetUiEvents();
 	void ClearUiEvents();
+	bool HasActiveUiFinger() const { return mUiQueue.HasActiveFinger(); }
+	bool KeepsUiPointerHeld() const
+	{
+		return mUiQueue.HasActiveFinger() || mUiQueue.HasPendingRelease();
+	}
 	bool ConsumeJournalNotificationTap();
 	bool HadUiTouch() const { return mbHadUiTouch; }
 	bool HadPointerActivity() const { return mPointerModality.HadActivity(); }
@@ -116,6 +121,8 @@ private:
 	cLuxTouchUiQueue mUiQueue;
 	bool mbTextInputActive;
 	bool mbInputPollArmed;
+	bool mbLegacyControlMask;
+	iFontData* mpControlFont;
 	cGuiGfxElement* mpControlGfx;
 	cGuiGfxElement* mpUseGfx;
 	cGuiGfxElement* mpLanternGfx;

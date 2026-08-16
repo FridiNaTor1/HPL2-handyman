@@ -666,8 +666,7 @@ void cLuxInventory::Update(float afTimeStep)
 	/////////////////////////////
 	// Update Picked item
 	// Simple way to make sure the picked item is dropped.
-	if(gpBase->mpEngine->GetInput()->IsTriggerd(eLuxAction_LeftClick)==false && 
-		gpBase->mpEngine->GetInput()->IsTriggerd(eLuxAction_UIPrimary)==false)
+	if(gpBase->mpInputHandler->IsPrimaryUiPointerDown() == false)
 	{
 		mpPickedItem = NULL;
 	}
@@ -911,7 +910,7 @@ void cLuxInventory::OnDraw(float afFrameTime)
 	if(mpPickedItem)
 	{
 		cVector3f vPickedItemPos = mvPickedItemOffset;
-		if(gpBase->mpEngine->GetInput()->IsTriggerd(eLuxAction_LeftClick))
+		if(gpBase->mpInputHandler->ShouldDrawPickedItemAtPointer())
 			vPickedItemPos += mpGuiSet->GetMousePos();
 		else
 			vPickedItemPos += mpCurrentWidget->GetGlobalPosition() + mpCurrentWidget->GetSize()*0.5f;

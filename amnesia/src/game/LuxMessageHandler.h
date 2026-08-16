@@ -106,6 +106,7 @@ private:
 	float mfQuestMessageTime;
 #if defined(__ANDROID__)
 	bool mbJournalNotificationSoundPending;
+	bool mbJournalTouchLegacyMask;
 	cGuiGfxElement* mpJournalTouchBackgroundGfx;
 #endif
 

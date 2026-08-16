@@ -24,6 +24,10 @@
 
 #include "LuxBase.h"
 
+#if defined(HPL2_ANDROID_PREVIEW_PERF_OVERLAY)
+#include "LuxPerformanceOverlayPolicy.h"
+#endif
+
 //----------------------------------------------
 
 class cLuxDebugMessage
@@ -59,6 +63,7 @@ public:
 	bool GetDebugWindowActive(){ return mbWindowActive;}
 		
 	void OnDraw(float afFrameTime);
+	void OnScreenSizeChanged();
 	void RenderSolid(cRendererCallbackFunctions* apFunctions);
 
 	void AddErrorOrWarningMessage(const tWString& asText);
@@ -193,6 +198,11 @@ private:
 
 	tLuxDebugMessageList mlstMessages;
 	int mlTempCount;
+
+#if defined(HPL2_ANDROID_PREVIEW_PERF_OVERLAY)
+	cLuxPerformanceOverlayPolicy mPerformanceOverlayPolicy;
+	tWString msPerformanceOverlayText;
+#endif
 };
 
 //----------------------------------------------

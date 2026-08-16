@@ -33,13 +33,15 @@ class cLuxTouchUiQueue
 {
 public:
 	cLuxTouchUiQueue()
-		: mbFingerActive(false), mlFingerId(-1), mfLastX(0), mfLastY(0)
+		: mbFingerActive(false), mbReleasePending(false), mlFingerId(-1),
+		  mfLastX(0), mfLastY(0)
 	{
 	}
 
 	void BeginPoll()
 	{
 		mvEvents.clear();
+		mbReleasePending = false;
 	}
 
 	void FingerDown(long long alId, float afX, float afY)
@@ -47,6 +49,7 @@ public:
 		if(mbFingerActive) return;
 
 		mbFingerActive = true;
+		mbReleasePending = false;
 		mlFingerId = alId;
 		mfLastX = afX;
 		mfLastY = afY;
@@ -70,6 +73,7 @@ public:
 		mfLastY = afY;
 		mvEvents.push_back(cLuxTouchUiEvent(eLuxTouchUiEvent_Up, afX, afY));
 		mbFingerActive = false;
+		mbReleasePending = true;
 		mlFingerId = -1;
 	}
 
@@ -77,18 +81,24 @@ public:
 	{
 		mvEvents.clear();
 		mbFingerActive = false;
+		mbReleasePending = false;
 		mlFingerId = -1;
 		mfLastX = 0;
 		mfLastY = 0;
 	}
 
 	const std::vector<cLuxTouchUiEvent>& GetEvents() const { return mvEvents; }
-	void ClearEvents() { mvEvents.clear(); }
+	void ClearEvents()
+	{
+		mvEvents.clear();
+	}
 	bool HasActiveFinger() const { return mbFingerActive; }
+	bool HasPendingRelease() const { return mbReleasePending; }
 
 private:
 	std::vector<cLuxTouchUiEvent> mvEvents;
 	bool mbFingerActive;
+	bool mbReleasePending;
 	long long mlFingerId;
 	float mfLastX;
 	float mfLastY;

@@ -104,7 +104,24 @@ namespace hpl {
 	class cDeferredLight
 	{
 	public:
-		cDeferredLight() : mpShadowTexture(NULL), mbCastShadows(false){}
+		cDeferredLight()
+		{
+			Reset();
+		}
+
+		void Reset()
+		{
+			mpLight = NULL;
+			mClipRect = cRect2l(0, 0, 0, 0);
+			mlArea = 0;
+			m_mtxViewSpaceRender = cMatrixf::Identity;
+			m_mtxViewSpaceTransform = cMatrixf::Identity;
+			mbInsideNearPlane = false;
+			mpQuery = NULL;
+			mpShadowTexture = NULL;
+			mbCastShadows = false;
+			mShadowResolution = eShadowMapResolution_Low;
+		}
 
 		iLight *mpLight;
 		cRect2l mClipRect;
@@ -328,7 +345,11 @@ namespace hpl {
 		iGpuProgram *mpEdgeSmooth_UnpackDepthProgram;
 		iGpuProgram *mpEdgeSmooth_RenderProgram;
 
+		// Active, non-owning light records for the current render invocation.
 		std::vector<cDeferredLight*> mvTempDeferredLights;
+		// Renderer-lifetime high-water pool. Main-view and reflection renders are
+		// sequential, so their light records can safely reuse the same storage.
+		std::vector<cDeferredLight*> mvDeferredLightPool;
 		std::vector<cDeferredLight*> mvSortedLights[eDeferredLightList_LastEnum];
 
 		iGpuProgram *mpSkyBoxProgram; 

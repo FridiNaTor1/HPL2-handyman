@@ -211,7 +211,8 @@ namespace hpl {
 
 	cRendererDeferred::~cRendererDeferred()
 	{
-		STLDeleteAll(mvTempDeferredLights);	
+		STLDeleteAll(mvDeferredLightPool);
+		mvTempDeferredLights.clear();
 	}
 
 	//-----------------------------------------------------------------------
@@ -1850,8 +1851,7 @@ namespace hpl {
 
 		//////////////////////////
 		// Clear light list
-		STLDeleteAll_NoClear(mvTempDeferredLights);
-		mvTempDeferredLights.resize(0);
+		mvTempDeferredLights.clear();
 
 		////////////////////////////////
 		// Set up variables
@@ -1874,7 +1874,19 @@ namespace hpl {
 		//Iterate all lights in render list
 		for(int i=0; i<mpCurrentRenderList->GetLightNum(); ++i)
 		{
-			cDeferredLight* pLightData = hplNew( cDeferredLight, () );
+			const size_t lLightIndex = mvTempDeferredLights.size();
+			cDeferredLight* pLightData;
+			if(lLightIndex < mvDeferredLightPool.size())
+			{
+				pLightData = mvDeferredLightPool[lLightIndex];
+			}
+			else
+			{
+				pLightData = hplNew( cDeferredLight, () );
+				mvDeferredLightPool.push_back(pLightData);
+			}
+			pLightData->Reset();
+
 			iLight* pLight = mpCurrentRenderList->GetLight(i);
 			eLightType lightType = pLight->GetLightType();
 

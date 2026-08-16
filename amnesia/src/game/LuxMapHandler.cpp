@@ -169,6 +169,12 @@ cLuxMapHandler::cLuxMapHandler() : iLuxUpdateable("LuxMapHandler")
 	cPostEffectParams_Bloom bloomParams;
 	bloomParams.mfBlurSize = 1.0f;
 	bloomParams.mvRgbToIntensity = bloomParams.mvRgbToIntensity * 1.0f;
+#if defined(__ANDROID__)
+	// One horizontal/vertical blur pair preserves the authored glow while
+	// avoiding a second pair on every phone frame. The full-resolution combine
+	// pass remains unchanged.
+	bloomParams.mlBlurIterations = 1;
+#endif
 	mpPostEffect_Bloom = pGraphics->CreatePostEffect(&bloomParams);
 	pPostEffectComp->AddPostEffect(mpPostEffect_Bloom, 100);
 	
@@ -713,6 +719,5 @@ void cLuxMapHandler::CheckMapChange(float afTimeStep)
 }
 
 //-----------------------------------------------------------------------
-
 
 

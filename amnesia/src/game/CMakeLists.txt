@@ -59,6 +59,14 @@ set_target_properties(Amnesia PROPERTIES
 	MACOSX_BUNDLE_DISPLAY_NAME "Amnesia"
     MACOSX_BUNDLE_BUNDLE_NAME "Amnesia: The Dark Descent"
 )
+option(HPL2_ANDROID_PREVIEW_PERF_OVERLAY
+    "Show native-resolution performance metrics in Android preview builds" OFF)
+# Android Gradle enables this option only for its debuggable variants. It is
+# deliberately OFF by default for production Android and every desktop build.
+if(ANDROID AND HPL2_ANDROID_PREVIEW_PERF_OVERLAY)
+    target_compile_definitions(Amnesia PRIVATE
+        HPL2_ANDROID_PREVIEW_PERF_OVERLAY=1)
+endif()
 if(WIN32)
     set_target_properties(Amnesia PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()
@@ -170,6 +178,19 @@ add_executable(LuxMainMenuMobilePolicyTest EXCLUDE_FROM_ALL
 target_include_directories(LuxMainMenuMobilePolicyTest PRIVATE
 	${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME LuxMainMenuMobilePolicyTest COMMAND LuxMainMenuMobilePolicyTest)
+
+add_executable(LuxPerformanceOverlayPolicyTest EXCLUDE_FROM_ALL
+	tests/LuxPerformanceOverlayPolicyTest.cpp)
+target_include_directories(LuxPerformanceOverlayPolicyTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME LuxPerformanceOverlayPolicyTest
+	COMMAND LuxPerformanceOverlayPolicyTest)
+
+add_executable(LuxTouchHudVisualPolicyTest EXCLUDE_FROM_ALL
+	tests/LuxTouchHudVisualPolicyTest.cpp)
+target_include_directories(LuxTouchHudVisualPolicyTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME LuxTouchHudVisualPolicyTest COMMAND LuxTouchHudVisualPolicyTest)
 
 add_executable(LuxCustomStoryArchiveTest EXCLUDE_FROM_ALL
 	tests/LuxCustomStoryArchiveTest.cpp

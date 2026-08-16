@@ -65,6 +65,11 @@ android {
     buildTypes {
         debug {
             debuggable true
+            externalNativeBuild {
+                cmake {
+                    arguments "-DHPL2_ANDROID_PREVIEW_PERF_OVERLAY=ON"
+                }
+            }
         }
         release {
             minifyEnabled false
@@ -77,6 +82,11 @@ android {
             debuggable true
             signingConfig signingConfigs.debug
             matchingFallbacks = ["release"]
+            externalNativeBuild {
+                cmake {
+                    arguments "-DHPL2_ANDROID_PREVIEW_PERF_OVERLAY=ON"
+                }
+            }
             ndk {
                 debugSymbolLevel "SYMBOL_TABLE"
             }

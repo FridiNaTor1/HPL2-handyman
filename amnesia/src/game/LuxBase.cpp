@@ -1272,9 +1272,9 @@ bool cLuxBase::InitMainConfig()
 		mpMainConfig->SetInt("Graphics", "TextureQuality", 0);
 		mpMainConfig->SetInt("Graphics", "TextureFilter", eTextureFilter_Trilinear);
 		mpMainConfig->SetFloat("Graphics", "TextureAnisotropy", 16.0f);
-		mpMainConfig->SetInt("Graphics", "SSAOSamples", 32);
-		mpMainConfig->SetInt("Graphics", "SSAOResolution", 1);
-		mpMainConfig->SetBool("Graphics", "EdgeSmooth", true);
+		mpMainConfig->SetInt("Graphics", "SSAOSamples", 8);
+		mpMainConfig->SetInt("Graphics", "SSAOResolution", 0);
+		mpMainConfig->SetBool("Graphics", "EdgeSmooth", false);
 		mpMainConfig->SetBool("Graphics", "WorldReflection", true);
 		mpMainConfig->SetBool("Graphics", "Refraction", true);
 		mpMainConfig->SetFloat("Graphics", "RenderScale", 0.75f);
@@ -1294,6 +1294,27 @@ bool cLuxBase::InitMainConfig()
 		mpMainConfig->SetBool("Graphics", "ParallaxEnabled", false);
 		mpMainConfig->SetInt("Graphics", "ParallaxQuality", eParallaxQuality_Low);
 		lAndroidVisualDefaultsVersion = 2;
+	}
+	if(lAndroidVisualDefaultsVersion < 3)
+	{
+		// The original maximum SSAO path is disproportionately expensive on
+		// high-density phone displays. Keep SSAO enabled when the user enabled
+		// it, but cap the mobile baseline to the engine's efficient 8-sample,
+		// half-resolution path and remove the extra edge-smoothing pass. Do not
+		// raise settings that a user has already lowered.
+		const int lSSAOSamples = mpMainConfig->GetInt(
+			"Graphics", "SSAOSamples", 8);
+		if(lSSAOSamples > 8)
+			mpMainConfig->SetInt("Graphics", "SSAOSamples", 8);
+		if(mpMainConfig->GetInt("Graphics", "SSAOResolution", 0) > 0)
+			mpMainConfig->SetInt("Graphics", "SSAOResolution", 0);
+		mpMainConfig->SetBool("Graphics", "EdgeSmooth", false);
+		// Vulkan cannot resolve a just-recorded occlusion query without first
+		// submitting and waiting for the frame. On mobile this serializes the
+		// CPU and GPU for large lights; drawing the occasional hidden light
+		// volume is both visually equivalent and measurably faster.
+		mpMainConfig->SetBool("Graphics", "OcclusionTestLights", false);
+		lAndroidVisualDefaultsVersion = 3;
 	}
 	mpMainConfig->SetInt("Graphics", "AndroidVisualDefaultsVersion",
 		lAndroidVisualDefaultsVersion);

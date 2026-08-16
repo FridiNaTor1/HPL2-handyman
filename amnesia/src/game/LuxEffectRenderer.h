@@ -85,6 +85,7 @@ private:
 	std::vector<cGlowObject> mvEnemyGlowObjects;
 	
 	std::vector<iRenderable*> mvOutlineObjects;
+	std::vector<iRenderable*> mvVisibleOutlineObjects;
 
 	iFrameBuffer *mpDeferredAccumBuffer;
 	iFrameBuffer *mpFrameBufferColor;

@@ -307,7 +307,13 @@ cLuxPostEffectHandler::cLuxPostEffectHandler() : iLuxUpdateable("LuxPostEffectHa
 	// Create post effects
 	mpInsanity = hplNew(cLuxPostEffect_Insanity, (pGraphics, pResources) );
 	AddEffect(mpInsanity, 25);
+#if defined(__ANDROID__)
+	// Both distortion inputs start at zero. Avoid a neutral full-screen copy
+	// until gameplay supplies a visible insanity effect.
+	mpInsanity->SetActive(false);
+#else
 	mpInsanity->SetActive(true);
+#endif
 
 	// Post effects run from highest to lowest priority. Remap the 3D world
 	// before bloom, insanity, image trail, radial blur and sepia operate in

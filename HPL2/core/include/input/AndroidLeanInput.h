@@ -26,11 +26,13 @@ namespace hpl
 			mfFullLeanRadians(18.0f * 3.14159265358979323846f / 180.0f),
 			mfSmoothingSeconds(0.10f),
 			mfAccelerometerSmoothingSeconds(0.20f),
+			mfRecenterOvershootRadians(
+				3.0f * 3.14159265358979323846f / 180.0f),
 			mfCalibrationToleranceRadians(
 				3.0f * 3.14159265358979323846f / 180.0f),
 			mfMinimumGravity(6.5f),
 			mfMaximumGravity(13.0f),
-			mfMinimumPlanarGravity(2.5f),
+			mfMinimumNonLateralGravity(2.5f),
 			mlCalibrationSamples(10)
 		{
 		}
@@ -39,10 +41,11 @@ namespace hpl
 		float mfFullLeanRadians;
 		float mfSmoothingSeconds;
 		float mfAccelerometerSmoothingSeconds;
+		float mfRecenterOvershootRadians;
 		float mfCalibrationToleranceRadians;
 		float mfMinimumGravity;
 		float mfMaximumGravity;
-		float mfMinimumPlanarGravity;
+		float mfMinimumNonLateralGravity;
 		int mlCalibrationSamples;
 	};
 
@@ -93,16 +96,16 @@ namespace hpl
 		void Reset()
 		{
 			mbCalibrated = false;
+			mbRecentering = false;
 			mbHasAccelerometerGravity = false;
 			mbHasTimestamp = false;
 			mlCalibrationSampleCount = 0;
 			mfCalibrationSin = 0.0f;
 			mfCalibrationCos = 0.0f;
 			mfNeutralAngle = 0.0f;
+			mfRecenteringDirection = 0.0f;
 			mfFilteredLean = 0.0f;
-			mfAccelerometerGravityX = 0.0f;
-			mfAccelerometerGravityY = 0.0f;
-			mfAccelerometerGravityZ = 0.0f;
+			mfAccelerometerRollAngle = 0.0f;
 			mfLastTimestampSeconds = 0.0;
 		}
 
@@ -134,47 +137,43 @@ namespace hpl
 				fDeltaSeconds = static_cast<float>(fDelta);
 			}
 
+			const float fNonLateralGravity = std::sqrt(
+				afScreenY * afScreenY + afScreenZ * afScreenZ);
+			if(fNonLateralGravity < mSettings.mfMinimumNonLateralGravity)
+				return false;
+
+			float fAngle = GetLateralRollAngle(
+				afScreenX, afScreenY, afScreenZ);
 			if(abAccelerometerFallback)
 			{
 				if(!mbHasAccelerometerGravity)
 				{
-					mfAccelerometerGravityX = afScreenX;
-					mfAccelerometerGravityY = afScreenY;
-					mfAccelerometerGravityZ = afScreenZ;
+					mfAccelerometerRollAngle = fAngle;
 					mbHasAccelerometerGravity = true;
 				}
 				else
 				{
-					const float fCurrentAngle = std::atan2(
-						-mfAccelerometerGravityX, mfAccelerometerGravityY);
-					const float fIncomingAngle = std::atan2(-afScreenX, afScreenY);
+					const float fCurrentAngle = mfAccelerometerRollAngle;
+					const float fIncomingAngle = fAngle;
 					const float fAllowedAngle = DegreesToRadians(8.0f) +
 						DegreesToRadians(180.0f) * Minimum(fDeltaSeconds, 0.20f);
-					if(std::fabs(AndroidLeanWrapAngle(
-						fIncomingAngle - fCurrentAngle)) > fAllowedAngle)
+					const float fAngleDelta = AndroidLeanWrapAngle(
+						fIncomingAngle - fCurrentAngle);
+					if(std::fabs(fAngleDelta) > fAllowedAngle)
 						return false;
 
 					const float fAlpha = ExponentialAlpha(fDeltaSeconds,
 						mSettings.mfAccelerometerSmoothingSeconds);
-					mfAccelerometerGravityX +=
-						(afScreenX - mfAccelerometerGravityX) * fAlpha;
-					mfAccelerometerGravityY +=
-						(afScreenY - mfAccelerometerGravityY) * fAlpha;
-					mfAccelerometerGravityZ +=
-						(afScreenZ - mfAccelerometerGravityZ) * fAlpha;
+					mfAccelerometerRollAngle = AndroidLeanWrapAngle(
+						fCurrentAngle + fAngleDelta * fAlpha);
 				}
 
-				afScreenX = mfAccelerometerGravityX;
-				afScreenY = mfAccelerometerGravityY;
-				afScreenZ = mfAccelerometerGravityZ;
+				fAngle = mfAccelerometerRollAngle;
 			}
 
-			const float fPlanarGravity = std::sqrt(
-				afScreenX * afScreenX + afScreenY * afScreenY);
-			if(fPlanarGravity < mSettings.mfMinimumPlanarGravity)
-				return false;
-
-			const float fAngle = std::atan2(-afScreenX, afScreenY);
+			// Lean is the gravity component across the screen. The other two
+			// axes are combined above so pitching the phone up or down cannot
+			// alter the requested left/right lean.
 			mfLastTimestampSeconds = afTimestampSeconds;
 			mbHasTimestamp = true;
 
@@ -186,8 +185,39 @@ namespace hpl
 				return true;
 			}
 
-			const float fRelativeAngle =
+			float fRelativeAngle =
 				AndroidLeanWrapAngle(fAngle - mfNeutralAngle);
+			if(!mbRecentering && std::fabs(fRelativeAngle) >
+				mSettings.mfFullLeanRadians +
+				mSettings.mfRecenterOvershootRadians)
+			{
+				mbRecentering = true;
+				mfRecenteringDirection =
+					fRelativeAngle < 0.0f ? -1.0f : 1.0f;
+			}
+			if(mbRecentering)
+			{
+				// Once deliberate overshoot has armed recentering, follow every
+				// further outward sample instead of advancing in margin-sized
+				// steps. Reversing away from full lean releases the latch and
+				// leaves the newly established comfortable centre in place.
+				const float fSignedRelative =
+					mfRecenteringDirection * fRelativeAngle;
+				if(fSignedRelative >= mSettings.mfFullLeanRadians)
+				{
+					mfNeutralAngle = AndroidLeanWrapAngle(
+						fAngle - mfRecenteringDirection *
+						mSettings.mfFullLeanRadians);
+					fRelativeAngle = mfRecenteringDirection *
+						mSettings.mfFullLeanRadians;
+				}
+				else if(fSignedRelative < mSettings.mfFullLeanRadians -
+					mSettings.mfRecenterOvershootRadians)
+				{
+					mbRecentering = false;
+					mfRecenteringDirection = 0.0f;
+				}
+			}
 			const float fAbsoluteAngle = std::fabs(fRelativeAngle);
 			float fTargetLean = 0.0f;
 			if(fAbsoluteAngle > mSettings.mfDeadZoneRadians)
@@ -213,6 +243,7 @@ namespace hpl
 
 		bool IsCalibrated() const { return mbCalibrated; }
 		float GetFilteredLean() const { return mfFilteredLean; }
+		float GetNeutralAngle() const { return mfNeutralAngle; }
 		int GetCalibrationSampleCount() const { return mlCalibrationSampleCount; }
 
 	private:
@@ -229,6 +260,13 @@ namespace hpl
 		static float DegreesToRadians(float afDegrees)
 		{
 			return afDegrees * 3.14159265358979323846f / 180.0f;
+		}
+
+		static float GetLateralRollAngle(float afScreenX, float afScreenY,
+			float afScreenZ)
+		{
+			return std::atan2(-afScreenX, std::sqrt(
+				afScreenY * afScreenY + afScreenZ * afScreenZ));
 		}
 
 		static float ExponentialAlpha(float afDeltaSeconds, float afTimeConstant)
@@ -268,16 +306,16 @@ namespace hpl
 
 		cAndroidLeanSettings mSettings;
 		bool mbCalibrated;
+		bool mbRecentering;
 		bool mbHasAccelerometerGravity;
 		bool mbHasTimestamp;
 		int mlCalibrationSampleCount;
 		float mfCalibrationSin;
 		float mfCalibrationCos;
 		float mfNeutralAngle;
+		float mfRecenteringDirection;
 		float mfFilteredLean;
-		float mfAccelerometerGravityX;
-		float mfAccelerometerGravityY;
-		float mfAccelerometerGravityZ;
+		float mfAccelerometerRollAngle;
 		double mfLastTimestampSeconds;
 	};
 }

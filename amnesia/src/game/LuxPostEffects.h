@@ -42,6 +42,14 @@ protected:
 
 //----------------------------------------
 
+inline bool LuxInsanityPostEffectHasVisibleDistortion(float afWaveAlpha,
+	float afZoomAlpha)
+{
+	return afWaveAlpha != 0.0f || afZoomAlpha != 0.0f;
+}
+
+//----------------------------------------
+
 class cLuxPostEffect_Insanity : public iLuxPostEffect
 {
 public:

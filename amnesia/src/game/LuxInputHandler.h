@@ -91,6 +91,8 @@ public:
 	void ChangeState(eLuxInputState aState);
 	eLuxInputState GetState(){ return mState; }
 	bool UsesTouchGameplayControls() const;
+	bool IsPrimaryUiPointerDown();
+	bool ShouldDrawPickedItemAtPointer();
 
 	bool GetInvertMouse(){ return mbInvertMouse;}
 	void SetInvertMouse(bool abX) { mbInvertMouse = abX; }

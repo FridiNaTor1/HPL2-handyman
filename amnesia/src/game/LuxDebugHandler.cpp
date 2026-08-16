@@ -174,6 +174,11 @@ void cLuxDebugHandler::SaveUserConfig()
 
 void cLuxDebugHandler::OnStart()
 {
+#if defined(HPL2_ANDROID_PREVIEW_PERF_OVERLAY)
+	// GameDebug predates resize-aware screen GUI and otherwise keeps the
+	// engine default virtual canvas until the first surface-size callback.
+	OnScreenSizeChanged();
+#endif
 	//////////////////////
 	//Init the gui
 	gpBase->mpMapHandler->GetViewport()->AddGuiSet(mpGuiSet);
@@ -187,6 +192,10 @@ void cLuxDebugHandler::Reset()
 {
 	mbFirstUpdateOnMap = false;
 	mpInspectMeshEntity = NULL;
+#if defined(HPL2_ANDROID_PREVIEW_PERF_OVERLAY)
+	mPerformanceOverlayPolicy.Reset();
+	msPerformanceOverlayText.clear();
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -383,15 +392,54 @@ static tString PixelFormatToString(ePixelFormat aFormat)
 void cLuxDebugHandler::OnDraw(float afFrameTime)
 {
 	float fY = 5.0f;
+
+#if defined(HPL2_ANDROID_PREVIEW_PERF_OVERLAY)
+	if(mPerformanceOverlayPolicy.AddFrame(afFrameTime))
+	{
+		msPerformanceOverlayText = cString::To16Char(
+			LuxFormatPerformanceOverlay(
+				mPerformanceOverlayPolicy.GetMetrics()));
+	}
+	if(!msPerformanceOverlayText.empty() && gpBase->mpDefaultFont)
+	{
+		const cVector2f vScreen = gpBase->mpEngine->GetGraphics()
+			->GetLowLevel()->GetScreenSizeFloat();
+		cVector2f vSafeSize;
+		cVector2f vSafeOffset;
+		LuxCalcGuiSafeScreenRect(vScreen, vSafeSize, vSafeOffset);
+
+		const float fMargin = cMath::Clamp(vScreen.y * 0.024f,
+			18.0f, 36.0f);
+		const float fFontSize = cMath::Clamp(vScreen.y * 0.017f,
+			18.0f, 28.0f);
+		const float fShadowOffset = cMath::Clamp(vScreen.y * 0.0015f,
+			1.0f, 2.5f);
+		const cVector3f vPosition(
+			vSafeOffset.x + vSafeSize.x * 0.5f, fMargin, 950.0f);
+
+		// A compact shadow keeps the readout legible without adding an
+		// input-owning widget or a large HUD panel.
+		gpBase->mpGameDebugSet->DrawFont(msPerformanceOverlayText,
+			gpBase->mpDefaultFont,
+			vPosition + cVector3f(fShadowOffset, fShadowOffset, -1.0f),
+			cVector2f(fFontSize), cColor(0, 0, 0, 0.82f),
+			eFontAlign_Center);
+		gpBase->mpGameDebugSet->DrawFont(msPerformanceOverlayText,
+			gpBase->mpDefaultFont, vPosition, cVector2f(fFontSize),
+			cColor(1, 0.92f), eFontAlign_Center);
+	}
+#endif
 	
 	////////////////////
 	// FPS
+#if !defined(HPL2_ANDROID_PREVIEW_PERF_OVERLAY)
 	if(mbShowFPS)
 	{
 		gpBase->mpGameDebugSet->DrawFont(gpBase->mpDefaultFont, cVector3f(5,fY,10),14,cColor(1,1),
 			_W("FrameTime: %.1fms FPS: %.1f\n"),gpBase->mpEngine->GetAvgFrameTimeInMS(), gpBase->mpEngine->GetFPS());
 		fY+=13.0f;
 	}
+#endif
 
 	////////////////////
 	// Messages
@@ -652,6 +700,18 @@ void cLuxDebugHandler::RenderSolid(cRendererCallbackFunctions* apFunctions)
 	{
 		gpBase->mpMapHandler->GetCurrentMap()->GetPhysicsWorld()->RenderDebugGeometry(apFunctions->GetLowLevelGfx(), cColor(0.5f));
 	}
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxDebugHandler::OnScreenSizeChanged()
+{
+#if defined(HPL2_ANDROID_PREVIEW_PERF_OVERLAY)
+	const cVector2f vScreen = gpBase->mpEngine->GetGraphics()
+		->GetLowLevel()->GetScreenSizeFloat();
+	gpBase->mpGameDebugSet->SetVirtualSize(vScreen, -1000, 1000,
+		cVector2f(0));
+#endif
 }
 
 //-----------------------------------------------------------------------

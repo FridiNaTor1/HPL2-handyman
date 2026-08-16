@@ -35,6 +35,20 @@ namespace
 			abAccelerometerFallback, afLean);
 	}
 
+	bool FeedRollAndPitch(hpl::cAndroidLeanFilter& aFilter,
+		float afRollDegrees, float afPitchDegrees,
+		double afTimestampSeconds, float& afLean,
+		bool abAccelerometerFallback = false)
+	{
+		const float fRoll = DegreesToRadians(afRollDegrees);
+		const float fPitch = DegreesToRadians(afPitchDegrees);
+		const float fNonLateralGravity = kGravity * std::cos(fRoll);
+		return aFilter.Update(-kGravity * std::sin(fRoll),
+			fNonLateralGravity * std::cos(fPitch),
+			fNonLateralGravity * std::sin(fPitch), afTimestampSeconds,
+			abAccelerometerFallback, afLean);
+	}
+
 	bool Calibrate(hpl::cAndroidLeanFilter& aFilter, double& afTime,
 		float afNeutralDegrees = 0.0f, bool abAccelerometerFallback = false)
 	{
@@ -113,6 +127,86 @@ int main()
 	if(!Expect(fLean < -0.99f && fLean >= -1.0f,
 		"sustained full left tilt must settle at negative full lean")) return 1;
 
+	cAndroidLeanFilter pitchOnly;
+	fTime = 0.0;
+	if(!Expect(Calibrate(pitchOnly, fTime),
+		"pitch-invariance filter must calibrate")) return 1;
+	for(int i = 0; i < 60; ++i)
+	{
+		fTime += 0.02;
+		FeedRollAndPitch(pitchOnly, 0.0f, 65.0f, fTime, fLean);
+	}
+	if(!Expect(std::fabs(fLean) < 0.005f,
+		"pitching up or down must not produce any lean")) return 1;
+	for(int i = 0; i < 60; ++i)
+	{
+		fTime += 0.02;
+		FeedRollAndPitch(pitchOnly, 12.0f, -55.0f, fTime, fLean);
+	}
+	const float fPitchedRollLean = fLean;
+
+	cAndroidLeanFilter levelRoll;
+	fTime = 0.0;
+	if(!Expect(Calibrate(levelRoll, fTime),
+		"level-roll comparison filter must calibrate")) return 1;
+	for(int i = 0; i < 60; ++i)
+	{
+		fTime += 0.02;
+		FeedRollAndPitch(levelRoll, 12.0f, 0.0f, fTime, fLean);
+	}
+	if(!Expect(std::fabs(fLean - fPitchedRollLean) < 0.001f,
+		"equal left/right roll must produce equal lean at any pitch")) return 1;
+
+	cAndroidLeanFilter adjustableCenter;
+	fTime = 0.0;
+	if(!Expect(Calibrate(adjustableCenter, fTime),
+		"adjustable-center filter must calibrate")) return 1;
+	for(int i = 0; i < 60; ++i)
+	{
+		fTime += 0.02;
+		FeedAngle(adjustableCenter, 18.0f, fTime, fLean);
+	}
+	if(!Expect(fLean > 0.99f &&
+		std::fabs(adjustableCenter.GetNeutralAngle()) < 0.001f,
+		"reaching full lean alone must not move the neutral point")) return 1;
+	for(int i = 0; i <= 120; ++i)
+	{
+		fTime += 0.02;
+		FeedAngle(adjustableCenter, 18.0f + i * 0.1f, fTime, fLean);
+	}
+	if(!Expect(std::fabs(adjustableCenter.GetNeutralAngle() -
+		DegreesToRadians(12.0f)) < 0.001f && fLean > 0.99f,
+		"a gradual overshoot must continuously ratchet the neutral point"))
+		return 1;
+	for(int i = 1; i <= 500; ++i)
+	{
+		fTime += 0.02;
+		FeedAngle(adjustableCenter, 30.0f - i * 0.002f, fTime, fLean);
+	}
+	if(!Expect(std::fabs(adjustableCenter.GetNeutralAngle() -
+		DegreesToRadians(12.0f)) < 0.001f,
+		"a slow return must preserve the neutral point captured at peak roll"))
+		return 1;
+	for(int i = 0; i < 60; ++i)
+	{
+		fTime += 0.02;
+		FeedAngle(adjustableCenter, 12.0f, fTime, fLean);
+	}
+	if(!Expect(std::fabs(fLean) < 0.005f,
+		"returning to the adjusted centre must settle at neutral")) return 1;
+
+	adjustableCenter.Reset();
+	if(!Expect(std::fabs(adjustableCenter.GetNeutralAngle()) < 0.001f,
+		"lifecycle reset must discard the adjusted centre")) return 1;
+	fTime = 0.0;
+	if(!Expect(Calibrate(adjustableCenter, fTime),
+		"left adjustable-center filter must calibrate")) return 1;
+	fTime += 0.02;
+	FeedAngle(adjustableCenter, -30.0f, fTime, fLean);
+	if(!Expect(std::fabs(adjustableCenter.GetNeutralAngle() -
+		DegreesToRadians(-12.0f)) < 0.001f,
+		"left overshoot must ratchet the neutral point symmetrically")) return 1;
+
 	cAndroidLeanFilter unstableCalibration;
 	fTime = 0.0;
 	for(int i = 0; i < 9; ++i)
@@ -138,6 +232,36 @@ int main()
 	fTime += 0.02;
 	if(!Expect(!FeedAngle(accelerationFallback, 80.0f, fTime, fLean, true),
 		"implausible accelerometer direction spikes must be rejected")) return 1;
+
+	cAndroidLeanFilter fallbackPitchInvariant;
+	fTime = 0.0;
+	float fFallbackReference = 0.0f;
+	for(int i = 0; i < 10; ++i)
+	{
+		fTime += 0.02;
+		FeedRollAndPitch(fallbackPitchInvariant, 0.0f, 65.0f,
+			fTime, fLean, true);
+	}
+	if(!Expect(fallbackPitchInvariant.IsCalibrated(),
+		"accelerometer pitch-invariance filter must calibrate")) return 1;
+	for(int i = 0; i < 80; ++i)
+	{
+		fTime += 0.02;
+		FeedRollAndPitch(fallbackPitchInvariant, 12.0f, 65.0f,
+			fTime, fLean, true);
+	}
+	fFallbackReference = fLean;
+	for(int i = 0; i < 80; ++i)
+	{
+		fTime += 0.02;
+		const float fPitch = 65.0f - i * (130.0f / 79.0f);
+		FeedRollAndPitch(fallbackPitchInvariant, 12.0f, fPitch,
+			fTime, fLean, true);
+		if(!Expect(std::fabs(fLean - fFallbackReference) < 0.002f &&
+			std::fabs(fallbackPitchInvariant.GetNeutralAngle()) < 0.001f,
+			"accelerometer fallback pitch changes must not alter lean or centre"))
+			return 1;
+	}
 
 	filter.Reset();
 	if(!Expect(!filter.IsCalibrated() && filter.GetFilteredLean() == 0.0f,

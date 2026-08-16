@@ -673,6 +673,29 @@ bool cLuxInputHandler::UsesTouchGameplayControls() const
 #endif
 }
 
+bool cLuxInputHandler::IsPrimaryUiPointerDown()
+{
+#if defined(__ANDROID__)
+	// Raw GUI touches do not feed the desktop LeftClick action. Keep their
+	// ownership independently so press-hold-drag survives across input polls.
+	// Gameplay HUD fingers never enter this UI queue.
+	if(mpTouchControls && mpTouchControls->KeepsUiPointerHeld()) return true;
+#endif
+	return mpInput->IsTriggerd(eLuxAction_LeftClick) ||
+		mpInput->IsTriggerd(eLuxAction_UIPrimary);
+}
+
+bool cLuxInputHandler::ShouldDrawPickedItemAtPointer()
+{
+#if defined(__ANDROID__)
+	if(mpTouchControls && mpTouchControls->HasActiveUiFinger()) return true;
+#endif
+	// UIPrimary can keep a picked item alive for keyboard/gamepad operation,
+	// but only a physical pointer or active touch should make it follow the
+	// GUI mouse position.
+	return mpInput->IsTriggerd(eLuxAction_LeftClick);
+}
+
 #if defined(__ANDROID__)
 bool cLuxInputHandler::IsNonTouchInteractDown() const
 {
@@ -1007,7 +1030,10 @@ bool cLuxInputHandler::DispatchTouchUiInput(cGui* apGui)
 
 	for(size_t i = 0; i < vEvents.size(); ++i)
 	{
-		const cLuxTouchUiEvent& event = vEvents[i];
+		// A GUI callback can change input state and reset the queue. Keep this
+		// event independent of the vector so that transition cannot invalidate
+		// fields still needed below.
+		const cLuxTouchUiEvent event = vEvents[i];
 		cVector2l vPos(
 			cMath::RoundToInt(event.mfX * (vScreen.x - 1)),
 			cMath::RoundToInt(event.mfY * (vScreen.y - 1)));

@@ -173,6 +173,7 @@ cLuxEffectRenderer::~cLuxEffectRenderer()
 void cLuxEffectRenderer::Reset()
 {
 	mvOutlineObjects.clear();
+	mvVisibleOutlineObjects.clear();
 	ClearRenderLists();
 #if defined(__ANDROID__)
 	ResetDynamicResolutionTracking();
@@ -384,6 +385,7 @@ void cLuxEffectRenderer::AddOutlineObject(iRenderable *apObject)
 void cLuxEffectRenderer::ClearOutlineObjects()
 {
 	mvOutlineObjects.clear();
+	mvVisibleOutlineObjects.clear();
 }
 
 //-----------------------------------------------------------------------
@@ -514,25 +516,27 @@ void cLuxEffectRenderer::RenderOutline(cRendererCallbackFunctions* apFunctions)
 	////////////////////////////////////
 	// Get entities to be rendered
 	cFrustum *pFrustum = apFunctions->GetFrustum();
-	tRenderableList lstObjects;
+	mvVisibleOutlineObjects.clear();
+	mvVisibleOutlineObjects.reserve(mvOutlineObjects.size());
 	for(size_t i=0; i<mvOutlineObjects.size(); ++i)
 	{
 		iRenderable *pObject = mvOutlineObjects[i];
 
 		if(pObject->CollidesWithFrustum(pFrustum))
 		{
-			lstObjects.push_back(pObject);
+			mvVisibleOutlineObjects.push_back(pObject);
 		}
 	}
+	if(mvVisibleOutlineObjects.empty()) return;
 
 	////////////////////////////////////
 	// Build AABB from all objects
 	cBoundingVolume totalBV;
 	cVector3f vTotalMin = 100000.0f;
 	cVector3f vTotalMax = -100000.0f;
-	for(tRenderableListIt it = lstObjects.begin(); it != lstObjects.end(); ++it)
+	for(size_t i=0; i<mvVisibleOutlineObjects.size(); ++i)
 	{
-		iRenderable *pObject = *it;
+		iRenderable *pObject = mvVisibleOutlineObjects[i];
 		cBoundingVolume *pBV = pObject->GetBoundingVolume();
 
 		cMath::ExpandAABB(vTotalMin, vTotalMax, pBV->GetMin(), pBV->GetMax());        
@@ -567,9 +571,9 @@ void cLuxEffectRenderer::RenderOutline(cRendererCallbackFunctions* apFunctions)
 	apFunctions->GetLowLevelGfx()->SetStencil(eStencilFunc_Always,0xFF,0xFF,eStencilOp_Keep,eStencilOp_Keep,eStencilOp_Replace);
 
 	
-	for(tRenderableListIt it = lstObjects.begin(); it != lstObjects.end(); ++it)
+	for(size_t i=0; i<mvVisibleOutlineObjects.size(); ++i)
 	{
-		iRenderable *pObject = *it;
+		iRenderable *pObject = mvVisibleOutlineObjects[i];
 
 		/////////////////
 		// Solid
@@ -605,9 +609,9 @@ void cLuxEffectRenderer::RenderOutline(cRendererCallbackFunctions* apFunctions)
 	apFunctions->SetTextureRange(NULL, 0);
 
 	//Iterate objects and render them
-	for(tRenderableListIt it = lstObjects.begin(); it != lstObjects.end(); ++it)
+	for(size_t i=0; i<mvVisibleOutlineObjects.size(); ++i)
 	{
-		iRenderable *pObject = *it;
+		iRenderable *pObject = mvVisibleOutlineObjects[i];
 		cMaterial *pMat = pObject->GetMaterial();
 
 		cBoundingVolume* pBV = pObject->GetBoundingVolume();

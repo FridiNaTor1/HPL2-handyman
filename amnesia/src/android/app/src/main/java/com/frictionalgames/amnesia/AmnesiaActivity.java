@@ -12,6 +12,8 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.util.Log;
+import android.view.Surface;
+import android.view.SurfaceHolder;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 
@@ -22,8 +24,11 @@ import java.io.InputStream;
 
 import org.libsdl.app.SDLActivity;
 
-public final class AmnesiaActivity extends SDLActivity implements SensorEventListener {
+public final class AmnesiaActivity extends SDLActivity implements SensorEventListener,
+        SurfaceHolder.Callback {
     private static final String TAG = "AmnesiaLean";
+    private static final String FRAME_PACING_TAG = "AmnesiaFramePacing";
+    private static final float PREFERRED_GAME_FRAME_RATE_HZ = 60.0f;
     private static final int LEAN_SENSOR_NONE = 0;
     private static final int LEAN_SENSOR_GRAVITY = 1;
     private static final int LEAN_SENSOR_ACCELEROMETER = 2;
@@ -49,6 +54,10 @@ public final class AmnesiaActivity extends SDLActivity implements SensorEventLis
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (mSurface != null) {
+            mSurface.getHolder().addCallback(this);
+            applyPreferredFrameRate(mSurface.getHolder());
+        }
         new File(getFilesDir(), "game").mkdirs();
         File externalFiles = getExternalFilesDir(null);
         if (externalFiles != null) {
@@ -63,6 +72,7 @@ public final class AmnesiaActivity extends SDLActivity implements SensorEventLis
     protected void onResume() {
         super.onResume();
         startLeanSensor();
+        applyPreferredFrameRate();
     }
 
     @Override
@@ -72,11 +82,35 @@ public final class AmnesiaActivity extends SDLActivity implements SensorEventLis
     }
 
     @Override
+    protected void onDestroy() {
+        if (mSurface != null) {
+            mSurface.getHolder().removeCallback(this);
+        }
+        super.onDestroy();
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             enterImmersiveMode();
+            applyPreferredFrameRate();
         }
+    }
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        applyPreferredFrameRate(holder);
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        applyPreferredFrameRate(holder);
+    }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        // The preference belongs to this Surface and disappears with it.
     }
 
     @Override
@@ -307,5 +341,31 @@ public final class AmnesiaActivity extends SDLActivity implements SensorEventLis
         controller.hide(WindowInsets.Type.systemBars());
         controller.setSystemBarsBehavior(
             WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+    }
+
+    private void applyPreferredFrameRate() {
+        if (mSurface != null) {
+            applyPreferredFrameRate(mSurface.getHolder());
+        }
+    }
+
+    private void applyPreferredFrameRate(SurfaceHolder holder) {
+        Surface surface = holder.getSurface();
+        if (surface == null || !surface.isValid()) {
+            return;
+        }
+
+        try {
+            // DEFAULT is appropriate for rendered content whose delivery can
+            // vary under load. Seamless-only avoids a visible display-mode blink.
+            surface.setFrameRate(
+                PREFERRED_GAME_FRAME_RATE_HZ,
+                Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+        } catch (IllegalArgumentException | IllegalStateException exception) {
+            // Surface recreation can race lifecycle callbacks on some vendors;
+            // surfaceCreated/onResume will try again for the replacement.
+            Log.w(FRAME_PACING_TAG, "Could not request the preferred frame rate", exception);
+        }
     }
 }
