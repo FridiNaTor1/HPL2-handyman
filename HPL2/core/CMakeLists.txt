@@ -379,6 +379,7 @@ ELSEIF(LINUX)
     )
 ELSEIF(ANDROID)
     LIST(APPEND impl_sources
+        sources/impl/AndroidSensorInput.cpp
         sources/impl/PlatformUnix.cpp
         sources/impl/PlatformSDL.cpp
     )
@@ -751,6 +752,9 @@ AddStandaloneTestTarget(DeferredRenderScalePolicyTest
 )
 AddStandaloneTestTarget(DeferredDynamicResolutionPolicyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/DeferredDynamicResolutionPolicyTest.cpp
+)
+AddStandaloneTestTarget(AndroidLeanInputTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/AndroidLeanInputTest.cpp
 )
 AddStandaloneTestTarget(MapCacheCompressionTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/MapCacheCompressionTest.cpp

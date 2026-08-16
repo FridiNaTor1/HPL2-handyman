@@ -13,6 +13,7 @@
 
 #include "LuxBase.h"
 #include "LuxTouchFocusIconPolicy.h"
+#include "LuxTouchGameplayPolicy.h"
 
 #if defined(__ANDROID__)
 #include "LuxMessageHandler.h"
@@ -75,7 +76,8 @@ cLuxTouchControls::cFinger::cFinger()
 
 cLuxTouchControls::cLuxTouchControls()
 	: mState(eLuxInputState_Null), mvMove(0), mvLook(0),
-	  mbBackPulse(false), mbHadUiTouch(false), mbJournalNotificationTap(false),
+	  mbBackPulse(false), mbMoveRunActive(false), mbHadUiTouch(false),
+	  mbJournalNotificationTap(false),
 	  mbTextInputActive(false), mbInputPollArmed(true), mpControlGfx(NULL),
 	  mpUseGfx(NULL), mpLanternGfx(NULL)
 {
@@ -93,11 +95,13 @@ cLuxTouchControls::cLuxTouchControls()
 	SDL_SetHint("SDL_TOUCH_MOUSE_EVENTS", "0");
 
 	if(gpBase && gpBase->mpEngine)
-		mpControlGfx = gpBase->mpEngine->GetGui()->CreateGfxFilledRect(
-			cColor(1, 1), eGuiMaterial_Alpha);
-	if(gpBase && gpBase->mpEngine)
 	{
 		cGui* pGui = gpBase->mpEngine->GetGui();
+		// The retail active-crosshair image is a compact radial alpha mask.
+		// Scaling one shared Gfx gives every control a soft circular backing
+		// without adding geometry strips or a texture per button.
+		mpControlGfx = pGui->CreateGfxImage(
+			"hud_crosshair_active.tga", eGuiMaterial_Alpha);
 		mpUseGfx = pGui->CreateGfxImage(
 			"hud_crosshair_over_grab.tga", eGuiMaterial_Alpha);
 		mpLanternGfx = pGui->CreateGfxImage("lantern.tga", eGuiMaterial_Alpha);
@@ -109,6 +113,16 @@ cLuxTouchControls::~cLuxTouchControls()
 {
 #if defined(__ANDROID__)
 	StopTextInput();
+	if(gpBase && gpBase->mpEngine)
+	{
+		cGui* pGui = gpBase->mpEngine->GetGui();
+		if(mpControlGfx) pGui->DestroyGfx(mpControlGfx);
+		if(mpUseGfx) pGui->DestroyGfx(mpUseGfx);
+		if(mpLanternGfx) pGui->DestroyGfx(mpLanternGfx);
+	}
+	mpControlGfx = NULL;
+	mpUseGfx = NULL;
+	mpLanternGfx = NULL;
 #endif
 }
 
@@ -340,6 +354,7 @@ void cLuxTouchControls::Reset()
 	mvMove = 0;
 	mvLook = 0;
 	mbBackPulse = false;
+	mbMoveRunActive = false;
 	mbHadUiTouch = false;
 	mbJournalNotificationTap = false;
 	mPointerModality.Reset();
@@ -391,6 +406,12 @@ bool cLuxTouchControls::IsButtonDown(int alButton)
 	return IsButtonDownCurrent(alButton);
 }
 
+bool cLuxTouchControls::IsHeldObjectRotateGestureActive()
+{
+	PollInputIfNeeded();
+	return IsButtonDownCurrent(eTouchButton_Rotate);
+}
+
 bool cLuxTouchControls::IsButtonDownCurrent(int alButton) const
 {
 #if defined(__ANDROID__)
@@ -398,7 +419,7 @@ bool cLuxTouchControls::IsButtonDownCurrent(int alButton) const
 	if(alButton == eTouchButton_Exit && mbBackPulse) return true;
 	if(mbPressedThisPoll[alButton]) return true;
 	if(alButton == eTouchButton_Interact && mUseLatch.IsLatched()) return true;
-	if(alButton == eTouchButton_Run) return mvMove.Length() > 0.82f;
+	if(alButton == eTouchButton_Run) return mbMoveRunActive;
 
 	for(size_t i = 0; i < mvFingers.size(); ++i)
 	{
@@ -505,10 +526,20 @@ void cLuxTouchControls::UpdateMove()
 {
 	mvMove = 0;
 	const cFinger* pFinger = FindFingerByRole(eFingerRole_Move);
-	if(pFinger == NULL) return;
+	if(pFinger == NULL)
+	{
+		mbMoveRunActive = LuxTouchUpdateRunState(
+			mbMoveRunActive, false, 0.0f);
+		return;
+	}
 
 	const cVector2f vScreen = gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetScreenSizeFloat();
-	if(vScreen.y <= 0) return;
+	if(vScreen.y <= 0)
+	{
+		mbMoveRunActive = LuxTouchUpdateRunState(
+			mbMoveRunActive, false, 0.0f);
+		return;
+	}
 
 	const float fAspect = vScreen.x / vScreen.y;
 	const float fRadius = 0.14f;
@@ -519,6 +550,8 @@ void cLuxTouchControls::UpdateMove()
 	if(fLength > 1.0f) vMove /= fLength;
 	if(vMove.Length() < 0.12f) vMove = 0;
 	mvMove = vMove;
+	mbMoveRunActive = LuxTouchUpdateRunState(
+		mbMoveRunActive, true, mvMove.y);
 }
 
 int cLuxTouchControls::HitButton(const cVector2f& avPos) const
@@ -528,25 +561,15 @@ int cLuxTouchControls::HitButton(const cVector2f& avPos) const
 	if(vScreen.y <= 0) return -1;
 	const float fAspect = vScreen.x / vScreen.y;
 
-	const cVector2f vCenters[eTouchButton_LastEnum] =
-	{
-		GetLayoutPosition(cVector2f(0.875f, 0.64f)), // Interact
-		GetLayoutPosition(cVector2f(0.955f, 0.48f)), // Attack / throw
-		GetLayoutPosition(cVector2f(0.775f, 0.55f)), // Rotate held object
-		GetLayoutPosition(cVector2f(0.920f, 0.82f)), // Jump
-		GetLayoutPosition(cVector2f(0.800f, 0.82f)), // Crouch
-		GetLayoutPosition(cVector2f(0.955f, 0.25f)), // Lantern
-		GetLayoutPosition(cVector2f(0.055f, 0.09f)), // Inventory
-		GetLayoutPosition(cVector2f(0.945f, 0.09f)), // Pause / back
-		cVector2f(0, 0)            // Run is derived from the stick
-	};
-
 	for(int i = 0; i < eTouchButton_Run; ++i)
 	{
-		const float fRadius = i >= eTouchButton_Inventory ? 0.055f : 0.072f;
-		const cVector2f vDelta((avPos.x - vCenters[i].x) * fAspect,
-			avPos.y - vCenters[i].y);
-		if(vDelta.Length() <= fRadius) return i;
+		const cLuxTouchHudLayout layout = LuxTouchGetHudLayout(
+			static_cast<eLuxTouchHudControl>(i));
+		const cVector2f vCenter = GetLayoutPosition(
+			cVector2f(layout.mfX, layout.mfY));
+		const cVector2f vDelta((avPos.x - vCenter.x) * fAspect,
+			avPos.y - vCenter.y);
+		if(vDelta.Length() <= layout.mfHitRadius) return i;
 	}
 #else
 	(void)avPos;
@@ -635,22 +658,17 @@ void cLuxTouchControls::DrawButton(int alButton,
 	const cVector2f& avCenter, float afRadius, const tWString& asLabel)
 {
 #if defined(__ANDROID__)
-	if(mpControlGfx == NULL) return;
-
 	const float fSize = afRadius * 2.0f * gpBase->mvHudVirtualSize.y;
 	const cVector2f vCenter = ScreenToHud(avCenter);
-	const cVector3f vPos(vCenter.x - fSize * 0.5f,
-		vCenter.y - fSize * 0.5f, 900.0f);
-	const float fAlpha = IsButtonDownCurrent(alButton) ? 0.34f : 0.16f;
-	gpBase->mpGameHudSet->DrawGfx(mpControlGfx, vPos,
-		cVector2f(fSize), cColor(0.9f, 0.95f, 1.0f, fAlpha));
+	DrawControlBackground(alButton, avCenter, afRadius, true);
 
-	if(gpBase->mpDefaultFont)
+	if(gpBase->mpDefaultFont && !asLabel.empty())
 	{
 		const float fFontSize = cMath::Max(10.0f, fSize * 0.20f);
+		const float fAlpha = IsButtonDownCurrent(alButton) ? 0.95f : 0.76f;
 		gpBase->mpGameHudSet->DrawFont(asLabel, gpBase->mpDefaultFont,
 			cVector3f(vCenter.x, vCenter.y - fFontSize * 0.5f, 901.0f),
-			cVector2f(fFontSize), cColor(1, 0.75f), eFontAlign_Center,
+			cVector2f(fFontSize), cColor(1, fAlpha), eFontAlign_Center,
 			eGuiMaterial_FontNormal);
 	}
 #else
@@ -658,6 +676,32 @@ void cLuxTouchControls::DrawButton(int alButton,
 	(void)avCenter;
 	(void)afRadius;
 	(void)asLabel;
+#endif
+}
+
+void cLuxTouchControls::DrawControlBackground(int alButton,
+	const cVector2f& avCenter, float afRadius, bool abEnabled)
+{
+#if defined(__ANDROID__)
+	if(mpControlGfx == NULL) return;
+
+	const bool bDown = alButton >= 0 && IsButtonDownCurrent(alButton);
+	const float fAlpha = bDown ? 0.46f : (abEnabled ? 0.27f : 0.13f);
+	const float fVisualDiameter = afRadius * 2.0f * gpBase->mvHudVirtualSize.y;
+	// The opaque core occupies roughly one quarter of the retail mask.
+	const float fMaskSize = fVisualDiameter * 4.0f;
+	const cVector2f vCenter = ScreenToHud(avCenter);
+	const cVector3f vPos(vCenter.x - fMaskSize * 0.5f,
+		vCenter.y - fMaskSize * 0.5f, 900.0f);
+	const cColor color = bDown ? cColor(0.62f, 0.78f, 0.90f, fAlpha) :
+		cColor(0.38f, 0.48f, 0.56f, fAlpha);
+	gpBase->mpGameHudSet->DrawGfx(mpControlGfx, vPos,
+		cVector2f(fMaskSize), color);
+#else
+	(void)alButton;
+	(void)avCenter;
+	(void)afRadius;
+	(void)abEnabled;
 #endif
 }
 
@@ -678,6 +722,8 @@ void cLuxTouchControls::DrawUseButton(const cVector2f& avCenter,
 	const bool bPressed = mbPressedThisPoll[eTouchButton_Interact];
 	const bool bUsable = gpBase->mpPlayer &&
 		(gpBase->mpPlayer->HasInteractableFocus() || bRoutesFocusIcon);
+	DrawControlBackground(eTouchButton_Interact, avCenter, afRadius,
+		bUsable || bLatched);
 	const float fAlpha = bLatched ? 1.0f :
 		(bPressed ? 0.9f : (bUsable ? 0.78f : 0.28f));
 	const float fSize = afRadius * 2.0f * gpBase->mvHudVirtualSize.y;
@@ -722,6 +768,8 @@ void cLuxTouchControls::DrawLanternButton(const cVector2f& avCenter,
 	const bool bActive = pLantern && pLantern->IsActive();
 	const bool bPressed = mbPressedThisPoll[eTouchButton_Lantern];
 	const bool bUsable = pLantern && pLantern->CanUse();
+	DrawControlBackground(eTouchButton_Lantern, avCenter, afRadius,
+		bUsable || bActive);
 	const float fAlpha = bActive ? 1.0f :
 		(bPressed ? 0.9f : (bUsable ? 0.78f : 0.28f));
 	const float fSize = afRadius * 2.0f * gpBase->mvHudVirtualSize.y;
@@ -748,22 +796,47 @@ void cLuxTouchControls::Draw()
 #if defined(__ANDROID__)
 	if(mState != eLuxInputState_Game || mpControlGfx == NULL) return;
 
-	DrawUseButton(GetLayoutPosition(cVector2f(0.875f, 0.64f)), 0.060f);
-	DrawButton(eTouchButton_Attack, GetLayoutPosition(cVector2f(0.955f, 0.48f)), 0.054f, _W("THROW"));
-	DrawButton(eTouchButton_Rotate, GetLayoutPosition(cVector2f(0.775f, 0.55f)), 0.052f, _W("TURN"));
-	DrawButton(eTouchButton_Jump, GetLayoutPosition(cVector2f(0.920f, 0.82f)), 0.052f, _W("JUMP"));
-	DrawButton(eTouchButton_Crouch, GetLayoutPosition(cVector2f(0.800f, 0.82f)), 0.052f, _W("CROUCH"));
-	DrawLanternButton(GetLayoutPosition(cVector2f(0.955f, 0.25f)), 0.048f);
-	DrawButton(eTouchButton_Inventory, GetLayoutPosition(cVector2f(0.055f, 0.09f)), 0.043f, _W("BAG"));
-	DrawButton(eTouchButton_Exit, GetLayoutPosition(cVector2f(0.945f, 0.09f)), 0.043f, _W("II"));
+	const cLuxTouchHudLayout use = LuxTouchGetHudLayout(eLuxTouchHudControl_Interact);
+	const cLuxTouchHudLayout attack = LuxTouchGetHudLayout(eLuxTouchHudControl_Attack);
+	const cLuxTouchHudLayout rotate = LuxTouchGetHudLayout(eLuxTouchHudControl_Rotate);
+	const cLuxTouchHudLayout jump = LuxTouchGetHudLayout(eLuxTouchHudControl_Jump);
+	const cLuxTouchHudLayout crouch = LuxTouchGetHudLayout(eLuxTouchHudControl_Crouch);
+	const cLuxTouchHudLayout lantern = LuxTouchGetHudLayout(eLuxTouchHudControl_Lantern);
+	const cLuxTouchHudLayout inventory = LuxTouchGetHudLayout(eLuxTouchHudControl_Inventory);
+	const cLuxTouchHudLayout exit = LuxTouchGetHudLayout(eLuxTouchHudControl_Exit);
+	const cLuxTouchHudLayout move = LuxTouchGetHudLayout(eLuxTouchHudControl_Move);
+
+	DrawUseButton(GetLayoutPosition(cVector2f(use.mfX, use.mfY)),
+		use.mfVisualRadius);
+	DrawButton(eTouchButton_Attack,
+		GetLayoutPosition(cVector2f(attack.mfX, attack.mfY)),
+		attack.mfVisualRadius, _W("THROW"));
+	DrawButton(eTouchButton_Rotate,
+		GetLayoutPosition(cVector2f(rotate.mfX, rotate.mfY)),
+		rotate.mfVisualRadius, _W("TURN"));
+	DrawButton(eTouchButton_Jump,
+		GetLayoutPosition(cVector2f(jump.mfX, jump.mfY)),
+		jump.mfVisualRadius, _W("JUMP"));
+	DrawButton(eTouchButton_Crouch,
+		GetLayoutPosition(cVector2f(crouch.mfX, crouch.mfY)),
+		crouch.mfVisualRadius, _W("CROUCH"));
+	DrawLanternButton(GetLayoutPosition(cVector2f(lantern.mfX, lantern.mfY)),
+		lantern.mfVisualRadius);
+	DrawButton(eTouchButton_Inventory,
+		GetLayoutPosition(cVector2f(inventory.mfX, inventory.mfY)),
+		inventory.mfVisualRadius, _W("BAG"));
+	DrawButton(eTouchButton_Exit,
+		GetLayoutPosition(cVector2f(exit.mfX, exit.mfY)),
+		exit.mfVisualRadius, _W("II"));
 
 	const cFinger* pMoveFinger = FindFingerByRole(eFingerRole_Move);
 	const cVector2f vBase = pMoveFinger ? pMoveFinger->mvStart :
-		GetLayoutPosition(cVector2f(0.15f, 0.77f));
+		GetLayoutPosition(cVector2f(move.mfX, move.mfY));
 	const cVector2f vKnob = vBase + cVector2f(
 		mvMove.x * 0.055f * gpBase->mvHudVirtualSize.y / gpBase->mvHudVirtualSize.x,
 		mvMove.y * 0.055f);
-	DrawButton(-1, vBase, 0.070f, _W(""));
-	DrawButton(-1, vKnob, 0.025f, _W(""));
+	DrawButton(eTouchButton_Run, vBase, move.mfVisualRadius, _W(""));
+	DrawControlBackground(eTouchButton_Run, vKnob, 0.025f,
+		pMoveFinger != NULL);
 #endif
 }

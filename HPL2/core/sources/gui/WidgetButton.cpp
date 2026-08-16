@@ -179,12 +179,12 @@ namespace hpl {
 		if(mbPressed)
 		{
 			DrawBordersAndCorners(	mpGfxBackgroundDown, mvGfxBordersDown, mvGfxCornersDown, 
-									GetGlobalPosition(), mvSize);
+									GetGlobalPosition(), mvSize, false, mColorMul);
 		}
 		else
 		{
 			DrawBordersAndCorners(	mpGfxBackgroundUp, mvGfxBordersUp, mvGfxCornersUp, 
-									GetGlobalPosition(), mvSize);
+									GetGlobalPosition(), mvSize, false, mColorMul);
 		}
 	}
 

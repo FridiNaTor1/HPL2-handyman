@@ -148,7 +148,9 @@ private:
 	void ApplyPendingDisplayModeChange();
 
 	void CreateTopMenuGui();
-	void SetupTopMenuLabel(cWidgetLabel *apLabel);
+	iWidget* CreateTopMenuItem(const cVector3f& avPosition,
+		const tWString& asText, const tString& asName = "");
+	void SetupTopMenuItem(iWidget *apItem);
 
 	void CreateBackground();
 	void CreateScreenTextures();
@@ -295,7 +297,7 @@ private:
 	cVector2f mvSafeScreenSize;
 	cVector2f mvSafeScreenOffset;
 
-	std::vector<cWidgetLabel*> mvTopMenuLabels;
+	std::vector<iWidget*> mvTopMenuLabels;
 	bool mbTopMenuVisible;
 	float mfTopMenuAlpha;
 	

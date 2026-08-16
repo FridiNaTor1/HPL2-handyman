@@ -63,6 +63,17 @@ namespace hpl {
 
 		virtual int GetPluggedGamepadNum()=0;
 
+		/**
+		 * Optional mobile tilt lean. Desktop and sensor-less implementations stay
+		 * neutral by using these defaults.
+		 */
+		virtual void SetMobileLeanActive(bool) {}
+		virtual bool GetMobileLean(float& afLean)
+		{
+			afLean = 0.0f;
+			return false;
+		}
+
 		virtual iMouse* CreateMouse()=0;
 		virtual iKeyboard* CreateKeyboard()=0;
 		virtual iGamepad* CreateGamepad(int alIndex)=0;

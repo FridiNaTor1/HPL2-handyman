@@ -245,7 +245,9 @@ namespace hpl {
 		//Corners: LEftUp, RightUp, RightDown and LEftDown.
 		void DrawBordersAndCorners(cGuiGfxElement *apBackground,
 									cGuiGfxElement **apBorderVec,cGuiGfxElement **apCornerVec,
-									const cVector3f &avPosition, const cVector2f &avSize, bool abBordersOutside=false);
+									const cVector3f &avPosition, const cVector2f &avSize,
+									bool abBordersOutside=false,
+									const cColor& aColor=cColor(1,1));
 
 		void DrawSkinText(const tWString& asText,eGuiSkinFont aFont,const cVector3f& avPosition,
 							eFontAlign aAlign = eFontAlign_Left);

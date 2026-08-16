@@ -106,6 +106,7 @@ private:
 	float mfQuestMessageTime;
 #if defined(__ANDROID__)
 	bool mbJournalNotificationSoundPending;
+	cGuiGfxElement* mpJournalTouchBackgroundGfx;
 #endif
 
 	cLinearOscillation mQuestOscill;

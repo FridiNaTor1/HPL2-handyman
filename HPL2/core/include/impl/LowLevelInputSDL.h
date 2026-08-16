@@ -25,6 +25,11 @@
 
 #include "impl/SDLCompat.h"
 
+#if defined(__ANDROID__)
+#include "input/AndroidLeanInput.h"
+#include <cstdint>
+#endif
+
 namespace hpl {
 
 	class iLowLevelGraphics;
@@ -46,6 +51,9 @@ namespace hpl {
 
 		int GetPluggedGamepadNum();
 
+		void SetMobileLeanActive(bool abActive);
+		bool GetMobileLean(float& afLean);
+
 		iMouse* CreateMouse();
 		iKeyboard* CreateKeyboard();
 		iGamepad* CreateGamepad(int alIndex);
@@ -60,6 +68,16 @@ namespace hpl {
 	private: 
 		iLowLevelGraphics *mpLowLevelGraphics;
 		bool mbQuitMessagePosted;
+
+#if defined(__ANDROID__)
+		cAndroidLeanFilter mAndroidLeanFilter;
+		std::uint64_t mlAndroidLeanGeneration;
+		std::uint64_t mlAndroidLeanSampleSequence;
+		eAndroidLeanOrientation mAndroidLeanOrientation;
+		bool mbAndroidLeanActive;
+		bool mbAndroidLeanLastSampleAccepted;
+		int mlAndroidLeanLogState;
+#endif
 	};
 };
 #endif // HPL_LOWLEVELINPUT_SDL_H

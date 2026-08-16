@@ -42,6 +42,7 @@
 #if defined(__ANDROID__)
 #include "LuxJournalTouchPolicy.h"
 #include "LuxTouchControls.h"
+#include "LuxTouchGameplayPolicy.h"
 
 static bool LuxTouchStateHoldsInteraction(eLuxPlayerState aState)
 {
@@ -533,6 +534,8 @@ void cLuxInputHandler::OnStart()
 void cLuxInputHandler::Update(float afTimeStep)
 {
 #if defined(__ANDROID__)
+	mpInput->GetLowLevel()->SetMobileLeanActive(
+		mState == eLuxInputState_Game);
 	if(mpTouchControls->HadPointerActivity())
 	{
 		cGuiSet* pSet = gpBase->mpEngine->GetGui()->GetFocusedSet();
@@ -581,6 +584,7 @@ void cLuxInputHandler::Update(float afTimeStep)
 void cLuxInputHandler::Reset()
 {
 #if defined(__ANDROID__)
+	mpInput->GetLowLevel()->SetMobileLeanActive(false);
 	ReleaseTouchInteractLatch();
 	mpTouchControls->Reset();
 	mbHasTouchUiPos = false;
@@ -1295,14 +1299,28 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 
 	/////////////////
 	// Lean
-	if(mpInput->IsTriggerd(eLuxAction_LeanRight))
+	const bool bManualLeanRight = mpInput->IsTriggerd(eLuxAction_LeanRight);
+	const bool bManualLeanLeft = mpInput->IsTriggerd(eLuxAction_LeanLeft);
+	if(bManualLeanRight)
 	{
 		mpPlayer->SetLean(1);
 	}
-	if(mpInput->IsTriggerd(eLuxAction_LeanLeft))
+	if(bManualLeanLeft)
 	{
 		mpPlayer->SetLean(-1);
 	}
+
+#if defined(__ANDROID__)
+	// A held manual lean command always wins. The later mouse/gamepad Lean
+	// modifier path also retains its existing priority over sensor input.
+	if(!bManualLeanRight && !bManualLeanLeft &&
+		!mpInput->IsTriggerd(eLuxAction_Lean))
+	{
+		float fMobileLean = 0.0f;
+		if(mpInput->GetLowLevel()->GetMobileLean(fMobileLean))
+			mpPlayer->SetLean(fMobileLean);
+	}
+#endif
 
 	/////////////////
 	// Actions
@@ -1396,6 +1414,9 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 
 #if defined(__ANDROID__)
 	cVector2f vTouchLook = mpTouchControls->ConsumeLook() * mfMouseSensitivity;
+	vTouchLook *= LuxTouchHeldRotationSensitivityMultiplier(
+		mpTouchControls->IsHeldObjectRotateGestureActive(),
+		mpPlayer->GetCurrentState() == eLuxPlayerState_InteractGrab);
 	if(mbInvertMouse) vTouchLook.y = -vTouchLook.y;
 	vFinalPos += vTouchLook;
 #endif

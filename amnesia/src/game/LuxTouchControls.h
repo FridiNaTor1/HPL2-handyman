@@ -33,6 +33,7 @@ public:
 	const cVector2f& GetMove() const { return mvMove; }
 	cVector2f ConsumeLook();
 	bool IsButtonDown(int alButton);
+	bool IsHeldObjectRotateGestureActive();
 	void ResolveInteractLatch(bool abHoldAcquired);
 	bool CancelInteractLatch();
 	bool IsInteractLatched() const { return mUseLatch.IsLatched(); }
@@ -91,6 +92,8 @@ private:
 
 	void DrawButton(int alButton, const cVector2f& avCenter,
 		float afRadius, const tWString& asLabel);
+	void DrawControlBackground(int alButton, const cVector2f& avCenter,
+		float afRadius, bool abEnabled);
 	void DrawUseButton(const cVector2f& avCenter, float afRadius);
 	void DrawLanternButton(const cVector2f& avCenter, float afRadius);
 	bool HitJournalNotification(const cVector2f& avPos) const;
@@ -104,6 +107,7 @@ private:
 	cVector2f mvLook;
 	std::vector<cFinger> mvFingers;
 	bool mbBackPulse;
+	bool mbMoveRunActive;
 	bool mbPressedThisPoll[eTouchButton_LastEnum];
 	bool mbHadUiTouch;
 	bool mbJournalNotificationTap;

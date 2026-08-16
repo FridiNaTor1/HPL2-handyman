@@ -29,6 +29,7 @@
 #include "LuxPlayerHelpers.h"
 #include "LuxPlayer.h"
 #include "LuxHelpFuncs.h"
+#include "LuxMainMenuMobilePolicy.h"
 
 //////////////////////////////////////////////////////////////////////////
 // HELPERS
@@ -188,15 +189,20 @@ void cLuxMainMenu_Options::CreateMainGui()
 	//////////////////////////
 	//Buttons
 	float fButtonWidth = 80;
+	float fButtonHeight = 30;
+#if defined(__ANDROID__)
+	fButtonWidth = 100;
+	fButtonHeight = LuxMainMenuMobileOptionsButtonHeight();
+#endif
 	float fButtonSepp = 3;
 	vPos.x = mpWindow->GetSize().x - fButtonWidth*2-fButtonSepp-5;
-	vPos.y = mpWindow->GetSize().y - 25 - 10;
+	vPos.y = mpWindow->GetSize().y - fButtonHeight - 10;
 	
-	mpBOK = mpGuiSet->CreateWidgetButton(vPos,cVector2f(fButtonWidth,30),kTranslate("MainMenu","OK"),mpWindow);
+	mpBOK = mpGuiSet->CreateWidgetButton(vPos,cVector2f(fButtonWidth,fButtonHeight),kTranslate("MainMenu","OK"),mpWindow);
 	mpBOK->AddCallback(eGuiMessage_ButtonPressed,this, kGuiCallback(PressOK));
 
 	vPos.x += fButtonWidth + fButtonSepp;
-	mpBCancel = mpGuiSet->CreateWidgetButton(vPos,cVector2f(fButtonWidth,30),kTranslate("MainMenu","Cancel"),mpWindow);
+	mpBCancel = mpGuiSet->CreateWidgetButton(vPos,cVector2f(fButtonWidth,fButtonHeight),kTranslate("MainMenu","Cancel"),mpWindow);
 	mpBCancel->AddCallback(eGuiMessage_ButtonPressed,this, kGuiCallback(PressCancel));
 	mpBCancel->AddCallback(eGuiMessage_UIButtonPress,this, kGuiCallback(UIPressCancel));
 	mpBCancel->SetGlobalUIInputListener(true);
@@ -268,9 +274,16 @@ void cLuxMainMenu_Options::CreateMainGui()
 	//////////////////////////
 	//Tip Label
 	vPos.x = fLeftBorderSize;
-	vPos.y = mpWindow->GetSize().y - 25 - 10;
-	mpLTip = mpGuiSet->CreateWidgetLabel(vPos + cVector3f(10,0,0), cVector2f(400,30), _W(""), mpWindow);
+	vPos.y = mpWindow->GetSize().y - fButtonHeight - 10;
+	float fTipWidth = 400;
+#if defined(__ANDROID__)
+	fTipWidth = mpBOK->GetLocalPosition().x - fLeftBorderSize - 15;
+#endif
+	mpLTip = mpGuiSet->CreateWidgetLabel(vPos + cVector3f(10,0,0), cVector2f(fTipWidth,fButtonHeight), _W(""), mpWindow);
 	mpLTip->SetDefaultFontColor(cColor(1,1));
+#if defined(__ANDROID__)
+	mpLTip->SetDefaultFontSize(LuxMainMenuMobileOptionsFontSize());
+#endif
 	mpLTip->SetWordWrap(true);
 	mpLTip->SetClipActive(true);
 	mpLTip->SetScrollSpeedMul(4.0f);
@@ -422,11 +435,16 @@ void cLuxMainMenu_Options::AddGraphicsOptions(cWidgetTab* apTab)
 	vToggleButtonStrings.push_back(kTranslate("OptionsMenu","BasicOptions"));
 
 	float fButtonWidth=0;
+	float fButtonHeight=25;
+#if defined(__ANDROID__)
+	fButtonHeight = LuxMainMenuMobileOptionsButtonHeight();
+#endif
 	mpBToggleShowGfxOptions = mpGuiSet->CreateWidgetButton(0, 
-														   cVector2f(0,25), 
+														   cVector2f(0,fButtonHeight),
 														   vToggleButtonStrings[0],
 														   apTab);
 	mpBToggleShowGfxOptions->AddCallback(eGuiMessage_ButtonPressed, this, kGuiCallback(PressToggleShowGfxOptions));
+	SetUpInput(NULL, mpBToggleShowGfxOptions, true, _W(""));
 	for(int i=0;i<(int)vToggleButtonStrings.size();++i)
 	{
 		float fStringLength = mpBToggleShowGfxOptions->GetDefaultFontType()->GetLength(mpBToggleShowGfxOptions->GetDefaultFontSize(), 
@@ -439,8 +457,6 @@ void cLuxMainMenu_Options::AddGraphicsOptions(cWidgetTab* apTab)
 	
 	mpBToggleShowGfxOptions->SetSize(cVector2f(fButtonWidth, mpBToggleShowGfxOptions->GetSize().y));
 	mpBToggleShowGfxOptions->SetPosition(cVector3f(apTab->GetSize())-cVector3f(fButtonWidth, 50, -2));
-	
-	SetUpInput(NULL, mpBToggleShowGfxOptions, true, _W(""));
 
 	mpBToggleShowGfxOptions->SetFocusNavigation(eUIArrow_Down, mpBOK);
 	mpBToggleShowGfxOptions->SetFocusNavigation(eUIArrow_Up, mpSGamma);
@@ -449,7 +465,11 @@ void cLuxMainMenu_Options::AddGraphicsOptions(cWidgetTab* apTab)
 	mpChBRefraction->SetFocusNavigation(eUIArrow_Down, mpBToggleShowGfxOptions);
 
 	apTab->SetUserData(mpBToggleShowGfxOptions);
+#if defined(__ANDROID__)
+	apTab->GetTabLabel()->SetUserData(mpChBVSync);
+#else
 	apTab->GetTabLabel()->SetUserData(mpCBResolution);
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -484,16 +504,26 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 
 #if defined(__ANDROID__)
 		// SDLActivity owns the native drawable size and fullscreen state.
+		pLabel->SetVisible(false);
+		pLabel->SetEnabled(false);
+		mpCBResolution->SetVisible(false);
 		mpCBResolution->SetEnabled(false);
+		mpChBFullScreen->SetVisible(false);
 		mpChBFullScreen->SetEnabled(false);
+		vPosInGroup = cVector3f(fBorderSize, fBorderSize, 0.1f);
 #endif
 
-		mpChBVSync = mpGuiSet->CreateWidgetCheckBox(vPosInGroup + cVector3f(0,mpChBFullScreen->GetSize().y+10,0), 0, kTranslate("OptionsMenu","VSync"), pGroup);
+#if defined(__ANDROID__)
+		const float fCheckY = 2.0f;
+#else
+		const float fCheckY = mpChBFullScreen->GetSize().y + 10;
+#endif
+		mpChBVSync = mpGuiSet->CreateWidgetCheckBox(vPosInGroup + cVector3f(0,fCheckY,0), 0, kTranslate("OptionsMenu","VSync"), pGroup);
 		SetUpInput(NULL, mpChBVSync, false, kTranslate("OptionsMenu","VSyncTip"));
 
 		mpChBLimitFPS = mpGuiSet->CreateWidgetCheckBox(
 			vPosInGroup + cVector3f(mpChBVSync->GetSize().x + 35,
-				mpChBFullScreen->GetSize().y + 10, 0), 0,
+				fCheckY, 0), 0,
 			_W("60 FPS limit"), pGroup);
 		SetUpInput(NULL, mpChBLimitFPS, false,
 			_W("Disable for high-refresh-rate and uncapped rendering."));
@@ -552,6 +582,15 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 		//pLInstr->SetDefaultFontSize(12);
 	}
 
+#if defined(__ANDROID__)
+	mpChBVSync->SetFocusNavigation(eUIArrow_Left, mpChBLimitFPS);
+	mpChBVSync->SetFocusNavigation(eUIArrow_Right, mpChBLimitFPS);
+	mpChBVSync->SetFocusNavigation(eUIArrow_Down, mpCBTextureSizeLevel);
+
+	mpChBLimitFPS->SetFocusNavigation(eUIArrow_Left, mpChBVSync);
+	mpChBLimitFPS->SetFocusNavigation(eUIArrow_Right, mpChBVSync);
+	mpChBLimitFPS->SetFocusNavigation(eUIArrow_Down, mpCBTextureSizeLevel);
+#else
 	mpCBResolution->SetFocusNavigation(eUIArrow_Down, mpCBTextureSizeLevel);
 	mpCBResolution->SetFocusNavigation(eUIArrow_Right, mpChBFullScreen);
 
@@ -566,12 +605,17 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 	mpChBLimitFPS->SetFocusNavigation(eUIArrow_Left, mpChBVSync);
 	mpChBLimitFPS->SetFocusNavigation(eUIArrow_Up, mpChBFullScreen);
 	mpChBLimitFPS->SetFocusNavigation(eUIArrow_Down, mpCBTextureSizeLevel);
+#endif
 	
 //	mpChBAdaptiveVSync->SetFocusNavigation(eUIArrow_Left, mpChBVSync);
 //	mpChBAdaptiveVSync->SetFocusNavigation(eUIArrow_Up, mpChBFullScreen);
 //	mpChBAdaptiveVSync->SetFocusNavigation(eUIArrow_Down, mpCBTextureSizeLevel);
 
+#if defined(__ANDROID__)
+	mpCBTextureSizeLevel->SetFocusNavigation(eUIArrow_Up, mpChBVSync);
+#else
 	mpCBTextureSizeLevel->SetFocusNavigation(eUIArrow_Up, mpCBResolution);
+#endif
 	mpCBTextureSizeLevel->SetFocusNavigation(eUIArrow_Down, mpSGamma);
 
 	mpSGamma->SetFocusNavigation(eUIArrow_Up, mpCBTextureSizeLevel);
@@ -978,10 +1022,14 @@ void cLuxMainMenu_Options::AddInputOptions(cWidgetTab* apTab)
 
 	//////////////////////////////
 	// Key Config Button
-	mpBKeyConfig = mpGuiSet->CreateWidgetButton(vPos, cVector2f(0,25), kTranslate("OptionsMenu","KeyConfigButton"), apTab);
+	float fKeyConfigHeight = 25;
+#if defined(__ANDROID__)
+	fKeyConfigHeight = LuxMainMenuMobileOptionsButtonHeight();
+#endif
+	mpBKeyConfig = mpGuiSet->CreateWidgetButton(vPos, cVector2f(0,fKeyConfigHeight), kTranslate("OptionsMenu","KeyConfigButton"), apTab);
+	SetUpInput(NULL, mpBKeyConfig, false, kTranslate("OptionsMenu", "KeyConfigButtonTip"));
 	float fButtonWidth = mpBKeyConfig->GetDefaultFontType()->GetLength(mpBKeyConfig->GetDefaultFontSize(), mpBKeyConfig->GetText().c_str());
 	mpBKeyConfig->SetSize(cVector2f(fButtonWidth+20, mpBKeyConfig->GetSize().y));
-	SetUpInput(NULL, mpBKeyConfig, false, kTranslate("OptionsMenu", "KeyConfigButtonTip"));
 	mpBKeyConfig->AddCallback(eGuiMessage_ButtonPressed, this, kGuiCallback(PressKeyConfig));
 
 
@@ -1363,6 +1411,12 @@ void cLuxMainMenu_Options::SetInputValues(cResourceVarsObject& aObj)
 
 void cLuxMainMenu_Options::SetUpInput(cWidgetLabel* apLabel, iWidget* apInput, bool abNeedsRestart, const tWString& asMessage)
 {
+#if defined(__ANDROID__)
+	const cVector2f vFontSize = LuxMainMenuMobileOptionsFontSize();
+	if(apLabel) apLabel->SetDefaultFontSize(vFontSize);
+	apInput->SetDefaultFontSize(vFontSize);
+#endif
+
 	cLuxOption_ExtData* pData = AddOptionData(abNeedsRestart, asMessage);
 	if(apLabel)
 	{
@@ -2155,7 +2209,11 @@ bool cLuxMainMenu_Options::PressToggleShowGfxOptions(iWidget* apWidget, const cG
 	{
 		mpBToggleShowGfxOptions->SetFocusNavigation(eUIArrow_Up, mpSGamma);
 
+#if defined(__ANDROID__)
+		pTab->GetTabLabel()->SetUserData(mpChBVSync);
+#else
 		pTab->GetTabLabel()->SetUserData(mpCBResolution);
+#endif
 	}
 
 	apWidget->SetText(sText[bBasicVisible==false]);

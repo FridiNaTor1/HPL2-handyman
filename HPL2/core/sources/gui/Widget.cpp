@@ -633,7 +633,8 @@ namespace hpl {
 
 	void iWidget::DrawBordersAndCorners(cGuiGfxElement *apBackground,
 										cGuiGfxElement **apBorderVec,cGuiGfxElement **apCornerVec,
-										const cVector3f &avPosition, const cVector2f &avSize, bool abBordersOutside)
+										const cVector3f &avPosition, const cVector2f &avSize,
+										bool abBordersOutside, const cColor& aColor)
 	{
 		mpSet->SetDrawOffset(avPosition);
 
@@ -663,7 +664,7 @@ namespace hpl {
 			
 			mpSet->DrawGfx(apBackground,vPos,
 							vSize,
-							cColor(1,1));
+							aColor);
 
 			//mpSet->DrawGfx(apBackground,cVector3f(	apCornerVec[0]->GetActiveSize().x,
 			//									apCornerVec[0]->GetActiveSize().y,0 ),
@@ -680,39 +681,39 @@ namespace hpl {
 			mpSet->DrawGfx(	apBorderVec[0],
 				cVector3f(	avSize.x,0,0),
 				cVector2f(	apBorderVec[0]->GetImageSize().x, 
-				avSize.y));
+					avSize.y), aColor);
 			//Left
 			mpSet->DrawGfx(	apBorderVec[1],
 				cVector3f(	-apCornerVec[0]->GetActiveSize().x,
-				0,0),
+					0,0),
 				cVector2f(	apBorderVec[1]->GetImageSize().x, 
-				avSize.y));
+					avSize.y), aColor);
 
 			//Up
 			mpSet->DrawGfx(	apBorderVec[2],
 				cVector3f(	0,-apCornerVec[0]->GetActiveSize().y,0),
 				cVector2f(	avSize.x, 
-				apBorderVec[2]->GetImageSize().y));
+					apBorderVec[2]->GetImageSize().y), aColor);
 
 			//Down
 			mpSet->DrawGfx(	apBorderVec[3],
 				cVector3f(	0, avSize.y ,0),
 				cVector2f(	avSize.x, 
-				apBorderVec[3]->GetImageSize().y));
+					apBorderVec[3]->GetImageSize().y), aColor);
 
 
 			///////////////////////
 			// Corners
 			//Left Up
-			mpSet->DrawGfx(apCornerVec[0], cVector3f(-apCornerVec[0]->GetActiveSize().x,-apCornerVec[0]->GetActiveSize().y,0));
+			mpSet->DrawGfx(apCornerVec[0], cVector3f(-apCornerVec[0]->GetActiveSize().x,-apCornerVec[0]->GetActiveSize().y,0), -1, aColor);
 			//Right Up
-			mpSet->DrawGfx(apCornerVec[1], cVector3f( avSize.x, -apCornerVec[1]->GetActiveSize().y,0));
+			mpSet->DrawGfx(apCornerVec[1], cVector3f( avSize.x, -apCornerVec[1]->GetActiveSize().y,0), -1, aColor);
 
 			//Right Down
 			mpSet->DrawGfx(apCornerVec[2], cVector3f(	avSize.x,
-				avSize.y,0));
+				avSize.y,0), -1, aColor);
 			//Left Down
-			mpSet->DrawGfx(apCornerVec[3], cVector3f( -apCornerVec[3]->GetActiveSize().x,avSize.y, 0));
+			mpSet->DrawGfx(apCornerVec[3], cVector3f( -apCornerVec[3]->GetActiveSize().x,avSize.y, 0), -1, aColor);
 		}
 		else
 		{
@@ -721,45 +722,45 @@ namespace hpl {
 			//Right
 			mpSet->DrawGfx(	apBorderVec[0],
 				cVector3f(	avSize.x - apBorderVec[0]->GetActiveSize().x,
-				apCornerVec[1]->GetActiveSize().y,0),
+					apCornerVec[1]->GetActiveSize().y,0),
 				cVector2f(	apBorderVec[0]->GetImageSize().x, 
-				avSize.y - (apCornerVec[2]->GetActiveSize().y +
-				apCornerVec[1]->GetActiveSize().y)));
+					avSize.y - (apCornerVec[2]->GetActiveSize().y +
+					apCornerVec[1]->GetActiveSize().y)), aColor);
 			//Left
 			mpSet->DrawGfx(	apBorderVec[1],
 				cVector3f(	0,apCornerVec[0]->GetActiveSize().y,0),
 				cVector2f(	apBorderVec[1]->GetImageSize().x, 
-				avSize.y - (apCornerVec[3]->GetActiveSize().y + 
-				apCornerVec[0]->GetActiveSize().y)));
+					avSize.y - (apCornerVec[3]->GetActiveSize().y +
+					apCornerVec[0]->GetActiveSize().y)), aColor);
 
 			//Up
 			mpSet->DrawGfx(	apBorderVec[2],
 				cVector3f(	apCornerVec[0]->GetActiveSize().x,0,0),
 				cVector2f(	avSize.x - (apCornerVec[0]->GetActiveSize().x+
-				apCornerVec[1]->GetActiveSize().x), 
-				apBorderVec[2]->GetImageSize().y));
+					apCornerVec[1]->GetActiveSize().x),
+					apBorderVec[2]->GetImageSize().y), aColor);
 
 			//Down
 			mpSet->DrawGfx(	apBorderVec[3],
 				cVector3f(	apCornerVec[3]->GetActiveSize().x, 
-				avSize.y - apBorderVec[3]->GetActiveSize().y,0),
+					avSize.y - apBorderVec[3]->GetActiveSize().y,0),
 				cVector2f(	avSize.x - (apCornerVec[2]->GetActiveSize().x+
-				apCornerVec[3]->GetActiveSize().x), 
-				apBorderVec[3]->GetImageSize().y));
+					apCornerVec[3]->GetActiveSize().x),
+					apBorderVec[3]->GetImageSize().y), aColor);
 
 
 			///////////////////////
 			// Corners
 			//Left Up
-			mpSet->DrawGfx(apCornerVec[0], cVector3f(0,0,0));
+			mpSet->DrawGfx(apCornerVec[0], cVector3f(0,0,0), -1, aColor);
 			//Right Up
-			mpSet->DrawGfx(apCornerVec[1], cVector3f(	avSize.x - apCornerVec[1]->GetActiveSize().x,0,0));
+			mpSet->DrawGfx(apCornerVec[1], cVector3f(	avSize.x - apCornerVec[1]->GetActiveSize().x,0,0), -1, aColor);
 
 			//Right Down
 			mpSet->DrawGfx(apCornerVec[2], cVector3f(	avSize.x -  apCornerVec[2]->GetActiveSize().x,
-				avSize.y -  apCornerVec[2]->GetActiveSize().y,0));
+				avSize.y -  apCornerVec[2]->GetActiveSize().y,0), -1, aColor);
 			//Left Down
-			mpSet->DrawGfx(apCornerVec[3], cVector3f(	0,avSize.y - apCornerVec[3]->GetActiveSize().y,0));
+			mpSet->DrawGfx(apCornerVec[3], cVector3f(	0,avSize.y - apCornerVec[3]->GetActiveSize().y,0), -1, aColor);
 		}
 
 

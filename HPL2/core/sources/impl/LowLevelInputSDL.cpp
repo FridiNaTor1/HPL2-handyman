@@ -31,6 +31,10 @@
 
 #include "impl/SDLCompat.h"
 
+#if defined(__ANDROID__)
+#include "impl/AndroidSensorInput.h"
+#endif
+
 #if defined WIN32 && !SDL_VERSION_ATLEAST(2,0,0)
 #include <windows.h>
 #include <dbt.h>
@@ -46,6 +50,12 @@ namespace hpl {
 
 	cLowLevelInputSDL::cLowLevelInputSDL(iLowLevelGraphics *apLowLevelGraphics)
         : mpLowLevelGraphics(apLowLevelGraphics), mbQuitMessagePosted(false)
+#if defined(__ANDROID__)
+		, mlAndroidLeanGeneration(0), mlAndroidLeanSampleSequence(0),
+		mAndroidLeanOrientation(eAndroidLeanOrientation_Unknown),
+		mbAndroidLeanActive(false), mbAndroidLeanLastSampleAccepted(false),
+		mlAndroidLeanLogState(0)
+#endif
 	{
 		LockInput(true);
 		RelativeMouse(false);
@@ -175,6 +185,127 @@ namespace hpl {
 		return cGamepadXInput::GetNumConnected();
 #else
 		return SDL_NumJoysticks();
+#endif
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cLowLevelInputSDL::SetMobileLeanActive(bool abActive)
+	{
+#if defined(__ANDROID__)
+		if(mbAndroidLeanActive == abActive) return;
+		mbAndroidLeanActive = abActive;
+		mAndroidLeanFilter.Reset();
+		mlAndroidLeanSampleSequence = 0;
+		mAndroidLeanOrientation = eAndroidLeanOrientation_Unknown;
+		mbAndroidLeanLastSampleAccepted = false;
+		mlAndroidLeanLogState = 0;
+#else
+		(void)abActive;
+#endif
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cLowLevelInputSDL::GetMobileLean(float& afLean)
+	{
+		afLean = 0.0f;
+#if !defined(__ANDROID__)
+		return false;
+#else
+		if(!mbAndroidLeanActive) return false;
+
+		cAndroidLeanSensorSnapshot snapshot;
+		AndroidSensorInput_GetLeanSnapshot(snapshot);
+		if(snapshot.mlGeneration != mlAndroidLeanGeneration)
+		{
+			mlAndroidLeanGeneration = snapshot.mlGeneration;
+			mlAndroidLeanSampleSequence = 0;
+			mAndroidLeanFilter.Reset();
+			mbAndroidLeanLastSampleAccepted = false;
+			mlAndroidLeanLogState = 0;
+		}
+
+		const double fMaximumSampleAgeSeconds = 0.50;
+		if(!snapshot.mbAvailable || !snapshot.mbHasSample ||
+			snapshot.mfSampleAgeSeconds > fMaximumSampleAgeSeconds)
+		{
+			if(mlAndroidLeanLogState != 1)
+			{
+				mAndroidLeanFilter.Reset();
+				mlAndroidLeanSampleSequence = 0;
+				mbAndroidLeanLastSampleAccepted = false;
+				Log(" Android lean: sensor unavailable or waiting for a fresh sample; "
+					"manual lean remains active.\n");
+				mlAndroidLeanLogState = 1;
+			}
+			return false;
+		}
+
+		const SDL_DisplayOrientation sdlOrientation =
+			SDL_GetDisplayOrientation(0);
+		eAndroidLeanOrientation orientation = eAndroidLeanOrientation_Unknown;
+		switch(sdlOrientation)
+		{
+		case SDL_ORIENTATION_LANDSCAPE:
+			orientation = eAndroidLeanOrientation_Landscape;
+			break;
+		case SDL_ORIENTATION_LANDSCAPE_FLIPPED:
+			orientation = eAndroidLeanOrientation_LandscapeFlipped;
+			break;
+		case SDL_ORIENTATION_PORTRAIT:
+			orientation = eAndroidLeanOrientation_Portrait;
+			break;
+		case SDL_ORIENTATION_PORTRAIT_FLIPPED:
+			orientation = eAndroidLeanOrientation_PortraitFlipped;
+			break;
+		default:
+			return false;
+		}
+
+		if(orientation != mAndroidLeanOrientation)
+		{
+			mAndroidLeanOrientation = orientation;
+			mlAndroidLeanSampleSequence = 0;
+			mAndroidLeanFilter.Reset();
+			mbAndroidLeanLastSampleAccepted = false;
+			mlAndroidLeanLogState = 0;
+		}
+
+		if(mlAndroidLeanLogState != 2)
+		{
+			Log(" Android lean: %s sensor available; calibrating neutral.\n",
+				snapshot.mSensorKind == eAndroidLeanSensorKind_Gravity ?
+				"gravity" : "accelerometer fallback");
+			mlAndroidLeanLogState = 2;
+		}
+
+		if(snapshot.mlSampleSequence == mlAndroidLeanSampleSequence)
+		{
+			if(!mbAndroidLeanLastSampleAccepted ||
+				!mAndroidLeanFilter.IsCalibrated()) return false;
+			afLean = mAndroidLeanFilter.GetFilteredLean();
+			return true;
+		}
+		mlAndroidLeanSampleSequence = snapshot.mlSampleSequence;
+
+		float fScreenX = 0.0f;
+		float fScreenY = 0.0f;
+		if(!AndroidLeanOrientGravity(orientation, snapshot.mfX, snapshot.mfY,
+			fScreenX, fScreenY)) return false;
+
+		const bool bWasCalibrated = mAndroidLeanFilter.IsCalibrated();
+		const bool bHasLean = mAndroidLeanFilter.Update(
+			fScreenX, fScreenY, snapshot.mfZ, snapshot.mfTimestampSeconds,
+			snapshot.mSensorKind == eAndroidLeanSensorKind_Accelerometer,
+			afLean);
+		mbAndroidLeanLastSampleAccepted = bHasLean;
+		if(!bWasCalibrated && mAndroidLeanFilter.IsCalibrated())
+		{
+			Log(" Android lean: neutral calibrated (4 degree dead zone, "
+				"18 degree full lean).\n");
+		}
+		return bHasLean;
 #endif
 	}
 

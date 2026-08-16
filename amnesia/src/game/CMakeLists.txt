@@ -126,6 +126,18 @@ add_executable(LuxTouchFocusIconPolicyTest EXCLUDE_FROM_ALL
 target_include_directories(LuxTouchFocusIconPolicyTest PRIVATE
 	${CMAKE_CURRENT_SOURCE_DIR})
 
+add_executable(LuxTouchGameplayPolicyTest EXCLUDE_FROM_ALL
+	tests/LuxTouchGameplayPolicyTest.cpp)
+target_include_directories(LuxTouchGameplayPolicyTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME LuxTouchGameplayPolicyTest COMMAND LuxTouchGameplayPolicyTest)
+
+add_executable(LuxMainMenuMobilePolicyTest EXCLUDE_FROM_ALL
+	tests/LuxMainMenuMobilePolicyTest.cpp)
+target_include_directories(LuxMainMenuMobilePolicyTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME LuxMainMenuMobilePolicyTest COMMAND LuxMainMenuMobilePolicyTest)
+
 IF(APPLE)
 	PostBuildMacBundle(Amnesia "${HPL2_FRAMEWORKS}" "${HPL2_LIBRARIES}")
 	PostBuildMacBundle(AmnesiaDemo "${HPL2_FRAMEWORKS}" "${HPL2_LIBRARIES}")

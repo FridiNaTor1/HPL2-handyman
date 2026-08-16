@@ -48,6 +48,12 @@ cLuxMessageHandler::cLuxMessageHandler() : iLuxUpdateable("LuxMusicHandler")
 	tString sQuestAddedImage = gpBase->mpMenuCfg->GetString("Messages", "QuestAddedIcon","");
 	if(sQuestAddedImage != "")	mpQuestAddedIcon = pGui->CreateGfxImage(sQuestAddedImage, eGuiMaterial_Alpha);
 	else					mpQuestAddedIcon = NULL;
+#if defined(__ANDROID__)
+	// Reuse the retail radial crosshair mask so the persistent journal icon
+	// belongs to the same soft circular touch-control family.
+	mpJournalTouchBackgroundGfx = pGui->CreateGfxImage(
+		"hud_crosshair_active.tga", eGuiMaterial_Alpha);
+#endif
 
 	mvFontSize = gpBase->mpMenuCfg->GetVector2f("Messages", "GameMessageFontSize",0);
 }
@@ -56,6 +62,11 @@ cLuxMessageHandler::cLuxMessageHandler() : iLuxUpdateable("LuxMusicHandler")
 
 cLuxMessageHandler::~cLuxMessageHandler()
 {
+#if defined(__ANDROID__)
+	if(mpJournalTouchBackgroundGfx && gpBase && gpBase->mpEngine)
+		gpBase->mpEngine->GetGui()->DestroyGfx(mpJournalTouchBackgroundGfx);
+	mpJournalTouchBackgroundGfx = NULL;
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -362,6 +373,21 @@ void cLuxMessageHandler::DrawQuestAdded()
 
 	const cVector3f vPos = GetJournalNotificationPosition();
 
+#if defined(__ANDROID__)
+	if(mpJournalTouchBackgroundGfx)
+	{
+		const cVector2f vIconSize = mpQuestAddedIcon->GetActiveSize();
+		const cVector2f vCenter(vPos.x + vIconSize.x * 0.5f,
+			vPos.y + vIconSize.y * 0.5f);
+		const float fVisualDiameter = cMath::Max(vIconSize.x, vIconSize.y) * 1.15f;
+		const float fMaskSize = fVisualDiameter * 4.0f;
+		gpBase->mpGameHudSet->DrawGfx(mpJournalTouchBackgroundGfx,
+			cVector3f(vCenter.x - fMaskSize * 0.5f,
+				vCenter.y - fMaskSize * 0.5f, vPos.z - 0.1f),
+			cVector2f(fMaskSize),
+			cColor(0.38f, 0.48f, 0.56f, 0.27f * mfQuestMessageAlpha));
+	}
+#endif
 	gpBase->mpGameHudSet->DrawGfx(mpQuestAddedIcon, vPos, -1, cColor(1, mfQuestMessageAlpha));
 
 #if defined(__ANDROID__)

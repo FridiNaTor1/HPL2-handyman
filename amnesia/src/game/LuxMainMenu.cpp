@@ -36,6 +36,7 @@
 #include "LuxMainMenu_StartGame.h"
 #include "LuxMainMenu_LoadGame.h"
 #include "LuxMainMenu_CustomStory.h"
+#include "LuxMainMenuMobilePolicy.h"
 
 #include "LuxDemoEnd.h"
 #include "LuxEffectRenderer.h"
@@ -463,9 +464,9 @@ void cLuxMainMenu::RefreshScreenLayout()
 	// physical pixels as GUI units makes those windows and their touch targets
 	// unnecessarily small on high-density phones. Cap only the menu canvas;
 	// scene and render-target dimensions continue to use mvScreenSize.
-	const float fMaxMobileGuiHeight = 720.0f;
-	if(mvGuiScreenSize.y > fMaxMobileGuiHeight)
-		mvGuiScreenSize *= fMaxMobileGuiHeight / mvGuiScreenSize.y;
+	const cLuxMainMenuMobileSize mobileSize = LuxMainMenuMobileCanvasSize(
+		mvGuiScreenSize.x, mvGuiScreenSize.y);
+	mvGuiScreenSize = cVector2f(mobileSize.mfWidth, mobileSize.mfHeight);
 #endif
 	LuxCalcGuiSafeScreenRect(mvGuiScreenSize, mvSafeScreenSize, mvSafeScreenOffset);
 	mpGuiSet->SetVirtualSize(mvGuiScreenSize, -1000, 1000, cVector2f(0));
@@ -954,19 +955,22 @@ void cLuxMainMenu::UpdateTopMenu(float afTimeStep)
 	{
 		for(size_t i=0; i<mvTopMenuLabels.size(); ++i)
 		{
-			cWidgetLabel *pLabel = mvTopMenuLabels[i];
-
-			cColor col = pLabel->GetDefaultFontColor();
-			pLabel->SetDefaultFontColor(cColor(col.r, col.g, col.b, mfTopMenuAlpha));
+			iWidget *pItem = mvTopMenuLabels[i];
+#if defined(__ANDROID__)
+			pItem->SetColorMul(cColor(1.0f, mfTopMenuAlpha));
+#else
+			cColor col = pItem->GetDefaultFontColor();
+			pItem->SetDefaultFontColor(cColor(col.r, col.g, col.b, mfTopMenuAlpha));
+#endif
 		}
 	}
 
 	for (size_t i = 0; i < mvTopMenuLabels.size(); ++i)
 	{
-		cWidgetLabel *pLabel = mvTopMenuLabels[i];
-		if (pLabel->GetName() == "Save")
+		iWidget *pItem = mvTopMenuLabels[i];
+		if (pItem->GetName() == "Save")
 		{
-			if (pLabel->HasFocus())
+			if (pItem->HasFocus())
 			{
 				mbFadeInDescription = true;
 			}
@@ -1051,29 +1055,53 @@ void cLuxMainMenu::CreateGui()
 
 //-----------------------------------------------------------------------
 
-void cLuxMainMenu::SetupTopMenuLabel(cWidgetLabel *apLabel)
+iWidget* cLuxMainMenu::CreateTopMenuItem(const cVector3f& avPosition,
+	const tWString& asText, const tString& asName)
 {
-	apLabel->SetTextAlign(eFontAlign_Center);
-	apLabel->SetDefaultFontColor(cColor(1,1));
-	apLabel->SetDefaultFontSize(mvTopMenuFontSize*mfTopMenuFontSizeMul);
-	apLabel->SetDefaultFontType(mpFont);
-	apLabel->AddCallback(eGuiMessage_MouseEnter,this, kGuiCallback(TopMenuTextMouseEnter));
-	apLabel->AddCallback(eGuiMessage_MouseLeave,this, kGuiCallback(TopMenuTextMouseLeave));
-	apLabel->AddCallback(eGuiMessage_UIButtonPress, this, kGuiCallback(TopMenuTextPress));
-	apLabel->AddCallback(eGuiMessage_OnDraw,this, kGuiCallback(TopMenuTextDraw));
-	apLabel->SetAutogenerateSize(true);
-	apLabel->SetPosition(apLabel->GetLocalPosition() - cVector3f(apLabel->GetSize().x*0.5f,0,0));
+#if defined(__ANDROID__)
+	const cVector2f vSize(LuxMainMenuMobileTopButtonWidth(mvSafeScreenSize.x),
+		LuxMainMenuMobileTopButtonHeight(
+			mvTopMenuFontSize.y * mfTopMenuFontSizeMul));
+	const cVector3f vPosition(avPosition.x - vSize.x * 0.5f,
+		avPosition.y, avPosition.z);
+	return mpGuiSet->CreateWidgetButton(vPosition, vSize, asText,
+		NULL, false, asName);
+#else
+	return mpGuiSet->CreateWidgetLabel(avPosition, 0, asText, NULL, asName);
+#endif
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxMainMenu::SetupTopMenuItem(iWidget *apItem)
+{
+	apItem->SetDefaultFontColor(cColor(1,1));
+	apItem->SetDefaultFontSize(mvTopMenuFontSize*mfTopMenuFontSizeMul);
+	apItem->SetDefaultFontType(mpFont);
+	apItem->AddCallback(eGuiMessage_MouseEnter,this, kGuiCallback(TopMenuTextMouseEnter));
+	apItem->AddCallback(eGuiMessage_MouseLeave,this, kGuiCallback(TopMenuTextMouseLeave));
+	apItem->AddCallback(eGuiMessage_UIButtonPress, this, kGuiCallback(TopMenuTextPress));
+	apItem->AddCallback(eGuiMessage_OnDraw,this, kGuiCallback(TopMenuTextDraw));
+#if defined(__ANDROID__)
+	apItem->SetColorMul(cColor(1.0f, mfTopMenuAlpha));
+#else
+	cWidgetLabel *pLabel = static_cast<cWidgetLabel*>(apItem);
+	pLabel->SetTextAlign(eFontAlign_Center);
+	pLabel->SetAutogenerateSize(true);
+	pLabel->SetPosition(pLabel->GetLocalPosition() -
+		cVector3f(pLabel->GetSize().x*0.5f,0,0));
+#endif
 
 	/////////////////////////////////////////////////////
 	// Set up navigation
 	if (mvTopMenuLabels.empty() == false)
 	{
 		iWidget* pPrevLabel = mvTopMenuLabels.back();
-		pPrevLabel->SetFocusNavigation(eUIArrow_Down, apLabel);
+		pPrevLabel->SetFocusNavigation(eUIArrow_Down, apItem);
 
-		apLabel->SetFocusNavigation(eUIArrow_Up, pPrevLabel);
+		apItem->SetFocusNavigation(eUIArrow_Up, pPrevLabel);
 	}
-	mvTopMenuLabels.push_back(apLabel);
+	mvTopMenuLabels.push_back(apItem);
 }
 
 //-----------------------------------------------------------------------
@@ -1082,11 +1110,9 @@ void cLuxMainMenu::CreateTopMenuGui()
 {
 	///////////////////
 	//Set up variables
-	cWidgetLabel *pLabel =0;
-	cWidgetLabel *pSaveLabel = 0;
+	iWidget *pItem = 0;
+	iWidget *pSaveItem = 0;
 
-
-	cVector2f vSize(mvSafeScreenSize.x*0.15f, mvTopMenuFontSize.y);
 	cVector3f vPos = gpBase->mpMapHandler->MapIsLoaded() ? mvTopMenuStartPosInGame : mvTopMenuStartPos;
 
 
@@ -1113,7 +1139,15 @@ void cLuxMainMenu::CreateTopMenuGui()
 	vLabels.push_back(kTranslate("MainMenu","Custom Map"));
 	vLabels.push_back(kTranslate("MainMenu","Options"));
 	vLabels.push_back(kTranslate("MainMenu","Change Profile"));
-	vLabels.push_back(kTranslate("MainMenu","Exit"));
+#if defined(__ANDROID__)
+	const bool bAndroidMenu = true;
+#else
+	const bool bAndroidMenu = false;
+#endif
+	const bool bShowApplicationQuit =
+		LuxMainMenuShowsApplicationQuit(bAndroidMenu);
+	if(bShowApplicationQuit)
+		vLabels.push_back(kTranslate("MainMenu","Exit"));
 	vLabels.push_back(kTranslate("MainMenu","ExitToMainMenu"));
 	vLabels.push_back(kTranslate("MainMenu","ExitAndSave"));
 
@@ -1124,14 +1158,14 @@ void cLuxMainMenu::CreateTopMenuGui()
 
 
 	float fMaxLabelLength = 0;
-	int lLongestStringSize;
+	int lLongestStringSize = 1;
 	// Create a temp label to be able to access font data
-	pLabel = mpGuiSet->CreateWidgetLabel();
+	cWidgetLabel *pMeasureLabel = mpGuiSet->CreateWidgetLabel();
 	for(size_t i=0;i<vLabels.size();++i)
 	{
 		const tWString& sLabel = vLabels[i];
 
-		float fLabelLength = pLabel->GetDefaultFontType()->GetLength(mvTopMenuFontSize, sLabel.c_str());
+		float fLabelLength = pMeasureLabel->GetDefaultFontType()->GetLength(mvTopMenuFontSize, sLabel.c_str());
 
 		if(fMaxLabelLength < fLabelLength)
 		{
@@ -1139,7 +1173,7 @@ void cLuxMainMenu::CreateTopMenuGui()
 			lLongestStringSize = (int)sLabel.size();
 		}
 	}
-	mpGuiSet->DestroyWidget(pLabel);
+	mpGuiSet->DestroyWidget(pMeasureLabel);
 
 	float fSafeMaxLabelLength = mvSafeScreenSize.x * 0.35f;
 	mfTopMenuFontSizeMul = 1.0f;
@@ -1155,15 +1189,23 @@ void cLuxMainMenu::CreateTopMenuGui()
 	}
 
 	float fRowAdd = mvTopMenuFontSize.y*mfTopMenuFontSizeMul*1.3f;
+#if defined(__ANDROID__)
+	const float fButtonHeight = LuxMainMenuMobileTopButtonHeight(
+		mvTopMenuFontSize.y * mfTopMenuFontSizeMul);
+	fRowAdd = LuxMainMenuMobileTopRowStep(fButtonHeight);
+	const int lMaxVisibleRows = gpBase->mpMapHandler->MapIsLoaded() ? 5 : 6;
+	vPos.y = LuxMainMenuMobileTopStartY(vPos.y, mvSafeScreenOffset.y,
+		mvSafeScreenSize.y, lMaxVisibleRows, fButtonHeight, fRowAdd);
+#endif
 
 	///////////////
 	//Continue
 	if(	gpBase->mbPTestActivated==false &&
 		gpBase->mpMapHandler->MapIsLoaded()==false && gpBase->mpSaveHandler->SaveFileExists()) 
 	{
-		pLabel = mpGuiSet->CreateWidgetLabel(vPos,0,kTranslate("MainMenu","Continue"));
-		pLabel->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressContinue));
-		SetupTopMenuLabel(pLabel);
+		pItem = CreateTopMenuItem(vPos, kTranslate("MainMenu","Continue"));
+		pItem->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressContinue));
+		SetupTopMenuItem(pItem);
 		vPos.y += fRowAdd;
 	}
 	
@@ -1171,15 +1213,15 @@ void cLuxMainMenu::CreateTopMenuGui()
 	//Start game
 	if(gpBase->mpMapHandler->MapIsLoaded()) 
 	{
-		pLabel = mpGuiSet->CreateWidgetLabel(vPos,0,kTranslate("MainMenu","Back To Game"));
-		pLabel->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressBackToGame));
+		pItem = CreateTopMenuItem(vPos, kTranslate("MainMenu","Back To Game"));
+		pItem->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressBackToGame));
 	}
 	else
 	{
-		pLabel = mpGuiSet->CreateWidgetLabel(vPos,0,kTranslate("MainMenu","Start Game"));
-		pLabel->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressStartGame));
+		pItem = CreateTopMenuItem(vPos, kTranslate("MainMenu","Start Game"));
+		pItem->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressStartGame));
 	}
-	SetupTopMenuLabel(pLabel);
+	SetupTopMenuItem(pItem);
 	vPos.y += fRowAdd;
 
 	///////////////
@@ -1187,9 +1229,9 @@ void cLuxMainMenu::CreateTopMenuGui()
 	if(	gpBase->mbPTestActivated==false &&
 		gpBase->mpSaveHandler->SaveFileExists() && gpBase->mpMapHandler->MapIsLoaded()==false)
 	{
-		pLabel = mpGuiSet->CreateWidgetLabel(vPos,0,kTranslate("MainMenu","Load Game"));
-		pLabel->AddCallback(eGuiMessage_MouseDown,this,kGuiCallback(PressLoadGame));
-		SetupTopMenuLabel(pLabel);
+		pItem = CreateTopMenuItem(vPos, kTranslate("MainMenu","Load Game"));
+		pItem->AddCallback(eGuiMessage_MouseDown,this,kGuiCallback(PressLoadGame));
+		SetupTopMenuItem(pItem);
 		vPos.y += fRowAdd;
 	}
 
@@ -1202,16 +1244,16 @@ void cLuxMainMenu::CreateTopMenuGui()
 	{
 		////////////////////////////
 		// Get translation and insert cost
-		pLabel = mpGuiSet->CreateWidgetLabel(vPos, 0, kTranslate("MainMenu", "Save"), NULL, "Save");
-		pLabel->AddCallback(eGuiMessage_MouseDown, this, kGuiCallback(PressSaveGame));
-		pSaveLabel = pLabel;
+		pItem = CreateTopMenuItem(vPos, kTranslate("MainMenu", "Save"), "Save");
+		pItem->AddCallback(eGuiMessage_MouseDown, this, kGuiCallback(PressSaveGame));
+		pSaveItem = pItem;
 		
-		SetupTopMenuLabel(pLabel);
+		SetupTopMenuItem(pItem);
 
 																					  
 		////////////////////////////
 		// Set enabled to false if player does not have enough resources  
-		pLabel->SetEnabled(gpBase->mpPlayer->GetTinderboxes() >= 4);
+		pItem->SetEnabled(gpBase->mpPlayer->GetTinderboxes() >= 4);
 
 		////////////////////////////
 		// Save cost label
@@ -1228,7 +1270,7 @@ void cLuxMainMenu::CreateTopMenuGui()
 
 		cVector3f vSaveDescriptionPosition = 0;
 		vSaveDescriptionPosition.x = (mvScreenSize.x / 16.0f);
-		vSaveDescriptionPosition.x = pLabel->GetGlobalPosition().x + pLabel->GetSize().x + 100;
+		vSaveDescriptionPosition.x = pItem->GetGlobalPosition().x + pItem->GetSize().x + 100;
 		vSaveDescriptionPosition.y = mvTopMenuStartPosInGame.y - (2.5f * fRowAdd);
 		vSaveDescriptionPosition.z = 2.0f;
 
@@ -1287,9 +1329,9 @@ void cLuxMainMenu::CreateTopMenuGui()
 		if(	gpBase->mbPTestActivated==false &&
 			gpBase->mpMapHandler->MapIsLoaded()==false) 
 		{
-			pLabel = mpGuiSet->CreateWidgetLabel(vPos,0,kTranslate("MainMenu","Custom Map"));
-			pLabel->AddCallback(eGuiMessage_MouseDown, this, kGuiCallback(PressCustomStory));
-			SetupTopMenuLabel(pLabel);
+			pItem = CreateTopMenuItem(vPos, kTranslate("MainMenu","Custom Map"));
+			pItem->AddCallback(eGuiMessage_MouseDown, this, kGuiCallback(PressCustomStory));
+			SetupTopMenuItem(pItem);
 			vPos.y += fRowAdd;
 		}
 	#endif
@@ -1297,46 +1339,53 @@ void cLuxMainMenu::CreateTopMenuGui()
 
 	///////////////
 	//Options
-	pLabel = mpGuiSet->CreateWidgetLabel(vPos,0,kTranslate("MainMenu","Options"));
-	pLabel->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressOptions));
-	SetupTopMenuLabel(pLabel);
+	pItem = CreateTopMenuItem(vPos, kTranslate("MainMenu","Options"));
+	pItem->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressOptions));
+	SetupTopMenuItem(pItem);
 	vPos.y += fRowAdd;
 
 	///////////////
 	//Change profile
 	if(gpBase->mpMapHandler->MapIsLoaded()==false) 
 	{
-		pLabel = mpGuiSet->CreateWidgetLabel(vPos,0,kTranslate("MainMenu","Change Profile"));
-		pLabel->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressChangeProfile));
-		SetupTopMenuLabel(pLabel);
+		pItem = CreateTopMenuItem(vPos, kTranslate("MainMenu","Change Profile"));
+		pItem->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressChangeProfile));
+		SetupTopMenuItem(pItem);
 		vPos.y += fRowAdd;
 	}
 
 	///////////////
 	//Exit
-	if(gpBase->mpMapHandler->MapIsLoaded()==false || gpBase->mbExitMenuDirectly) 
+	const bool bMapLoaded = gpBase->mpMapHandler->MapIsLoaded();
+	const bool bExitMenuDirectly = gpBase->mbExitMenuDirectly;
+	const bool bUseApplicationExit = LuxMainMenuUsesApplicationQuit(
+		bAndroidMenu, bMapLoaded, bExitMenuDirectly);
+	if(bUseApplicationExit)
 	{
-		pLabel = mpGuiSet->CreateWidgetLabel(vPos,0,kTranslate("MainMenu","Exit"));
-		pLabel->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressExit));
+		pItem = CreateTopMenuItem(vPos, kTranslate("MainMenu","Exit"));
+		pItem->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressExit));
+		SetupTopMenuItem(pItem);
+		vPos.y += fRowAdd;
 	}
-	else
+	else if(LuxMainMenuShowsExitToMainMenu(bAndroidMenu, bMapLoaded,
+		bExitMenuDirectly))
 	{
-		pLabel = mpGuiSet->CreateWidgetLabel(vPos,0,kTranslate("MainMenu","ExitToMainMenu"));
-		pLabel->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressExitToMainMenu));
+		pItem = CreateTopMenuItem(vPos, kTranslate("MainMenu","ExitToMainMenu"));
+		pItem->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressExitToMainMenu));
 
 		if(gpBase->mbPTestActivated==false && gpBase->mpPlayer->IsDead()==false && gpBase->mbHardMode == false)
 		{
 			// Set up label right above
-			SetupTopMenuLabel(pLabel);
+			SetupTopMenuItem(pItem);
 			vPos.y += fRowAdd;
 
-			pLabel = mpGuiSet->CreateWidgetLabel(vPos,0,kTranslate("MainMenu","ExitAndSave"));
-			pLabel->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressExitAndSave));
+			pItem = CreateTopMenuItem(vPos, kTranslate("MainMenu","ExitAndSave"));
+			pItem->AddCallback(eGuiMessage_MouseDown,this, kGuiCallback(PressExitAndSave));
 
 		}
+		SetupTopMenuItem(pItem);
+		vPos.y += fRowAdd;
 	}
-	SetupTopMenuLabel(pLabel);
-	vPos.y += fRowAdd;
 
 	/////////////////////////////////
 	// Link first and last labels nav
@@ -1349,10 +1398,10 @@ void cLuxMainMenu::CreateTopMenuGui()
 
 	////////////////////////////////
 	// HARDMODE - Disable focus when save is disabled
-	if (pSaveLabel && pSaveLabel->IsEnabled() == false)
+	if (pSaveItem && pSaveItem->IsEnabled() == false)
 	{
-		iWidget* pWidgetAbove = pSaveLabel->GetFocusNavigation(eUIArrow_Up);
-		iWidget* pWidgetBelow = pSaveLabel->GetFocusNavigation(eUIArrow_Down);
+		iWidget* pWidgetAbove = pSaveItem->GetFocusNavigation(eUIArrow_Up);
+		iWidget* pWidgetBelow = pSaveItem->GetFocusNavigation(eUIArrow_Down);
 
 		pWidgetAbove->SetFocusNavigation(eUIArrow_Down, pWidgetBelow);
 		pWidgetBelow->SetFocusNavigation(eUIArrow_Up, pWidgetAbove);
@@ -1604,10 +1653,15 @@ kGuiCallbackDeclaredFuncEnd(cLuxMainMenu, TopMenuTextPress);
 
 bool cLuxMainMenu::TopMenuTextDraw(iWidget* apWidget, const cGuiMessageData& aData)
 {
+#if defined(__ANDROID__)
+	const float fAlpha = 1.0f;
+#else
+	const float fAlpha = mfTopMenuAlpha;
+#endif
 	if(apWidget->HasFocus())
-		apWidget->SetDefaultFontColor(cColor(232.0f/255.0f, 201.0f/255.0f, 28.0f/255.0f, mfTopMenuAlpha));
+		apWidget->SetDefaultFontColor(cColor(232.0f/255.0f, 201.0f/255.0f, 28.0f/255.0f, fAlpha));
 	else
-		apWidget->SetDefaultFontColor(cColor(1.0f, mfTopMenuAlpha));
+		apWidget->SetDefaultFontColor(cColor(1.0f, fAlpha));
 
 	return true;
 }
@@ -1981,9 +2035,9 @@ bool cLuxMainMenu::ClickedSaveGamePopup(iWidget* apWidget, const cGuiMessageData
 	///////////////////////////
 	// Get save label
 #if MAC_OS || LINUX
-    cWidgetLabel* pSaveLabel = 0;
+    iWidget* pSaveLabel = 0;
 #else
-    cWidgetLabel* pSaveLabel = nullptr;
+    iWidget* pSaveLabel = nullptr;
 #endif
 	for (size_t i = 0; i < mvTopMenuLabels.size(); ++i)
 	{
