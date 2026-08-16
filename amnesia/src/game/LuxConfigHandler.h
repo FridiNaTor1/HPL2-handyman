@@ -79,6 +79,10 @@ public:
 
 #if defined(__ANDROID__)
 	float mfImageTrailAmountScale;
+	bool mbDynamicResolutionEnabled;
+	float mfDynamicResolutionTargetFPS;
+	float mfDynamicResolutionMinimumScale;
+	float mfDynamicResolutionMaximumScale;
 #endif
 
 	bool mbFastPhysicsLoad;

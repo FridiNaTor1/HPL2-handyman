@@ -504,6 +504,13 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	cVector2l iRenderer::GetPostEffectTextureSize() const
+	{
+		return mvRenderTargetSize;
+	}
+
+	//-----------------------------------------------------------------------
+
 	void iRenderer::AssignOcclusionObject(void *apSource, int alCustomIndex, iVertexBuffer *apVtxBuffer, cMatrixf *apMatrix, bool abDepthTest)
 	{
 		if(mbLog) Log("  Creating occlusion object from source %d with custom ID: %d . VtxBuffer: %d Matrix: %d Depthtest: %d\n", apSource, alCustomIndex, apVtxBuffer, apMatrix, abDepthTest);

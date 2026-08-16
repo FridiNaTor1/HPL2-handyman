@@ -26,6 +26,7 @@
 #include "graphics/Texture.h"
 #include "graphics/GPUProgram.h"
 #include "graphics/GPUShader.h"
+#include "graphics/FrameBuffer.h"
 #include "graphics/PostEffect.h"
 #include "graphics/VertexBuffer.h"
 
@@ -77,11 +78,14 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 	
-	void cPostEffectComposite::Render(float afFrameTime, cFrustum *apFrustum, iTexture *apInputTexture, cRenderTarget *apRenderTarget)
+	void cPostEffectComposite::Render(float afFrameTime, cFrustum *apFrustum,
+		iTexture *apInputTexture, const cVector2l& avInputTextureSize,
+		cRenderTarget *apRenderTarget)
 	{
 		////////////////////////////////
 		//Set up stuff needed for rendering
-		BeginRendering(afFrameTime, apFrustum, apInputTexture, apRenderTarget);
+		BeginRendering(afFrameTime, apFrustum, apInputTexture,
+			avInputTextureSize, apRenderTarget);
 
 		////////////////////////////////
 		//Iterate post effects and find the last one.
@@ -99,6 +103,67 @@ namespace hpl {
 		//Iterate post effects and render them
 		int lCurrentTempBuffer =0;
 		iTexture *pInputTex = apInputTexture;
+		if(apInputTexture &&
+			(avInputTextureSize != apInputTexture->GetSizeInt2D() ||
+			 avInputTextureSize != mvRenderTargetSize))
+		{
+			// The deferred targets are allocated at the configured maximum scale.
+			// Resolve only their active logical rectangle into a native temporary
+			// before effects that can offset their samples (for example insanity).
+			// This also prevents bilinear filtering from reaching stale texels in
+			// the inactive part of the maximum-sized allocation.
+			const cVector2f vScreenSize =
+				mpLowLevelGraphics->GetScreenSizeFloat();
+			const cVector2f vPhysicalSize =
+				apInputTexture->GetSizeFloat2D();
+			const cVector2f vViewportPos(
+				(float)apRenderTarget->mvPos.x,
+				(float)apRenderTarget->mvPos.y);
+			const cVector2f vViewportSize(
+				(float)mvRenderTargetSize.x,
+				(float)mvRenderTargetSize.y);
+			const cVector2f vSourcePos =
+				(vViewportPos / vScreenSize) *
+				cVector2f((float)avInputTextureSize.x,
+					(float)avInputTextureSize.y);
+			const cVector2f vSourceSize =
+				(vViewportSize / vScreenSize) *
+				cVector2f((float)avInputTextureSize.x,
+					(float)avInputTextureSize.y);
+
+			cVector2f vMinUv(vSourcePos.x, vSourcePos.y);
+			cVector2f vMaxUv(vSourcePos.x + vSourceSize.x,
+				vSourcePos.y + vSourceSize.y);
+			if(mpLowLevelGraphics->GetCaps(
+				eGraphicCaps_RenderTargetTextureYOriginTop) == 0)
+			{
+				vMinUv.y = vPhysicalSize.y -
+					(vSourcePos.y + vSourceSize.y);
+				vMaxUv.y = vPhysicalSize.y - vSourcePos.y;
+			}
+			if(vSourceSize.x > 1.0f)
+			{
+				vMinUv.x += 0.5f;
+				vMaxUv.x -= 0.5f;
+			}
+			if(vSourceSize.y > 1.0f)
+			{
+				vMinUv.y += 0.5f;
+				vMaxUv.y -= 0.5f;
+			}
+
+			SetFlatProjection();
+			SetBlendMode(eMaterialBlendMode_None);
+			SetChannelMode(eMaterialChannelMode_RGBA);
+			SetFrameBuffer(mpFinalTempBuffer[0], true);
+			SetProgram(NULL);
+			SetTexture(0, apInputTexture);
+			SetTextureRange(NULL, 1);
+			DrawQuad(0, 1, vMinUv, vMaxUv, true);
+			pInputTex = mpFinalTempBuffer[0]
+				->GetColorBuffer(0)->ToTexture();
+			lCurrentTempBuffer = 1;
+		}
 		it = m_mapPostEffects.begin();
 		for(; it!= m_mapPostEffects.end(); ++it)
 		{
@@ -154,7 +219,9 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 	
-	void cPostEffectComposite::BeginRendering(float afFrameTime, cFrustum *apFrustum, iTexture *apInputTexture, cRenderTarget *apRenderTarget)
+	void cPostEffectComposite::BeginRendering(float afFrameTime,
+		cFrustum *apFrustum, iTexture *apInputTexture,
+		const cVector2l& avInputTextureSize, cRenderTarget *apRenderTarget)
 	{
 		///////////////////////////////
 		//Init the render functions

@@ -262,6 +262,7 @@ namespace hpl {
 		virtual void DestroyData()=0;
 
 		virtual iTexture* GetPostEffectTexture();
+		virtual cVector2l GetPostEffectTextureSize() const;
 
 		virtual iTexture* GetRefractionTexture(){ return NULL;}
 		virtual iTexture* GetReflectionTexture(){ return NULL;}
@@ -521,6 +522,9 @@ namespace hpl {
 		inline void SetNormalFrustumProjection() { mpRenderer->SetNormalFrustumProjection(); }
 
 		inline void SetFrameBuffer(iFrameBuffer *apFrameBuffer, bool abUsePosAndSize=false){ mpRenderer->SetFrameBuffer(apFrameBuffer,abUsePosAndSize); }
+		inline void SetFrameBufferViewport(iFrameBuffer *apFrameBuffer,
+			const cVector2l& avPos, const cVector2l& avSize)
+			{ mpRenderer->SetFrameBufferViewport(apFrameBuffer,avPos,avSize); }
 		inline void ClearFrameBuffer(tClearFrameBufferFlag aFlags, bool abUsePosAndSize){ mpRenderer->ClearFrameBuffer(aFlags, abUsePosAndSize); }
 
 		inline void DrawQuad(	const cVector3f& aPos, const cVector2f& avSize, const cVector2f& avMinUV=0, const cVector2f& avMaxUV=1,

@@ -865,6 +865,27 @@ namespace {
 		Check(!VulkanRenderAreaCoversTarget(1, 0, 1919, 1080, 1920, 1080) &&
 			!VulkanRenderAreaCoversTarget(0, 0, 1280, 720, 1920, 1080),
 			"partial render areas retain the immediate clear path");
+		Check(VulkanCalculateClearRect(0, 0, -1, -1, 1920, 1080,
+			false, 0, 0, 0, 0) == cVulkanRenderRect(0, 0, 1920, 1080),
+			"implicit clear rectangles cover the complete render area");
+		Check(VulkanCalculateClearRect(0, 0, 1280, 720, 1920, 1080,
+			false, 0, 0, 0, 0) == cVulkanRenderRect(0, 0, 1280, 720),
+			"logical clears never exceed a partial dynamic render area");
+		Check(VulkanCalculateClearRect(100, 50, 1280, 720, 1920, 1080,
+			true, 200, 100, 400, 300) == cVulkanRenderRect(200, 100, 400, 300),
+			"active scissors restrict attachment clears within the render area");
+		Check(VulkanCalculateClearRect(1800, 1000, 400, 300, 1920, 1080,
+			false, 0, 0, 0, 0) == cVulkanRenderRect(1800, 1000, 120, 80),
+			"clear rectangles are clipped to attachment bounds");
+		Check(VulkanCalculateClearRect(-100, -50, 400, 300, 1920, 1080,
+			false, 0, 0, 0, 0) == cVulkanRenderRect(0, 0, 300, 250),
+			"negative render origins do not extend clear rectangles");
+		Check(VulkanCalculateClearRect(0, 0, 1280, 720, 1920, 1080,
+			true, -100, -50, 400, 300) == cVulkanRenderRect(0, 0, 300, 250),
+			"negative scissor origins do not extend clear rectangles");
+		Check(VulkanCalculateClearRect(0, 0, 1280, 720, 1920, 1080,
+			true, 1500, 800, 100, 100).IsEmpty(),
+			"non-overlapping scissors produce no attachment clear command");
 
 		Check(VulkanShouldRedirectDefaultTarget(1.25f, true),
 			"non-neutral gamma redirects a new frame into the sampled source");

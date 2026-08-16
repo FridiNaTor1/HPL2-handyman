@@ -133,6 +133,7 @@ namespace hpl {
 		void DestroyData();
 
 		iTexture* GetPostEffectTexture();
+		cVector2l GetPostEffectTextureSize() const;
 
 		iTexture* GetGbufferTexture(int alIdx);
 		iFrameBuffer* GetGBufferFrameBuffer(eGBufferComponents aComponents);
@@ -142,6 +143,9 @@ namespace hpl {
 
 		iFrameBuffer *GetAccumBuffer(){ return mpAccumBuffer;}
 		const cVector2l& GetRenderSize() const { return mvScreenSize; }
+		const cVector2l& GetRenderTargetAllocationSize() const
+			{ return mvAllocatedScreenSize; }
+		bool ApplyRenderScale(float afScale);
 
 		iTexture* GetRefractionTexture(){ return mpRefractionTexture;}
 		iTexture* GetReflectionTexture(){ return mpReflectionTexture;}
@@ -155,6 +159,8 @@ namespace hpl {
 
 		static void SetRenderScale(float afScale);
 		static float GetRenderScale(){ return mfRenderScale; }
+		static void SetMaximumRenderScale(float afScale);
+		static float GetMaximumRenderScale(){ return mfMaximumRenderScale; }
 
 		static void SetDepthCullLights(bool abX){ mbDepthCullLights = abX;}
 		static int GetDepthCullLights(){ return mbDepthCullLights;}
@@ -227,6 +233,8 @@ namespace hpl {
 		void SetAccumulationBuffer();
 		void SetGBuffer(eGBufferComponents aComponents);
 		iTexture* GetBufferTexture(int alIdx);
+		void UpdateFullscreenLightQuadTextureCoords();
+		void MarkDeferredAllocationsForFullClear();
 		
 		
 		void RenderGbufferContent();
@@ -286,6 +294,8 @@ namespace hpl {
 		iTexture *mpRefractionTexture;
 		iTexture *mpReflectionTexture;
 		iDepthStencilBuffer* mpDepthStencil[2];	//[2] = reflection or not
+		bool mbGBufferAllocationClearPending[2];
+		bool mbAccumulationAllocationClearPending[2];
 		
 
 		bool mbReflectionTextureCleared;
@@ -309,6 +319,8 @@ namespace hpl {
 		iFrameBuffer *mpSSAOBuffer;
 		iFrameBuffer *mpSSAOBlurBuffer;
 		iFrameBuffer *mpEdgeSmooth_LinearDepthBuffer;
+		bool mbSSAOAllocationClearPending;
+		bool mbEdgeSmoothAllocationClearPending;
 
 		iGpuProgram *mpUnpackDepthProgram;
 		iGpuProgram *mpSSAOBlurProgram[2];
@@ -331,7 +343,10 @@ namespace hpl {
 		static eDeferredGBuffer mGBufferType;
 		static int mlNumOfGBufferTextures;
 		static float mfRenderScale;
+		static float mfMaximumRenderScale;
 		static bool mbDepthCullLights;
+
+		cVector2l mvAllocatedScreenSize;
 
 		static bool mbSSAOLoaded;
 		static int mlSSAONumOfSamples;

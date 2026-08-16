@@ -23,6 +23,9 @@
 //----------------------------------------------
 
 #include "LuxBase.h"
+#if defined(__ANDROID__)
+#include "graphics/DeferredDynamicResolutionPolicy.h"
+#endif
 
 class cGlowObject
 {
@@ -47,6 +50,16 @@ public:
 	void OnScreenSizeChanged();
 
 	void Update(float afTimeStep);
+#if defined(__ANDROID__)
+	void OnDraw(float afFrameTime);
+	void OnPostBufferSwap();
+	void OnEnterContainer(const tString& asOldContainer);
+	void OnLeaveContainer(const tString& asNewContainer);
+	void AppGotInputFocus();
+	void AppLostInputFocus();
+	void AppGotVisibility();
+	void AppLostVisibility();
+#endif
 
 	void ClearRenderLists();
 
@@ -64,7 +77,9 @@ private:
 	void RenderEnemyGlow(cRendererCallbackFunctions* apFunctions);
 	
 	void RenderOutline(cRendererCallbackFunctions* apFunctions);
-	void RenderOutlineBlur(cRendererCallbackFunctions* apFunctions, iTexture *apInputTex);
+	void RenderOutlineBlur(cRendererCallbackFunctions* apFunctions,
+		iTexture *apInputTex, const cVector2l& avInputSize,
+		const cVector2l& avBlurSize);
 		
 	std::vector<cGlowObject> mvFlashObjects;
 	std::vector<cGlowObject> mvEnemyGlowObjects;
@@ -91,6 +106,16 @@ private:
 	iGpuProgram *mpEnemyGlowProgram;
 
 	cMatrixf m_mtxTemp;
+
+#if defined(__ANDROID__)
+	void ResetDynamicResolutionTracking();
+	cDeferredDynamicResolutionSettings mDynamicResolutionSettings;
+	cDeferredDynamicResolutionState mDynamicResolutionState;
+	bool mbDynamicResolutionWorldRendered;
+	bool mbDynamicResolutionChangePending;
+	float mfPendingDynamicResolutionScale;
+	int mlDynamicResolutionIgnoreFrames;
+#endif
 };
 
 //----------------------------------------------

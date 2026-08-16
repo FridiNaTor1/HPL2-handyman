@@ -247,7 +247,9 @@ namespace hpl {
 				iTexture *pInputTexture = pRenderer->GetPostEffectTexture();
 
 				START_TIMING(RenderPostEffects)
-				pPostEffectComposite->Render(afFrameTime, pFrustum, pInputTexture,pViewPort->GetRenderTarget());
+				pPostEffectComposite->Render(afFrameTime, pFrustum, pInputTexture,
+					pRenderer->GetPostEffectTextureSize(),
+					pViewPort->GetRenderTarget());
 				STOP_TIMING(RenderPostEffects)
 			}
 			

@@ -19,6 +19,12 @@
 
 #include "LuxEffectRenderer.h"
 
+#if defined(__ANDROID__)
+#include "LuxConfigHandler.h"
+#include "LuxEffectHandler.h"
+#include "LuxMapHandler.h"
+#endif
+
 
 //-----------------------------------------------------------------------
 
@@ -40,6 +46,9 @@
 //-----------------------------------------------------------------------
 
 cLuxEffectRenderer::cLuxEffectRenderer() : iLuxUpdateable("LuxEffectRenderer")
+#if defined(__ANDROID__)
+	, mDynamicResolutionState(cRendererDeferred::GetRenderScale())
+#endif
 {
 	/////////////////////////////
 	//Setup vars
@@ -48,9 +57,27 @@ cLuxEffectRenderer::cLuxEffectRenderer() : iLuxUpdateable("LuxEffectRenderer")
 	/////////////////////////////
 	//Get deferred renderer stuff
 	cRendererDeferred *pRendererDeferred = static_cast<cRendererDeferred*>(pGraphics->GetRenderer(eRenderer_Main));
-	const cVector2l vScreenSize = pRendererDeferred->GetRenderSize();
+	const cVector2l vScreenSize =
+		pRendererDeferred->GetRenderTargetAllocationSize();
 
 	mpDeferredAccumBuffer = pRendererDeferred->GetAccumBuffer();
+
+#if defined(__ANDROID__)
+	mDynamicResolutionSettings.mbEnabled =
+		gpBase->mpConfigHandler->mbDynamicResolutionEnabled;
+	mDynamicResolutionSettings.mfTargetFramesPerSecond =
+		gpBase->mpConfigHandler->mfDynamicResolutionTargetFPS;
+	mDynamicResolutionSettings.mfMinimumScale =
+		gpBase->mpConfigHandler->mfDynamicResolutionMinimumScale;
+	mDynamicResolutionSettings.mfMaximumScale =
+		gpBase->mpConfigHandler->mfDynamicResolutionMaximumScale;
+	mDynamicResolutionSettings = NormalizeDeferredDynamicResolutionSettings(
+		mDynamicResolutionSettings);
+	mbDynamicResolutionWorldRendered = false;
+	mbDynamicResolutionChangePending = false;
+	mfPendingDynamicResolutionScale = mDynamicResolutionState.mfCurrentScale;
+	mlDynamicResolutionIgnoreFrames = 2;
+#endif
 
 	/////////////////////////////
 	//Create Outline color buffer
@@ -147,6 +174,9 @@ void cLuxEffectRenderer::Reset()
 {
 	mvOutlineObjects.clear();
 	ClearRenderLists();
+#if defined(__ANDROID__)
+	ResetDynamicResolutionTracking();
+#endif
 }
 
 void cLuxEffectRenderer::ReleaseScreenSizeResources()
@@ -176,7 +206,8 @@ void cLuxEffectRenderer::OnScreenSizeChanged()
 	cGraphics *pGraphics = gpBase->mpEngine->GetGraphics();
 	cRendererDeferred *pRendererDeferred = static_cast<cRendererDeferred*>(
 		pGraphics->GetRenderer(eRenderer_Main));
-	const cVector2l vScreenSize = pRendererDeferred->GetRenderSize();
+	const cVector2l vScreenSize =
+		pRendererDeferred->GetRenderTargetAllocationSize();
 
 	mpDeferredAccumBuffer = pRendererDeferred->GetAccumBuffer();
 	iFrameBuffer *pOutlineBuffer = pGraphics->GetTempFrameBuffer(
@@ -201,6 +232,12 @@ void cLuxEffectRenderer::OnScreenSizeChanged()
 		mpBlurTexture[i] = mpBlurBuffer[i]
 			? mpBlurBuffer[i]->GetColorBuffer(0)->ToTexture() : NULL;
 	}
+
+#if defined(__ANDROID__)
+	mDynamicResolutionState = cDeferredDynamicResolutionState(
+		cRendererDeferred::GetRenderScale());
+	ResetDynamicResolutionTracking();
+#endif
 }
 
 void cLuxEffectRenderer::ClearRenderLists()
@@ -216,6 +253,99 @@ void cLuxEffectRenderer::Update(float afTimeStep)
 	mFlashOscill.Update(afTimeStep);
 }
 
+#if defined(__ANDROID__)
+void cLuxEffectRenderer::ResetDynamicResolutionTracking()
+{
+	// A lifecycle/container transition can occur after a decision was queued but
+	// before the post-present application point. Rebuild from the renderer's
+	// actual scale so cancelling that pending decision cannot desynchronise the
+	// controller or carry a stale cooldown into resumed gameplay.
+	mDynamicResolutionState = cDeferredDynamicResolutionState(
+		cRendererDeferred::GetRenderScale());
+	mbDynamicResolutionWorldRendered = false;
+	mbDynamicResolutionChangePending = false;
+	mlDynamicResolutionIgnoreFrames = 2;
+}
+
+void cLuxEffectRenderer::OnEnterContainer(const tString&)
+{
+	ResetDynamicResolutionTracking();
+}
+
+void cLuxEffectRenderer::OnLeaveContainer(const tString&)
+{
+	ResetDynamicResolutionTracking();
+}
+
+void cLuxEffectRenderer::AppGotInputFocus()
+{
+	ResetDynamicResolutionTracking();
+}
+
+void cLuxEffectRenderer::AppLostInputFocus()
+{
+	ResetDynamicResolutionTracking();
+}
+
+void cLuxEffectRenderer::AppGotVisibility()
+{
+	ResetDynamicResolutionTracking();
+}
+
+void cLuxEffectRenderer::AppLostVisibility()
+{
+	ResetDynamicResolutionTracking();
+}
+
+void cLuxEffectRenderer::OnDraw(float afFrameTime)
+{
+	// Engine updates this cadence after the previous SwapBuffers/present, so it
+	// reflects the complete displayed frame without introducing a GPU query wait.
+	const bool bWorldSample = mbDynamicResolutionWorldRendered;
+	mbDynamicResolutionWorldRendered = false;
+
+	if(!mDynamicResolutionSettings.mbEnabled || !bWorldSample ||
+		gpBase->mpMapHandler == NULL || !gpBase->mpMapHandler->MapIsLoaded() ||
+		(gpBase->mpEffectHandler &&
+		 gpBase->mpEffectHandler->GetPlayerIsPaused()))
+	{
+		mDynamicResolutionState.ResetObservations();
+		mDynamicResolutionState.mlCooldownFrames = 0;
+		return;
+	}
+
+	if(mlDynamicResolutionIgnoreFrames > 0)
+	{
+		--mlDynamicResolutionIgnoreFrames;
+		return;
+	}
+
+	const cDeferredDynamicResolutionDecision decision =
+		UpdateDeferredDynamicResolution(mDynamicResolutionState,
+			mDynamicResolutionSettings, afFrameTime);
+	if(decision.mbScaleChangeRequested)
+	{
+		mbDynamicResolutionChangePending = true;
+		mfPendingDynamicResolutionScale = decision.mfRequestedScale;
+	}
+}
+
+void cLuxEffectRenderer::OnPostBufferSwap()
+{
+	if(!mbDynamicResolutionChangePending) return;
+
+	cRendererDeferred *pRendererDeferred = static_cast<cRendererDeferred*>(
+		gpBase->mpEngine->GetGraphics()->GetRenderer(eRenderer_Main));
+	if(pRendererDeferred)
+		pRendererDeferred->ApplyRenderScale(mfPendingDynamicResolutionScale);
+	mbDynamicResolutionChangePending = false;
+	// Ignore the first complete frame after a viewport transition. Although no
+	// GPU resources are rebuilt, this keeps driver/pipeline warm-up noise out of
+	// the feedback loop.
+	mlDynamicResolutionIgnoreFrames = 2;
+}
+#endif
+
 //-----------------------------------------------------------------------
 
 void cLuxEffectRenderer::RenderSolid(cRendererCallbackFunctions* apFunctions)
@@ -226,6 +356,10 @@ void cLuxEffectRenderer::RenderSolid(cRendererCallbackFunctions* apFunctions)
 
 void cLuxEffectRenderer::RenderTrans(cRendererCallbackFunctions* apFunctions)
 {
+#if defined(__ANDROID__)
+	if(apFunctions->GetSettings()->mbIsReflection == false)
+		mbDynamicResolutionWorldRendered = true;
+#endif
 	/////////////////////////////////////
 	// Normal and Reflection
 	RenderFlashObjects(apFunctions);
@@ -371,6 +505,9 @@ void cLuxEffectRenderer::RenderOutline(cRendererCallbackFunctions* apFunctions)
 	cRendererDeferred *pRendererDeferred = static_cast<cRendererDeferred*>(
 		pGraphics->GetRenderer(eRenderer_Main));
 	const cVector2l vScreenSize = pRendererDeferred->GetRenderSize();
+	const cVector2l vBlurSize(
+		cMath::Max(1, vScreenSize.x / mlBlurSizeDiv),
+		cMath::Max(1, vScreenSize.y / mlBlurSizeDiv));
 	
 	float fScaleAdd = 0.02f;
 	
@@ -413,8 +550,9 @@ void cLuxEffectRenderer::RenderOutline(cRendererCallbackFunctions* apFunctions)
 	////////////////////////////////////
 	// General setup
 	apFunctions->SetFrameBuffer(mpFrameBufferColor);
-
-	apFunctions->ClearFrameBuffer(eClearFrameBufferFlag_Stencil | eClearFrameBufferFlag_Color,true);
+	apFunctions->ClearFrameBuffer(eClearFrameBufferFlag_Stencil |
+		eClearFrameBufferFlag_Color, false);
+	apFunctions->SetFrameBuffer(mpFrameBufferColor, true);
 
 	apFunctions->SetDepthTest(true);
 	apFunctions->SetDepthWrite(false);
@@ -515,10 +653,12 @@ void cLuxEffectRenderer::RenderOutline(cRendererCallbackFunctions* apFunctions)
 	}
 
 	int lBlurIterations = 2;
-	RenderOutlineBlur(apFunctions, mpOutlineColorTexture);
+	RenderOutlineBlur(apFunctions, mpOutlineColorTexture,
+		vScreenSize, vBlurSize);
 	for(int i=1; i<lBlurIterations;++i)
 	{
-		RenderOutlineBlur(apFunctions, mpBlurTexture[1]);
+		RenderOutlineBlur(apFunctions, mpBlurTexture[1],
+			vBlurSize, vBlurSize);
 	}	
 
 
@@ -528,13 +668,14 @@ void cLuxEffectRenderer::RenderOutline(cRendererCallbackFunctions* apFunctions)
 	apFunctions->SetBlendMode(eMaterialBlendMode_Add);
 
 	apFunctions->SetProgram(NULL);
-	apFunctions->SetFrameBuffer(mpDeferredAccumBuffer);
+	apFunctions->SetFrameBuffer(mpDeferredAccumBuffer, true);
 
 	apFunctions->SetScissorActive(true);
 	apFunctions->SetScissorRect(clipRect,false);
 
 	apFunctions->SetTexture(0, mpBlurTexture[1]);	
-	apFunctions->DrawQuad(0,1,0,mpBlurTexture[1]->GetSizeFloat2D(),true);
+	apFunctions->DrawQuad(0,1,0,cVector2f((float)vBlurSize.x,
+		(float)vBlurSize.y),true);
 	//apFunctions->SetTexture(0, mpOutlineColorTexture);	
 	//apFunctions->DrawQuad(0,1,0,mpOutlineColorTexture->GetSizeFloat2D(),true);
 	
@@ -553,18 +694,26 @@ void cLuxEffectRenderer::RenderOutline(cRendererCallbackFunctions* apFunctions)
 	apFunctions->GetLowLevelGfx()->DrawBoxMinMax(totalBV.GetMin(),totalBV.GetMax(),cColor(1,1));*/
 }
 
-void cLuxEffectRenderer::RenderOutlineBlur(cRendererCallbackFunctions* apFunctions, iTexture *apInputTex)
+void cLuxEffectRenderer::RenderOutlineBlur(
+	cRendererCallbackFunctions* apFunctions, iTexture *apInputTex,
+	const cVector2l& avInputSize, const cVector2l& avBlurSize)
 {
 	apFunctions->SetFrameBuffer(mpBlurBuffer[0]);
+	apFunctions->ClearFrameBuffer(eClearFrameBufferFlag_Color, false);
+	apFunctions->SetFrameBufferViewport(mpBlurBuffer[0], 0, avBlurSize);
 	
 	apFunctions->SetProgram(mpBlurProgram[0]);
 	apFunctions->SetTexture(0, apInputTex);
-	apFunctions->DrawQuad(0,1,apInputTex->GetSizeFloat2D(),true);
+	apFunctions->DrawQuad(0,1,cVector2f((float)avInputSize.x,
+		(float)avInputSize.y),true);
 
 	apFunctions->SetFrameBuffer(mpBlurBuffer[1]);
+	apFunctions->ClearFrameBuffer(eClearFrameBufferFlag_Color, false);
+	apFunctions->SetFrameBufferViewport(mpBlurBuffer[1], 0, avBlurSize);
 	apFunctions->SetProgram(mpBlurProgram[1]);
 	apFunctions->SetTexture(0, mpBlurTexture[0]);
-	apFunctions->DrawQuad(0,1,mpBlurTexture[0]->GetSizeFloat2D(),true);
+	apFunctions->DrawQuad(0,1,cVector2f((float)avBlurSize.x,
+		(float)avBlurSize.y),true);
 }
 
 //-----------------------------------------------------------------------

@@ -20,6 +20,9 @@
 #include "LuxBase.h"
 
 #include "graphics/DeferredRenderScalePolicy.h"
+#if defined(__ANDROID__)
+#include "graphics/DeferredDynamicResolutionPolicy.h"
+#endif
 
 #include "LuxInputHandler.h"
 
@@ -1247,20 +1250,53 @@ bool cLuxBase::InitMainConfig()
 #if defined(__ANDROID__)
 	if(bLoadedDefaultMainConfig)
 	{
-		// Conservative first-run defaults for a thermally constrained mobile
-		// device. They remain normal user settings after the first successful run.
 		mpMainConfig->SetBool("Screen", "Vsync", true);
 		mpMainConfig->SetBool("Screen", "AdaptiveVsync", false);
 		mpMainConfig->SetInt("Screen", "Width", 0);
 		mpMainConfig->SetInt("Screen", "Height", 0);
 		mpMainConfig->SetBool("Screen", "FullScreen", true);
 		mpMainConfig->SetBool("Engine", "LimitFPS", true);
-		mpMainConfig->SetBool("Graphics", "SSAOActive", false);
-		mpMainConfig->SetInt("Graphics", "ShadowQuality", eShadowMapQuality_Low);
-		mpMainConfig->SetInt("Graphics", "ShadowResolution", eShadowMapResolution_Low);
-		mpMainConfig->SetInt("Graphics", "TextureQuality", 1);
-		mpMainConfig->SetFloat("Graphics", "RenderScale", 0.75f);
 	}
+
+	// Apply the high-quality mobile baseline once to existing preview profiles as
+	// well as new profiles. Later user changes remain untouched because each
+	// migration advances the persisted version independently.
+	int lAndroidVisualDefaultsVersion = mpMainConfig->GetInt(
+		"Graphics", "AndroidVisualDefaultsVersion", 0);
+	if(lAndroidVisualDefaultsVersion < 1)
+	{
+		mpMainConfig->SetBool("Graphics", "ShadowsActive", true);
+		mpMainConfig->SetBool("Graphics", "SSAOActive", true);
+		mpMainConfig->SetInt("Graphics", "ShadowQuality", eShadowMapQuality_High);
+		mpMainConfig->SetInt("Graphics", "ShadowResolution", eShadowMapResolution_High);
+		mpMainConfig->SetInt("Graphics", "TextureQuality", 0);
+		mpMainConfig->SetInt("Graphics", "TextureFilter", eTextureFilter_Trilinear);
+		mpMainConfig->SetFloat("Graphics", "TextureAnisotropy", 16.0f);
+		mpMainConfig->SetInt("Graphics", "SSAOSamples", 32);
+		mpMainConfig->SetInt("Graphics", "SSAOResolution", 1);
+		mpMainConfig->SetBool("Graphics", "EdgeSmooth", true);
+		mpMainConfig->SetBool("Graphics", "WorldReflection", true);
+		mpMainConfig->SetBool("Graphics", "Refraction", true);
+		mpMainConfig->SetFloat("Graphics", "RenderScale", 0.75f);
+		mpMainConfig->SetBool("Graphics", "DynamicResolutionEnabled", true);
+		mpMainConfig->SetFloat("Graphics", "DynamicResolutionTargetFPS", 60.0f);
+		mpMainConfig->SetFloat("Graphics", "DynamicResolutionMinimumScale", 0.5f);
+		mpMainConfig->SetFloat("Graphics", "DynamicResolutionMaximumScale", 1.0f);
+		lAndroidVisualDefaultsVersion = 1;
+	}
+
+	if(lAndroidVisualDefaultsVersion < 2)
+	{
+		// Keep the high-quality material and lighting baseline, but leave legacy
+		// parallax mapping opt-in on Android. Some Vulkan translation stacks reset
+		// the graphics device when this path first renders a world map. This is a
+		// separate migration so other user settings from version 1 stay untouched.
+		mpMainConfig->SetBool("Graphics", "ParallaxEnabled", false);
+		mpMainConfig->SetInt("Graphics", "ParallaxQuality", eParallaxQuality_Low);
+		lAndroidVisualDefaultsVersion = 2;
+	}
+	mpMainConfig->SetInt("Graphics", "AndroidVisualDefaultsVersion",
+		lAndroidVisualDefaultsVersion);
 #endif
 
 	//Load some basic variables
@@ -1470,9 +1506,35 @@ bool cLuxBase::InitEngine()
 	cRendererDeferred::SetEdgeSmoothLoaded(mpConfigHandler->mbEdgeSmooth);
 
 #if defined(__ANDROID__)
-	const float fRenderScale = ClampDeferredRenderScale(
+	cDeferredDynamicResolutionSettings dynamicResolution;
+	dynamicResolution.mbEnabled = mpConfigHandler->mbDynamicResolutionEnabled;
+	dynamicResolution.mfTargetFramesPerSecond =
+		mpConfigHandler->mfDynamicResolutionTargetFPS;
+	dynamicResolution.mfMinimumScale =
+		mpConfigHandler->mfDynamicResolutionMinimumScale;
+	dynamicResolution.mfMaximumScale =
+		mpConfigHandler->mfDynamicResolutionMaximumScale;
+	dynamicResolution = NormalizeDeferredDynamicResolutionSettings(
+		dynamicResolution);
+	float fRenderScale = ClampDeferredRenderScale(
 		mpMainConfig->GetFloat("Graphics", "RenderScale", 0.75f), 0.75f);
+	if(fRenderScale < dynamicResolution.mfMinimumScale)
+		fRenderScale = dynamicResolution.mfMinimumScale;
+	if(fRenderScale > dynamicResolution.mfMaximumScale)
+		fRenderScale = dynamicResolution.mfMaximumScale;
+	cRendererDeferred::SetMaximumRenderScale(
+		dynamicResolution.mbEnabled ? dynamicResolution.mfMaximumScale :
+		fRenderScale);
 	cRendererDeferred::SetRenderScale(fRenderScale);
+	Log(" Android dynamic resolution: enabled=%d target=%.1f FPS "
+		"start=%.3f minimum=%.3f maximum=%.3f.\n",
+		dynamicResolution.mbEnabled ? 1 : 0,
+		dynamicResolution.mfTargetFramesPerSecond,
+		cRendererDeferred::GetRenderScale(),
+		dynamicResolution.mfMinimumScale,
+		dynamicResolution.mbEnabled
+			? dynamicResolution.mfMaximumScale
+			: cRendererDeferred::GetRenderScale());
 	// Persist the effective value so an invalid or out-of-range manual setting
 	// does not have to be repaired again on every launch.
 	mpMainConfig->SetFloat("Graphics", "RenderScale",

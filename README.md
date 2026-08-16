@@ -237,12 +237,24 @@ between both landscape orientations. Release APKs produced with
 `HPL2_ANDROID_VARIANT=release` are unsigned and must be signed before use or
 distribution.
 
-Android renders the deferred 3D scene at 75% of the drawable width and height
-by default, then scales it to the native display before drawing the native-size
-post-effects and interface. This reduces the main 3D pixel workload to 56.25%
-without changing touch coordinates or interface resolution. The
-`Graphics/RenderScale` value in `main_settings.cfg` can be set from `0.5` to
-`1.0`; values outside that range are clamped. Other platforms default to
+Android installs apply a high-quality visual baseline once, including to
+settings files created by earlier preview builds. Later user changes are left
+untouched. The deferred 3D scene starts at 75% of the drawable width and height,
+then scales to the native display before drawing native-size post-effects and
+interface elements. The game adjusts that 3D scale slowly from `0.5` to `1.0`
+to target 60 FPS while leaving the authored texture, shadow, and SSAO settings
+at high quality. Render targets are allocated once at the maximum configured
+scale; runtime changes alter only the logical viewport and do not recreate GPU
+resources. Legacy parallax mapping remains configurable but is disabled in the
+Android baseline for Vulkan driver compatibility.
+
+The startup preference is `Graphics/RenderScale` in `main_settings.cfg`.
+Runtime adaptation deliberately does not overwrite it. Dynamic resolution is
+configured by `Graphics/DynamicResolutionEnabled`,
+`Graphics/DynamicResolutionTargetFPS`, `Graphics/DynamicResolutionMinimumScale`,
+and `Graphics/DynamicResolutionMaximumScale`; defaults are `true`, `60`, `0.5`,
+and `1.0`. Target frame rates are clamped to `30`–`120`, and scale limits are
+clamped to the supported `0.5`–`1.0` range. Other platforms continue to use
 native-resolution 3D rendering.
 
 ## Run with the retail data

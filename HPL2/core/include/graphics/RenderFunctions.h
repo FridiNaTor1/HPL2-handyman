@@ -96,6 +96,9 @@ namespace hpl {
 		void SetInvertCullMode(bool abX);
 
 		void SetFrameBuffer(iFrameBuffer *apFrameBuffer, bool abUsePosAndSize=false, bool abUseGlobalScissor=true);
+		void SetFrameBufferViewport(iFrameBuffer *apFrameBuffer,
+			const cVector2l& avPos, const cVector2l& avSize,
+			bool abUseGlobalScissor=true);
 		void ClearFrameBuffer(tClearFrameBufferFlag aFlags, bool abUsePosAndSize);
 
 		void DrawQuad(	const cVector3f& aPos, const cVector2f& avSize, const cVector2f& avMinUV=0, const cVector2f& avMaxUV=1,
@@ -122,6 +125,9 @@ namespace hpl {
 		const cVector2l& GetRenderTargetSize(){ return mvRenderTargetSize;}
 
 	protected:
+		void UpdateFrameBufferState(iFrameBuffer *apFrameBuffer,
+			bool abUseGlobalScissor);
+
 		cGraphics *mpGraphics;
 		iLowLevelGraphics *mpLowLevelGraphics;
 

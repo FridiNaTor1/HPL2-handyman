@@ -9,10 +9,36 @@
 #ifndef HPL_VULKAN_RENDER_TARGET_POLICY_H
 #define HPL_VULKAN_RENDER_TARGET_POLICY_H
 
+#include <algorithm>
 #include <cmath>
 #include <stdint.h>
 
 namespace hpl {
+
+	struct cVulkanRenderRect
+	{
+		cVulkanRenderRect(int alX = 0, int alY = 0,
+			int alWidth = 0, int alHeight = 0)
+			: mlX(alX), mlY(alY), mlWidth(alWidth), mlHeight(alHeight) {}
+
+		bool operator==(const cVulkanRenderRect& aOther) const
+		{
+			return mlX == aOther.mlX && mlY == aOther.mlY &&
+				mlWidth == aOther.mlWidth && mlHeight == aOther.mlHeight;
+		}
+
+		bool operator!=(const cVulkanRenderRect& aOther) const
+		{
+			return !(*this == aOther);
+		}
+
+		bool IsEmpty() const { return mlWidth <= 0 || mlHeight <= 0; }
+
+		int mlX;
+		int mlY;
+		int mlWidth;
+		int mlHeight;
+	};
 
 	struct cVulkanProgramCacheIdentity
 	{
@@ -92,6 +118,48 @@ namespace hpl {
 		return alTargetWidth > 0 && alTargetHeight > 0 &&
 			alPositionX == 0 && alPositionY == 0 &&
 			alWidth == alTargetWidth && alHeight == alTargetHeight;
+	}
+
+	inline cVulkanRenderRect VulkanCalculateClearRect(
+		int alRenderX, int alRenderY, int alRenderWidth, int alRenderHeight,
+		int alTargetWidth, int alTargetHeight, bool abScissorActive,
+		int alScissorX, int alScissorY, int alScissorWidth, int alScissorHeight)
+	{
+		alTargetWidth = std::max(0, alTargetWidth);
+		alTargetHeight = std::max(0, alTargetHeight);
+		if(alRenderWidth < 0) alRenderWidth = alTargetWidth;
+		if(alRenderHeight < 0) alRenderHeight = alTargetHeight;
+
+		const int lRenderMinX = std::max(0, std::min(alRenderX, alTargetWidth));
+		const int lRenderMinY = std::max(0, std::min(alRenderY, alTargetHeight));
+		const long long lRenderEndX = (long long)alRenderX +
+			std::max(0, alRenderWidth);
+		const long long lRenderEndY = (long long)alRenderY +
+			std::max(0, alRenderHeight);
+		int lRenderMaxX = std::max(lRenderMinX, (int)std::max(0LL,
+			std::min(lRenderEndX, (long long)alTargetWidth)));
+		int lRenderMaxY = std::max(lRenderMinY, (int)std::max(0LL,
+			std::min(lRenderEndY, (long long)alTargetHeight)));
+
+		int lClearMinX = lRenderMinX;
+		int lClearMinY = lRenderMinY;
+		int lClearMaxX = lRenderMaxX;
+		int lClearMaxY = lRenderMaxY;
+		if(abScissorActive)
+		{
+			const long long lScissorMaxX = (long long)alScissorX +
+				std::max(0, alScissorWidth);
+			const long long lScissorMaxY = (long long)alScissorY +
+				std::max(0, alScissorHeight);
+			lClearMinX = std::max(lClearMinX, alScissorX);
+			lClearMinY = std::max(lClearMinY, alScissorY);
+			lClearMaxX = (int)std::min((long long)lClearMaxX, lScissorMaxX);
+			lClearMaxY = (int)std::min((long long)lClearMaxY, lScissorMaxY);
+		}
+
+		return cVulkanRenderRect(lClearMinX, lClearMinY,
+			std::max(0, lClearMaxX - lClearMinX),
+			std::max(0, lClearMaxY - lClearMinY));
 	}
 }
 

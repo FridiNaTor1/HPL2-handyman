@@ -69,6 +69,7 @@ namespace hpl {
 	eDeferredGBuffer cRendererDeferred::mGBufferType = eDeferredGBuffer_32Bit;
 	int cRendererDeferred::mlNumOfGBufferTextures = 4;
 	float cRendererDeferred::mfRenderScale = 1.0f;
+	float cRendererDeferred::mfMaximumRenderScale = 1.0f;
 	bool cRendererDeferred::mbDepthCullLights = true;
 
 	bool cRendererDeferred::mbSSAOLoaded = false;
@@ -203,6 +204,7 @@ namespace hpl {
 		mlMaxBatchLights = 100;
 
 		mbReflectionTextureCleared = false;
+		MarkDeferredAllocationsForFullClear();
 	}
 
 	//-----------------------------------------------------------------------
@@ -227,21 +229,71 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	void cRendererDeferred::SetMaximumRenderScale(float afScale)
+	{
+		mfMaximumRenderScale = ClampDeferredRenderScale(afScale, 1.0f);
+		if(mfRenderScale > mfMaximumRenderScale)
+			mfRenderScale = mfMaximumRenderScale;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cRendererDeferred::ApplyRenderScale(float afScale)
+	{
+		float fScale = ClampDeferredRenderScale(afScale, mfRenderScale);
+		if(fScale > mfMaximumRenderScale) fScale = mfMaximumRenderScale;
+		const cVector2l vNewSize = CalculateDeferredRenderSize(
+			mpLowLevelGraphics->GetScreenSizeInt(), fScale);
+		if(vNewSize == mvScreenSize)
+		{
+			mfRenderScale = fScale;
+			return false;
+		}
+
+		if(vNewSize.x > mvAllocatedScreenSize.x ||
+			vNewSize.y > mvAllocatedScreenSize.y)
+		{
+			Warning("Ignoring deferred render scale %.3f: %dx%d exceeds allocation %dx%d.\n",
+				fScale, vNewSize.x, vNewSize.y, mvAllocatedScreenSize.x,
+				mvAllocatedScreenSize.y);
+			return false;
+		}
+
+		const bool bShrinking = vNewSize.x < mvScreenSize.x ||
+			vNewSize.y < mvScreenSize.y;
+		mfRenderScale = fScale;
+		mvScreenSize = vNewSize;
+		mvScreenSizeFloat = cVector2f((float)vNewSize.x, (float)vNewSize.y);
+		if(bShrinking) MarkDeferredAllocationsForFullClear();
+		UpdateFullscreenLightQuadTextureCoords();
+		Log("Deferred logical render size: %dx%d (scale %.3f, allocation %dx%d).\n",
+			mvScreenSize.x, mvScreenSize.y, mfRenderScale,
+			mvAllocatedScreenSize.x, mvAllocatedScreenSize.y);
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
 	void cRendererDeferred::SetupRenderFunctions(
 		iLowLevelGraphics *apLowLevelGraphics)
 	{
 		iRenderFunctions::SetupRenderFunctions(apLowLevelGraphics);
 
 		const cVector2l vDrawableSize = apLowLevelGraphics->GetScreenSizeInt();
+		if(mfRenderScale > mfMaximumRenderScale)
+			mfRenderScale = mfMaximumRenderScale;
 		mvScreenSize = CalculateDeferredRenderSize(vDrawableSize, mfRenderScale);
+		mvAllocatedScreenSize = CalculateDeferredRenderSize(vDrawableSize,
+			mfMaximumRenderScale);
 		mvScreenSizeFloat = cVector2f((float)mvScreenSize.x,
 			(float)mvScreenSize.y);
 
 		if(mvScreenSize != vDrawableSize)
 		{
-			Log("Deferred render size: %dx%d (drawable %dx%d, scale %.3f).\n",
+			Log("Deferred render size: %dx%d (drawable %dx%d, scale %.3f, allocation %dx%d).\n",
 				mvScreenSize.x, mvScreenSize.y, vDrawableSize.x,
-				vDrawableSize.y, mfRenderScale);
+				vDrawableSize.y, mfRenderScale, mvAllocatedScreenSize.x,
+				mvAllocatedScreenSize.y);
 		}
 	}
 
@@ -249,7 +301,10 @@ namespace hpl {
 	
 	bool cRendererDeferred::LoadData()
 	{
-		cVector2l vRelfectionSize = cVector2l(mvScreenSize.x/mlReflectionSizeDiv, mvScreenSize.y/mlReflectionSizeDiv);
+		MarkDeferredAllocationsForFullClear();
+		cVector2l vRelfectionSize = cVector2l(
+			std::max(1, mvAllocatedScreenSize.x/mlReflectionSizeDiv),
+			std::max(1, mvAllocatedScreenSize.y/mlReflectionSizeDiv));
 
 		Log("Setting up G-Bugger: type: %d texturenum: %d\n", mGBufferType, mlNumOfGBufferTextures);
 		////////////////////////////////////
@@ -260,13 +315,13 @@ namespace hpl {
 			//ePixelFormat pixelFormat = ePixelFormat_RGBA16;
 
 			tString sName = "G-BufferTexure"+cString::ToString(i);
-			mpGBufferTexture[0][i] = CreateRenderTexture(sName, mvScreenSize,pixelFormat,eTextureFilter_Nearest);
+			mpGBufferTexture[0][i] = CreateRenderTexture(sName, mvAllocatedScreenSize,pixelFormat,eTextureFilter_Nearest);
 			mpGBufferTexture[1][i] = CreateRenderTexture(sName+"_Reflection", vRelfectionSize, pixelFormat,eTextureFilter_Nearest);
 		}
 
 		////////////////////////////////////
 		//Create Depth and stencil
-		mpDepthStencil[0] = mpGraphics->CreateDepthStencilBuffer(mvScreenSize,24,8, false);
+		mpDepthStencil[0] = mpGraphics->CreateDepthStencilBuffer(mvAllocatedScreenSize,24,8, false);
 		mpDepthStencil[1] = mpGraphics->CreateDepthStencilBuffer(vRelfectionSize, 24,8, false);
 		
 		////////////////////////////////////
@@ -340,7 +395,7 @@ namespace hpl {
 		////////////////////////////////////
 		//Create Accumulation texture
 		mpAccumBufferTexture = mpGraphics->CreateTexture("AccumBiffer",eTextureType_Rect,eTextureUsage_RenderTarget);
-		mpAccumBufferTexture->CreateFromRawData(cVector3l(mvScreenSize.x, mvScreenSize.y,0),ePixelFormat_RGBA, NULL);
+		mpAccumBufferTexture->CreateFromRawData(cVector3l(mvAllocatedScreenSize.x, mvAllocatedScreenSize.y,0),ePixelFormat_RGBA, NULL);
 		mpAccumBufferTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
 
 		////////////////////////////////////
@@ -353,7 +408,7 @@ namespace hpl {
 
 		////////////////////////////////////
 		//Create Refraction texture
-		mpRefractionTexture = mpGraphics->GetTempFrameBuffer(mvScreenSize,ePixelFormat_RGBA,0)->GetColorBuffer(0)->ToTexture();
+		mpRefractionTexture = mpGraphics->GetTempFrameBuffer(mvAllocatedScreenSize,ePixelFormat_RGBA,0)->GetColorBuffer(0)->ToTexture();
 		mpRefractionTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
 
 		////////////////////////////////////
@@ -562,7 +617,9 @@ namespace hpl {
 		}
 		if(mbSSAOLoaded)
 		{
-			cVector2l vSSAOSize = mvScreenSize / mlSSAOBufferSizeDiv;
+			cVector2l vSSAOSize(
+				std::max(1, mvAllocatedScreenSize.x / mlSSAOBufferSizeDiv),
+				std::max(1, mvAllocatedScreenSize.y / mlSSAOBufferSizeDiv));
 			
 			/////////////////////////////////////
 			// Textures and frame buffers
@@ -661,8 +718,8 @@ namespace hpl {
 			const ePixelFormat linearDepthFormat =
 				mpLowLevelGraphics->GetCaps(eGraphicCaps_RenderTargetTextureYOriginTop) != 0 ?
 				ePixelFormat_Luminance16 : ePixelFormat_RGB16;
-			mpEdgeSmooth_LinearDepthTexture = CreateRenderTexture("EdgeSmoothLinearDepth", mvScreenSize,linearDepthFormat);
-			mpEdgeSmooth_TempAccum = mpGraphics->GetTempFrameBuffer(mvScreenSize,ePixelFormat_RGBA,0)->GetColorBuffer(0)->ToTexture();
+			mpEdgeSmooth_LinearDepthTexture = CreateRenderTexture("EdgeSmoothLinearDepth", mvAllocatedScreenSize,linearDepthFormat);
+			mpEdgeSmooth_TempAccum = mpGraphics->GetTempFrameBuffer(mvAllocatedScreenSize,ePixelFormat_RGBA,0)->GetColorBuffer(0)->ToTexture();
 
 			//Frame buffers
 			mpEdgeSmooth_LinearDepthBuffer = mpGraphics->CreateFrameBuffer("EdgeSmoothLinearDepth");
@@ -831,6 +888,11 @@ namespace hpl {
 		}*/
 	}
 
+	cVector2l cRendererDeferred::GetPostEffectTextureSize() const
+	{
+		return mvScreenSize;
+	}
+
 	iTexture* cRendererDeferred::GetGbufferTexture(int alIdx)
 	{ 
 		int lType = mpCurrentSettings->mbIsReflection ? 1 : 0;
@@ -890,9 +952,30 @@ namespace hpl {
 			cVector2f((float)mpCurrentRenderTarget->mvPos.x,
 				(float)mpCurrentRenderTarget->mvPos.y);
 		cVector2f vViewportSize((float)mvRenderTargetSize.x, (float)mvRenderTargetSize.y);
+		cVector2f vMinUv(
+			vViewportPos.x,
+			(mvScreenSizeFloat.y - vViewportSize.y) - vViewportPos.y);
+		cVector2f vMaxUv(
+			vViewportPos.x + vViewportSize.x,
+			mvScreenSizeFloat.y - vViewportPos.y);
+		if(bUpscaling)
+		{
+			// Keep bilinear resolve taps on the centers of active texels. The
+			// Y inversion, when required, happens in DrawQuad after this symmetric
+			// inset, so both render-target origin conventions stay correct.
+			if(vViewportSize.x > 1.0f)
+			{
+				vMinUv.x += 0.5f;
+				vMaxUv.x -= 0.5f;
+			}
+			if(vViewportSize.y > 1.0f)
+			{
+				vMinUv.y += 0.5f;
+				vMaxUv.y -= 0.5f;
+			}
+		}
 		DrawQuad(	cVector2f(0,0),1,
-					cVector2f(vViewportPos.x, (mvScreenSizeFloat.y - vViewportSize.y)-vViewportPos.y ), 
-					cVector2f(vViewportPos.x + vViewportSize.x,mvScreenSizeFloat.y - vViewportPos.y),
+					vMinUv, vMaxUv,
 					true);
 
 		END_RENDER_PASS();
@@ -1016,15 +1099,26 @@ namespace hpl {
 	void cRendererDeferred::SetupGBuffer()
 	{
 		START_RENDER_PASS(GBufferSetup);
-		/////////////////////////////
-		// Set G-Buffer as frame buffer (need to set something with color else textures will not be used and alpha will not work!)
-		SetGBuffer(eGBufferComponents_Full);
-
-		/////////////////////////////
-		// Clear depth (no need to clear any of the textures!)
-		
+		const int lType = mpCurrentSettings->mbIsReflection ? 1 : 0;
 		mpLowLevelGraphics->SetClearDepth(1);
-		ClearFrameBuffer(eClearFrameBufferFlag_Depth, true);
+		if(mbGBufferAllocationClearPending[lType])
+		{
+			// Initialize the inactive part once. A later shrink exposes a new
+			// inactive band that screen-space kernels can sample, so ApplyRenderScale
+			// marks each main/reflection allocation independently for another clear.
+			SetFrameBuffer(mpGBuffer[lType][eGBufferComponents_Full], false, false);
+			ClearFrameBuffer(eClearFrameBufferFlag_Depth |
+				eClearFrameBufferFlag_Color, false);
+			mbGBufferAllocationClearPending[lType] = false;
+			SetGBuffer(eGBufferComponents_Full);
+		}
+		else
+		{
+			// G-buffer colors are fully overwritten; only depth needs a steady
+			// logical clear.
+			SetGBuffer(eGBufferComponents_Full);
+			ClearFrameBuffer(eClearFrameBufferFlag_Depth, true);
+		}
 		END_RENDER_PASS();
 	}
 
@@ -1173,8 +1267,13 @@ namespace hpl {
 
 		iTexture *pGBufferDepthTexture = GetBufferTexture(2);
 		
-		cVector2f vGBufferDepthSize = cVector2f((float)pGBufferDepthTexture->GetWidth(), (float)pGBufferDepthTexture->GetHeight());
-		cVector2f vSSAOSize = cVector2f((float)mpSSAOTexture->GetWidth(), (float)mpSSAOTexture->GetHeight());
+		const cVector2l vLogicalSSAOSizeInt(
+			std::max(1, mvRenderTargetSize.x / mlSSAOBufferSizeDiv),
+			std::max(1, mvRenderTargetSize.y / mlSSAOBufferSizeDiv));
+		const cVector2f vGBufferDepthSize((float)mvRenderTargetSize.x,
+			(float)mvRenderTargetSize.y);
+		const cVector2f vSSAOSize((float)vLogicalSSAOSizeInt.x,
+			(float)vLogicalSSAOSizeInt.y);
 
 		//////////////////////////////
 		// Set up render states
@@ -1190,7 +1289,19 @@ namespace hpl {
 		
 		//////////////////////////////
 		// Render linear depth
-		SetFrameBuffer(mpLinearDepthBuffer);
+		mpLowLevelGraphics->SetClearColor(cColor(1,1,1,1));
+		if(mbSSAOAllocationClearPending)
+		{
+			SetFrameBuffer(mpLinearDepthBuffer, false, false);
+			ClearFrameBuffer(eClearFrameBufferFlag_Color, false);
+			SetFrameBuffer(mpSSAOBuffer, false, false);
+			ClearFrameBuffer(eClearFrameBufferFlag_Color, false);
+			SetFrameBuffer(mpSSAOBlurBuffer, false, false);
+			ClearFrameBuffer(eClearFrameBufferFlag_Color, false);
+			mbSSAOAllocationClearPending = false;
+		}
+		SetFrameBufferViewport(mpLinearDepthBuffer, 0,
+			vLogicalSSAOSizeInt, false);
 
 		if(mGBufferType == eDeferredGBuffer_64Bit)
 		{
@@ -1205,7 +1316,8 @@ namespace hpl {
 
 		//////////////////////////////
 		// Render SSAO
-		SetFrameBuffer(mpSSAOBuffer);
+		SetFrameBufferViewport(mpSSAOBuffer, 0,
+			vLogicalSSAOSizeInt, false);
 		SetTexture(0,mpLinearDepthTexture);
 		SetTexture(1,mpSSAOScatterDisk);
 
@@ -1230,7 +1342,8 @@ namespace hpl {
 		//if(false)
 		{
 			//Horizontal
-			SetFrameBuffer(mpSSAOBlurBuffer);
+			SetFrameBufferViewport(mpSSAOBlurBuffer, 0,
+				vLogicalSSAOSizeInt, false);
 			SetTexture(0,mpSSAOTexture);
 			SetTexture(1,mpLinearDepthTexture);
 			
@@ -1240,7 +1353,8 @@ namespace hpl {
 			DrawQuad(vQuadPos, vQuadSize,0, vSSAOSize,true);
 			
 			//Vertical
-			SetFrameBuffer(mpSSAOBuffer);
+			SetFrameBufferViewport(mpSSAOBuffer, 0,
+				vLogicalSSAOSizeInt, false);
 			SetTexture(0,mpSSAOBlurTexture);
 			SetTexture(1,mpLinearDepthTexture);
 
@@ -1249,6 +1363,7 @@ namespace hpl {
 			SetProgram(mpSSAOBlurProgram[1]);
 			DrawQuad(vQuadPos, vQuadSize,0, vSSAOSize,true);
 		}
+		mpLowLevelGraphics->SetClearColor(mpCurrentSettings->mClearColor);
         
 
 		///////////////////////////////
@@ -1326,7 +1441,16 @@ namespace hpl {
 
 		////////////////////////////////////////////
 		// Render linear depth to texture
-		SetFrameBuffer(mpEdgeSmooth_LinearDepthBuffer);
+		mpLowLevelGraphics->SetClearColor(cColor(1,1,1,1));
+		if(mbEdgeSmoothAllocationClearPending)
+		{
+			SetFrameBuffer(mpEdgeSmooth_LinearDepthBuffer, false, false);
+			ClearFrameBuffer(eClearFrameBufferFlag_Color, false);
+			mbEdgeSmoothAllocationClearPending = false;
+		}
+		mpLowLevelGraphics->SetClearColor(mpCurrentSettings->mClearColor);
+		SetFrameBufferViewport(mpEdgeSmooth_LinearDepthBuffer, 0,
+			mvRenderTargetSize, false);
 
 		if(mGBufferType == eDeferredGBuffer_64Bit)
 		{
@@ -1339,6 +1463,10 @@ namespace hpl {
 
 		////////////////////////////////////////////
 		// Copy the screen to temp texture
+		iFrameBuffer *pEdgeTempBuffer = mpGraphics->GetTempFrameBuffer(
+			mvAllocatedScreenSize, ePixelFormat_RGBA, 0);
+		SetFrameBuffer(pEdgeTempBuffer, false, false);
+		ClearFrameBuffer(eClearFrameBufferFlag_Color, false);
 		SetAccumulationBuffer();
 		CopyFrameBufferToTexure(mpEdgeSmooth_TempAccum,0,mvScreenSize,0, true);
 
@@ -1797,7 +1925,7 @@ namespace hpl {
 			else if(lightType == eLightType_Spot)
 			{
 				cMath::GetClipRectFromBV(	pLightData->mClipRect, *pLight->GetBoundingVolume(), mpCurrentFrustum,
-											mvScreenSize, mfScissorLastTanHalfFov);
+											mvRenderTargetSize, mfScissorLastTanHalfFov);
 			}
 			pLightData->mlArea = pLightData->mClipRect.w * pLightData->mClipRect.h;
 
@@ -2627,8 +2755,23 @@ namespace hpl {
 
 		////////////////////////////////
 		//Set up frame buffer
-		SetAccumulationBuffer();
-		ClearFrameBuffer(eClearFrameBufferFlag_Color |eClearFrameBufferFlag_Stencil,true); //Perhaps there is some ambient light that can be added instead?
+		const int lTargetType = mpCurrentSettings->mbIsReflection ? 1 : 0;
+		if(mbAccumulationAllocationClearPending[lTargetType])
+		{
+			iFrameBuffer *pFullBuffer = lTargetType == 1
+				? mpReflectionBuffer : mpAccumBuffer;
+			SetFrameBuffer(pFullBuffer, false, false);
+			ClearFrameBuffer(eClearFrameBufferFlag_Color |
+				eClearFrameBufferFlag_Stencil, false);
+			mbAccumulationAllocationClearPending[lTargetType] = false;
+			SetAccumulationBuffer();
+		}
+		else
+		{
+			SetAccumulationBuffer();
+			ClearFrameBuffer(eClearFrameBufferFlag_Color |
+				eClearFrameBufferFlag_Stencil, true);
+		}
 
 		///////////////////////
 		// Set up culling and depth mode
@@ -3440,6 +3583,19 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	void cRendererDeferred::MarkDeferredAllocationsForFullClear()
+	{
+		for(int i=0; i<2; ++i)
+		{
+			mbGBufferAllocationClearPending[i] = true;
+			mbAccumulationAllocationClearPending[i] = true;
+		}
+		mbSSAOAllocationClearPending = true;
+		mbEdgeSmoothAllocationClearPending = true;
+	}
+
+	//-----------------------------------------------------------------------
+
 	void cRendererDeferred::SetGBuffer(eGBufferComponents aComponents)
 	{
 		int lType = mpCurrentSettings->mbIsReflection ? 1 : 0;
@@ -3461,6 +3617,29 @@ namespace hpl {
 	{
 		int lType = mpCurrentSettings->mbIsReflection ? 1 : 0;
 		return mpGBufferTexture[lType][alIdx];
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cRendererDeferred::UpdateFullscreenLightQuadTextureCoords()
+	{
+		if(mpFullscreenLightQuad == NULL) return;
+
+		const int lStride = mpFullscreenLightQuad->GetElementNum(
+			eVertexBufferElement_Texture0);
+		float *pUv = mpFullscreenLightQuad->GetFloatArray(
+			eVertexBufferElement_Texture0);
+		if(pUv == NULL || lStride < 2) return;
+
+		pUv[0*lStride + 0] = 0.0f;
+		pUv[0*lStride + 1] = mvScreenSizeFloat.y;
+		pUv[1*lStride + 0] = mvScreenSizeFloat.x;
+		pUv[1*lStride + 1] = mvScreenSizeFloat.y;
+		pUv[2*lStride + 0] = mvScreenSizeFloat.x;
+		pUv[2*lStride + 1] = 0.0f;
+		pUv[3*lStride + 0] = 0.0f;
+		pUv[3*lStride + 1] = 0.0f;
+		mpFullscreenLightQuad->UpdateData(eVertexElementFlag_Texture0, false);
 	}
 
 	//-----------------------------------------------------------------------
@@ -3535,7 +3714,7 @@ namespace hpl {
 
 		SetAccumulationBuffer();
 
-		ClearFrameBuffer(eClearFrameBufferFlag_Depth | eClearFrameBufferFlag_Color, false);
+		ClearFrameBuffer(eClearFrameBufferFlag_Depth | eClearFrameBufferFlag_Color, true);
 
 		SetFlatProjection();
 		SetProgram(NULL);

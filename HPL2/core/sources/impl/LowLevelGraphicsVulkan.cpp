@@ -234,10 +234,50 @@ namespace hpl {
 			VkDeviceSize mlOffset;
 		};
 
+		template<class T>
+		uint64_t VulkanHandleValue(T aHandle)
+		{
+			static_assert(sizeof(T) <= sizeof(uint64_t),
+				"Vulkan handles must fit in the descriptor cache key");
+			uint64_t value = 0;
+			std::memcpy(&value, &aHandle, sizeof(aHandle));
+			return value;
+		}
+
+		struct cDescriptorKey
+		{
+			cDescriptorKey() { std::memset(this, 0, sizeof(*this)); }
+
+			uint64_t mlProgramInstance;
+			uint64_t mlProgramLink;
+			uint64_t mlSubmissionGeneration;
+			uint64_t mlUniformRange;
+			uint64_t mvSamplers[kMaxTextureUnits];
+			uint64_t mvImageViews[kMaxTextureUnits];
+
+			bool operator<(const cDescriptorKey& aOther) const
+			{
+				return std::memcmp(this, &aOther, sizeof(*this)) < 0;
+			}
+
+			bool operator==(const cDescriptorKey& aOther) const
+			{
+				return std::memcmp(this, &aOther, sizeof(*this)) == 0;
+			}
+		};
+
 		struct cFrameResources
 		{
-			cFrameResources() : mDescriptorPool(VK_NULL_HANDLE) {}
+			cFrameResources()
+				: mDescriptorPool(VK_NULL_HANDLE), mbHasLastDescriptorSet(false),
+				  mLastDescriptorSet(VK_NULL_HANDLE)
+			{
+			}
 			VkDescriptorPool mDescriptorPool;
+			std::map<cDescriptorKey, VkDescriptorSet> mDescriptorSets;
+			bool mbHasLastDescriptorSet;
+			cDescriptorKey mLastDescriptorKey;
+			VkDescriptorSet mLastDescriptorSet;
 			cHostRing mUniformRing;
 			cHostRing mVertexRing;
 			cHostRing mIndexRing;
@@ -2027,6 +2067,9 @@ namespace hpl {
 		{
 			cFrameResources& frame = mpImpl->mvFrameResources[frameIndex];
 			vkResetDescriptorPool(GetVulkanDevice(), frame.mDescriptorPool, 0);
+			frame.mDescriptorSets.clear();
+			frame.mbHasLastDescriptorSet = false;
+			frame.mLastDescriptorSet = VK_NULL_HANDLE;
 			frame.mUniformRing.mlOffset = 0;
 			frame.mVertexRing.mlOffset = 0;
 			frame.mIndexRing.mlOffset = 0;
@@ -2062,13 +2105,12 @@ namespace hpl {
 			? cVector2l((int)mContext.GetSwapchainExtent().width,
 				(int)mContext.GetSwapchainExtent().height)
 			: mpFrameBuffer->GetSize();
-		cVector2l renderPos = mvFrameBufferPos;
-		cVector2l renderSize = mvFrameBufferSize;
-		if(renderSize.x < 0 || renderSize.y < 0) renderSize = targetSize;
-		renderPos.x = std::max(0, std::min(renderPos.x, targetSize.x));
-		renderPos.y = std::max(0, std::min(renderPos.y, targetSize.y));
-		renderSize.x = std::max(0, std::min(renderSize.x, targetSize.x - renderPos.x));
-		renderSize.y = std::max(0, std::min(renderSize.y, targetSize.y - renderPos.y));
+		const cVulkanRenderRect renderRect = VulkanCalculateClearRect(
+			mvFrameBufferPos.x, mvFrameBufferPos.y,
+			mvFrameBufferSize.x, mvFrameBufferSize.y,
+			targetSize.x, targetSize.y, false, 0, 0, 0, 0);
+		const cVector2l renderPos(renderRect.mlX, renderRect.mlY);
+		const cVector2l renderSize(renderRect.mlWidth, renderRect.mlHeight);
 		const bool fullRenderArea = VulkanRenderAreaCoversTarget(renderPos.x,
 			renderPos.y, renderSize.x, renderSize.y, targetSize.x, targetSize.y);
 		if(defaultTarget && mbDefaultTargetNeedsClear && !fullRenderArea &&
@@ -2586,48 +2628,78 @@ namespace hpl {
 			uniformOffset, pUniformData)) return false;
 		std::memcpy(pUniformData, &apProgram->GetUniformData()[0], (size_t)uniformSize);
 
-		VkDescriptorSetAllocateInfo allocateInfo;
-		std::memset(&allocateInfo, 0, sizeof(allocateInfo));
-		allocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-		allocateInfo.descriptorPool = frame.mDescriptorPool;
-		allocateInfo.descriptorSetCount = 1;
-		VkDescriptorSetLayout descriptorLayout = apProgram->GetDescriptorSetLayout();
-		allocateInfo.pSetLayouts = &descriptorLayout;
-		VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
-		if(vkAllocateDescriptorSets(apOwner->GetVulkanDevice(), &allocateInfo,
-			&descriptorSet) != VK_SUCCESS)
-		{
-			Error("[Vulkan] Per-frame descriptor pool exhausted.\n");
-			return false;
-		}
-
-		VkDescriptorBufferInfo bufferInfo;
-		bufferInfo.buffer = frame.mUniformRing.mBuffer;
-		bufferInfo.offset = 0;
-		bufferInfo.range = uniformSize;
+		const cVulkanProgramCacheIdentity programIdentity = apProgram->GetCacheIdentity();
+		cDescriptorKey descriptorKey;
+		descriptorKey.mlProgramInstance = programIdentity.mlInstance;
+		descriptorKey.mlProgramLink = programIdentity.mlLink;
+		descriptorKey.mlSubmissionGeneration = mlSubmissionGeneration;
+		descriptorKey.mlUniformRange = uniformSize;
 		VkDescriptorImageInfo imageInfos[kMaxTextureUnits];
-		VkWriteDescriptorSet writes[1 + kMaxTextureUnits];
-		std::memset(writes, 0, sizeof(writes));
-		writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-		writes[0].dstSet = descriptorSet;
-		writes[0].dstBinding = 0;
-		writes[0].descriptorCount = 1;
-		writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-		writes[0].pBufferInfo = &bufferInfo;
 		for(int unit = 0; unit < kMaxTextureUnits; ++unit)
 		{
 			imageInfos[unit].sampler = textures[unit]->GetVulkanSampler();
 			imageInfos[unit].imageView = textures[unit]->GetVulkanMainImageView();
 			imageInfos[unit].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-			writes[unit + 1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-			writes[unit + 1].dstSet = descriptorSet;
-			writes[unit + 1].dstBinding = unit + 1;
-			writes[unit + 1].descriptorCount = 1;
-			writes[unit + 1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-			writes[unit + 1].pImageInfo = &imageInfos[unit];
+			descriptorKey.mvSamplers[unit] = VulkanHandleValue(imageInfos[unit].sampler);
+			descriptorKey.mvImageViews[unit] = VulkanHandleValue(imageInfos[unit].imageView);
 		}
-		vkUpdateDescriptorSets(apOwner->GetVulkanDevice(), 1 + kMaxTextureUnits,
-			writes, 0, NULL);
+
+		VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
+		if(frame.mbHasLastDescriptorSet && descriptorKey == frame.mLastDescriptorKey)
+		{
+			descriptorSet = frame.mLastDescriptorSet;
+		}
+		else
+		{
+			std::map<cDescriptorKey, VkDescriptorSet>::const_iterator found =
+				frame.mDescriptorSets.find(descriptorKey);
+			if(found != frame.mDescriptorSets.end()) descriptorSet = found->second;
+		}
+
+		if(descriptorSet == VK_NULL_HANDLE)
+		{
+			VkDescriptorSetAllocateInfo allocateInfo;
+			std::memset(&allocateInfo, 0, sizeof(allocateInfo));
+			allocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+			allocateInfo.descriptorPool = frame.mDescriptorPool;
+			allocateInfo.descriptorSetCount = 1;
+			VkDescriptorSetLayout descriptorLayout = apProgram->GetDescriptorSetLayout();
+			allocateInfo.pSetLayouts = &descriptorLayout;
+			if(vkAllocateDescriptorSets(apOwner->GetVulkanDevice(), &allocateInfo,
+				&descriptorSet) != VK_SUCCESS)
+			{
+				Error("[Vulkan] Per-frame descriptor pool exhausted.\n");
+				return false;
+			}
+
+			VkDescriptorBufferInfo bufferInfo;
+			bufferInfo.buffer = frame.mUniformRing.mBuffer;
+			bufferInfo.offset = 0;
+			bufferInfo.range = uniformSize;
+			VkWriteDescriptorSet writes[1 + kMaxTextureUnits];
+			std::memset(writes, 0, sizeof(writes));
+			writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			writes[0].dstSet = descriptorSet;
+			writes[0].dstBinding = 0;
+			writes[0].descriptorCount = 1;
+			writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+			writes[0].pBufferInfo = &bufferInfo;
+			for(int unit = 0; unit < kMaxTextureUnits; ++unit)
+			{
+				writes[unit + 1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+				writes[unit + 1].dstSet = descriptorSet;
+				writes[unit + 1].dstBinding = unit + 1;
+				writes[unit + 1].descriptorCount = 1;
+				writes[unit + 1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+				writes[unit + 1].pImageInfo = &imageInfos[unit];
+			}
+			vkUpdateDescriptorSets(apOwner->GetVulkanDevice(), 1 + kMaxTextureUnits,
+				writes, 0, NULL);
+			frame.mDescriptorSets.insert(std::make_pair(descriptorKey, descriptorSet));
+		}
+		frame.mbHasLastDescriptorSet = true;
+		frame.mLastDescriptorKey = descriptorKey;
+		frame.mLastDescriptorSet = descriptorSet;
 		const unsigned int dynamicOffset = (unsigned int)uniformOffset;
 		vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
 			apProgram->GetPipelineLayout(), 0, 1, &descriptorSet, 1, &dynamicOffset);
@@ -2868,79 +2940,66 @@ namespace hpl {
 		if(!EnsureFrameActive()) return;
 		mpImpl->EndRendering(this, false);
 		if(aFlags == 0) return;
-		const cVector2l targetSize = mpImpl->mpFrameBuffer != NULL
-			? mpImpl->mpFrameBuffer->GetSize() : mpImpl->mvScreenSize;
-		if(VulkanRenderAreaCoversTarget(mpImpl->mvFrameBufferPos.x,
-			mpImpl->mvFrameBufferPos.y, mpImpl->mvFrameBufferSize.x,
-			mpImpl->mvFrameBufferSize.y, targetSize.x, targetSize.y))
+		cVector2l targetSize;
+		if(mpImpl->mpFrameBuffer != NULL)
+			targetSize = mpImpl->mpFrameBuffer->GetSize();
+		else
 		{
-			// Starting the next rendering scope with CLEAR avoids both the old
-			// attachment LOAD and a separate transfer/clear-attachments command.
+			const VkExtent2D swapchainExtent = mpImpl->mContext.GetSwapchainExtent();
+			targetSize = cVector2l((int)swapchainExtent.width,
+				(int)swapchainExtent.height);
+		}
+		const cVulkanRenderRect renderArea = VulkanCalculateClearRect(
+			mpImpl->mvFrameBufferPos.x, mpImpl->mvFrameBufferPos.y,
+			mpImpl->mvFrameBufferSize.x, mpImpl->mvFrameBufferSize.y,
+			targetSize.x, targetSize.y, false, 0, 0, 0, 0);
+		const cVulkanRenderRect clearRect = VulkanCalculateClearRect(
+			mpImpl->mvFrameBufferPos.x, mpImpl->mvFrameBufferPos.y,
+			mpImpl->mvFrameBufferSize.x, mpImpl->mvFrameBufferSize.y,
+			targetSize.x, targetSize.y, mpImpl->mbScissor,
+			mpImpl->mvScissorPos.x, mpImpl->mvScissorPos.y,
+			mpImpl->mvScissorSize.x, mpImpl->mvScissorSize.y);
+		if(clearRect.IsEmpty()) return;
+		if(clearRect == renderArea)
+		{
+			// Attachment loadOp clears apply to the dynamic render area, not the
+			// complete allocation. This is the cheapest path for both full and
+			// logical-size clears and avoids loading tiles that are immediately
+			// discarded.
 			mpImpl->BeginRendering(this, aFlags);
 			return;
 		}
 		VkCommandBuffer commandBuffer = GetCurrentCommandBuffer();
+		std::vector<VkClearAttachment> clears;
 
 		if(mpImpl->mpFrameBuffer == NULL)
 		{
 			if((aFlags & eClearFrameBufferFlag_Color) != 0)
 			{
-				mpImpl->TransitionDefaultColorTarget(
-					VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-					VK_PIPELINE_STAGE_TRANSFER_BIT,
-					VK_ACCESS_TRANSFER_WRITE_BIT);
-				VkClearColorValue clear;
-				clear.float32[0] = mpImpl->mClearColor.r;
-				clear.float32[1] = mpImpl->mClearColor.g;
-				clear.float32[2] = mpImpl->mClearColor.b;
-				clear.float32[3] = mpImpl->mClearColor.a;
-				VkImageSubresourceRange range;
-				std::memset(&range, 0, sizeof(range));
-				range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-				range.levelCount = 1;
-				range.layerCount = 1;
-				vkCmdClearColorImage(commandBuffer,
-					mpImpl->GetDefaultColorImage(),
-					VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &range);
-				mpImpl->TransitionDefaultColorTarget(
-					VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-					VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-					VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-				mpImpl->mbDefaultTargetNeedsClear = false;
+				VkClearAttachment clear;
+				std::memset(&clear, 0, sizeof(clear));
+				clear.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+				clear.colorAttachment = 0;
+				clear.clearValue.color.float32[0] = mpImpl->mClearColor.r;
+				clear.clearValue.color.float32[1] = mpImpl->mClearColor.g;
+				clear.clearValue.color.float32[2] = mpImpl->mClearColor.b;
+				clear.clearValue.color.float32[3] = mpImpl->mClearColor.a;
+				clears.push_back(clear);
 			}
 			if((aFlags & (eClearFrameBufferFlag_Depth | eClearFrameBufferFlag_Stencil)) != 0 &&
-			   mpImpl->mpScreenDepth != NULL)
+			   mpImpl->mpScreenDepth != NULL && mpImpl->mpScreenDepth->IsValid())
 			{
-				mpImpl->mpScreenDepth->TransitionLayout(commandBuffer,
-					VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-					VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-					VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-					VK_ACCESS_TRANSFER_WRITE_BIT);
-				VkClearDepthStencilValue clear;
-				clear.depth = mpImpl->mfClearDepth;
-				clear.stencil = (unsigned int)mpImpl->mlClearStencil;
-				VkImageSubresourceRange range;
-				std::memset(&range, 0, sizeof(range));
-				range.aspectMask = 0;
+				VkClearAttachment clear;
+				std::memset(&clear, 0, sizeof(clear));
 				if((aFlags & eClearFrameBufferFlag_Depth) != 0)
-					range.aspectMask |= VK_IMAGE_ASPECT_DEPTH_BIT;
+					clear.aspectMask |= VK_IMAGE_ASPECT_DEPTH_BIT;
 				if((aFlags & eClearFrameBufferFlag_Stencil) != 0)
-					range.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
-				range.aspectMask &= mpImpl->mpScreenDepth->GetVulkanAspectMask();
-				range.levelCount = 1;
-				range.layerCount = 1;
-				if(range.aspectMask != 0)
-					vkCmdClearDepthStencilImage(commandBuffer,
-						mpImpl->mpScreenDepth->GetVulkanImage(),
-						VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &range);
-				mpImpl->mpScreenDepth->TransitionLayout(commandBuffer,
-					VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-					VK_PIPELINE_STAGE_TRANSFER_BIT,
-					VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-						VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-					VK_ACCESS_TRANSFER_WRITE_BIT,
-					VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-						VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+					clear.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
+				clear.aspectMask &= mpImpl->mpScreenDepth->GetVulkanAspectMask();
+				clear.clearValue.depthStencil.depth = mpImpl->mfClearDepth;
+				clear.clearValue.depthStencil.stencil =
+					(unsigned int)mpImpl->mlClearStencil;
+				if(clear.aspectMask != 0) clears.push_back(clear);
 			}
 		}
 		else
@@ -2948,7 +3007,6 @@ namespace hpl {
 			cFrameBufferVulkan* pFrameBuffer =
 				dynamic_cast<cFrameBufferVulkan*>(mpImpl->mpFrameBuffer);
 			if(pFrameBuffer == NULL || !pFrameBuffer->TransitionForRendering(commandBuffer)) return;
-			std::vector<VkClearAttachment> clears;
 			if((aFlags & eClearFrameBufferFlag_Color) != 0)
 			{
 				for(int output = 0; output < mpImpl->mlDrawTargetCount; ++output)
@@ -2981,16 +3039,19 @@ namespace hpl {
 				clear.clearValue.depthStencil.stencil = (unsigned int)mpImpl->mlClearStencil;
 				if(clear.aspectMask != 0) clears.push_back(clear);
 			}
-			if(!clears.empty() && mpImpl->BeginRendering(this))
-			{
-				VkClearRect rect;
-				std::memset(&rect, 0, sizeof(rect));
-				rect.rect.extent.width = (unsigned int)pFrameBuffer->GetSize().x;
-				rect.rect.extent.height = (unsigned int)pFrameBuffer->GetSize().y;
-				rect.layerCount = 1;
-				vkCmdClearAttachments(commandBuffer, (unsigned int)clears.size(),
-					&clears[0], 1, &rect);
-			}
+		}
+
+		if(!clears.empty() && mpImpl->BeginRendering(this))
+		{
+			VkClearRect rect;
+			std::memset(&rect, 0, sizeof(rect));
+			rect.rect.offset.x = clearRect.mlX;
+			rect.rect.offset.y = clearRect.mlY;
+			rect.rect.extent.width = (unsigned int)clearRect.mlWidth;
+			rect.rect.extent.height = (unsigned int)clearRect.mlHeight;
+			rect.layerCount = 1;
+			vkCmdClearAttachments(commandBuffer, (unsigned int)clears.size(),
+				&clears[0], 1, &rect);
 		}
 	}
 

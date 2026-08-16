@@ -26,6 +26,7 @@
 #include "LuxHelpFuncs.h"
 
 #if defined(__ANDROID__)
+#include "graphics/DeferredDynamicResolutionPolicy.h"
 #include "LuxImageTrailPolicy.h"
 #endif
 
@@ -126,6 +127,22 @@ void cLuxConfigHandler::LoadMainConfig()
 	mfImageTrailAmountScale = LuxClampImageTrailAmountScale(
 		gpBase->mpMainConfig->GetFloat("Graphics",
 			"PostEffectImageTrailAmountScale", 0.5f), 0.5f);
+	cDeferredDynamicResolutionSettings dynamicResolution;
+	dynamicResolution.mbEnabled = gpBase->mpMainConfig->GetBool(
+		"Graphics", "DynamicResolutionEnabled", true);
+	dynamicResolution.mfTargetFramesPerSecond = gpBase->mpMainConfig->GetFloat(
+		"Graphics", "DynamicResolutionTargetFPS", 60.0f);
+	dynamicResolution.mfMinimumScale = gpBase->mpMainConfig->GetFloat(
+		"Graphics", "DynamicResolutionMinimumScale", 0.5f);
+	dynamicResolution.mfMaximumScale = gpBase->mpMainConfig->GetFloat(
+		"Graphics", "DynamicResolutionMaximumScale", 1.0f);
+	dynamicResolution = NormalizeDeferredDynamicResolutionSettings(
+		dynamicResolution);
+	mbDynamicResolutionEnabled = dynamicResolution.mbEnabled;
+	mfDynamicResolutionTargetFPS =
+		dynamicResolution.mfTargetFramesPerSecond;
+	mfDynamicResolutionMinimumScale = dynamicResolution.mfMinimumScale;
+	mfDynamicResolutionMaximumScale = dynamicResolution.mfMaximumScale;
 #endif
 
 	/////////////////////
@@ -201,6 +218,14 @@ void cLuxConfigHandler::SaveMainConfig()
 #if defined(__ANDROID__)
 	gpBase->mpMainConfig->SetFloat("Graphics",
 		"PostEffectImageTrailAmountScale", mfImageTrailAmountScale);
+	gpBase->mpMainConfig->SetBool("Graphics", "DynamicResolutionEnabled",
+		mbDynamicResolutionEnabled);
+	gpBase->mpMainConfig->SetFloat("Graphics", "DynamicResolutionTargetFPS",
+		mfDynamicResolutionTargetFPS);
+	gpBase->mpMainConfig->SetFloat("Graphics", "DynamicResolutionMinimumScale",
+		mfDynamicResolutionMinimumScale);
+	gpBase->mpMainConfig->SetFloat("Graphics", "DynamicResolutionMaximumScale",
+		mfDynamicResolutionMaximumScale);
 #endif
 
 	/////////////////////

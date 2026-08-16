@@ -681,6 +681,31 @@ namespace hpl {
 			mpLowLevelGraphics->SetCurrentFrameBuffer(apFrameBuffer);
 		}
 
+		UpdateFrameBufferState(apFrameBuffer, abUseGlobalScissor);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void iRenderFunctions::SetFrameBufferViewport(iFrameBuffer *apFrameBuffer,
+		const cVector2l& avPos, const cVector2l& avSize,
+		bool abUseGlobalScissor)
+	{
+		if(mbLog)
+		{
+			Log(" Setting FrameBuffer %d '%s', explicit pos: %d,%d size: %dx%d\n",
+				apFrameBuffer, apFrameBuffer ? apFrameBuffer->GetName().c_str() : "",
+				avPos.x, avPos.y, avSize.x, avSize.y);
+		}
+		mpLowLevelGraphics->SetCurrentFrameBuffer(apFrameBuffer, avPos, avSize);
+		UpdateFrameBufferState(apFrameBuffer, abUseGlobalScissor);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void iRenderFunctions::UpdateFrameBufferState(iFrameBuffer *apFrameBuffer,
+		bool abUseGlobalScissor)
+	{
+
 		////////////////////////////////
 		//Set new frame buffer size
 		cVector2l vPrevFrameBufferSize = mvCurrentFrameBufferSize;

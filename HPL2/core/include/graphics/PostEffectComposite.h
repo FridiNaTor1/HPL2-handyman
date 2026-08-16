@@ -43,7 +43,9 @@ namespace hpl {
 		cPostEffectComposite(cGraphics *apGraphics);
 		~cPostEffectComposite();
 		
-		void Render(float afFrameTime, cFrustum *apFrustum, iTexture *apInputTexture, cRenderTarget *apRenderTarget);
+		void Render(float afFrameTime, cFrustum *apFrustum,
+			iTexture *apInputTexture, const cVector2l& avInputTextureSize,
+			cRenderTarget *apRenderTarget);
 
 		/**
 		 * Highest prio is first!
@@ -58,7 +60,9 @@ namespace hpl {
 		float GetCurrentFrameTime(){ return mfCurrentFrameTime;}
 	
 	private:
-		void BeginRendering(float afFrameTime, cFrustum *apFrustum, iTexture *apInputTexture, cRenderTarget *apRenderTarget);
+		void BeginRendering(float afFrameTime, cFrustum *apFrustum,
+			iTexture *apInputTexture, const cVector2l& avInputTextureSize,
+			cRenderTarget *apRenderTarget);
 		void EndRendering();
 		void CopyToFrameBuffer(iTexture *apOutputTexture);
 

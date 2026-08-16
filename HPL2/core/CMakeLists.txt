@@ -749,6 +749,9 @@ AddStandaloneTestTarget(StringUTF8Test
 AddStandaloneTestTarget(DeferredRenderScalePolicyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/DeferredRenderScalePolicyTest.cpp
 )
+AddStandaloneTestTarget(DeferredDynamicResolutionPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/DeferredDynamicResolutionPolicyTest.cpp
+)
 AddStandaloneTestTarget(MapCacheCompressionTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/MapCacheCompressionTest.cpp
 )
