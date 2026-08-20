@@ -61,9 +61,11 @@ set_target_properties(Amnesia PROPERTIES
 )
 option(HPL2_ANDROID_PREVIEW_PERF_OVERLAY
     "Show native-resolution performance metrics in Android preview builds" OFF)
-# Android Gradle enables this option only for its debuggable variants. It is
-# deliberately OFF by default for production Android and every desktop build.
-if(ANDROID AND HPL2_ANDROID_PREVIEW_PERF_OVERLAY)
+# Android Gradle enables this option only for its debuggable variants.  The
+# Vita debug-preview package reuses the same platform-neutral FPS/frametime
+# overlay so hardware bring-up always has visible performance diagnostics.
+if((ANDROID AND HPL2_ANDROID_PREVIEW_PERF_OVERLAY) OR
+        (VITA AND HPL2_VITA_DEBUG_DIAGNOSTICS))
     target_compile_definitions(Amnesia PRIVATE
         HPL2_ANDROID_PREVIEW_PERF_OVERLAY=1)
 endif()
@@ -193,6 +195,20 @@ target_include_directories(LuxPerformanceOverlayPolicyTest PRIVATE
 add_test(NAME LuxPerformanceOverlayPolicyTest
 	COMMAND LuxPerformanceOverlayPolicyTest)
 
+foreach(vita_policy_test IN ITEMS
+	LuxVitaControlProfileTest
+	LuxVitaCrosshairPolicyTest
+	LuxVitaGraphicsPolicyTest
+	LuxVitaLeanModeTest
+	LuxVitaRearTouchLeanPolicyTest
+	LuxVitaUseRotatePolicyTest)
+	add_executable(${vita_policy_test} EXCLUDE_FROM_ALL
+		tests/${vita_policy_test}.cpp)
+	target_include_directories(${vita_policy_test} PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR})
+	add_test(NAME ${vita_policy_test} COMMAND ${vita_policy_test})
+endforeach()
+
 add_executable(LuxTouchHudVisualPolicyTest EXCLUDE_FROM_ALL
 	tests/LuxTouchHudVisualPolicyTest.cpp)
 target_include_directories(LuxTouchHudVisualPolicyTest PRIVATE
@@ -211,6 +227,104 @@ target_include_directories(LuxCustomStoryArchiveTest PRIVATE
 	${CMAKE_CURRENT_SOURCE_DIR}/../../../HPL2/core/include)
 target_link_libraries(LuxCustomStoryArchiveTest PRIVATE z)
 add_test(NAME LuxCustomStoryArchiveTest COMMAND LuxCustomStoryArchiveTest)
+
+if(VITA)
+	include("${VITASDK}/share/vita.cmake")
+	set_target_properties(Amnesia PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+	# Request Vita's 109 MiB extended user-memory budget explicitly. Older
+	# vita-mksfoex releases default ATTRIBUTE2 to zero while current releases
+	# default to this mode, so relying on the tool version makes the same VPK
+	# receive a different memory budget. Disable PS TV's synthetic touch-pointer
+	# emulation as well: this port has a native PS TV controller profile and the
+	# emulated pointer can otherwise consume L3/R3 controller input.
+	set(VITA_MKSFOEX_FLAGS
+		"-d ATTRIBUTE2=12 -d ATTRIBUTE=0x10008000")
+
+	# This package contains code and bubble metadata only. Retail game data and
+	# libshacccg.suprx are intentionally never redistributed in the VPK.
+	# psp2rela's compact relocation pass truncates references into a load
+	# segment once their target crosses the 4 MiB boundary. Amnesia's Vita text
+	# segment is larger than that; the resulting SELF redirected string/data
+	# references exactly 0x400000 bytes backwards. Retain the full relocations.
+	vita_create_self(eboot.bin Amnesia UNSAFE)
+	if(HPL2_VITA_PACKAGE_FLAVOR STREQUAL "preview")
+		set(HPL2_VITA_VPK_NAME "Amnesia-Vita-Debug-Preview.vpk")
+		set(HPL2_VITA_SFO_NAME "Amnesia Vita Debug Preview")
+	elseif(HPL2_VITA_PACKAGE_FLAVOR STREQUAL "release")
+		set(HPL2_VITA_VPK_NAME "Amnesia-Vita-00.10.vpk")
+		set(HPL2_VITA_SFO_NAME "Amnesia: The Dark Descent")
+	else()
+		message(FATAL_ERROR
+			"HPL2_VITA_PACKAGE_FLAVOR must be either release or preview")
+	endif()
+	vita_create_vpk(${HPL2_VITA_VPK_NAME} AMNE00001 eboot.bin
+		VERSION 00.10
+		NAME "${HPL2_VITA_SFO_NAME}"
+		FILE platform/vita/sce_sys/icon0.png sce_sys/icon0.png
+		FILE platform/vita/SOURCE.txt SOURCE.txt
+		FILE platform/vita/THIRD_PARTY_NOTICES.txt THIRD_PARTY_NOTICES.txt
+		FILE platform/vita/BUILDING-VITA.md licenses/BUILDING-VITA.md
+		FILE platform/vita/licenses/LGPL-2.0.txt licenses/LGPL-2.0.txt
+		FILE platform/vita/licenses/LGPL-2.1.txt licenses/LGPL-2.1.txt
+		FILE platform/vita/licenses/LGPL-3.0.txt licenses/LGPL-3.0.txt
+		FILE platform/vita/licenses/AngelScript-2.35.1-zlib.txt
+			licenses/AngelScript-2.35.1-zlib.txt
+		FILE platform/vita/licenses/GCC-15.2.0-Runtime-Library-Exception.txt
+			licenses/GCC-15.2.0-Runtime-Library-Exception.txt
+		FILE platform/vita/licenses/Newton-2.31-zlib.txt
+			licenses/Newton-2.31-zlib.txt
+		FILE platform/vita/licenses/OpenAL-Soft-bs2b-MIT.txt
+			licenses/OpenAL-Soft-bs2b-MIT.txt
+		FILE platform/vita/licenses/PSPSDK-BSD-3-Clause.txt
+			licenses/PSPSDK-BSD-3-Clause.txt
+		FILE platform/vita/licenses/VitaSDK-vita-headers-MIT.txt
+			licenses/VitaSDK-vita-headers-MIT.txt
+		FILE platform/vita/licenses/libogg-1.3.6-COPYING.txt
+			licenses/libogg-1.3.6-COPYING.txt
+		FILE platform/vita/licenses/libpng-1.6.58-LICENSE.txt
+			licenses/libpng-1.6.58-LICENSE.txt
+		FILE platform/vita/licenses/libtheora-1.2.0-COPYING.txt
+			licenses/libtheora-1.2.0-COPYING.txt
+		FILE platform/vita/licenses/libtheora-1.2.0-LICENSE.txt
+			licenses/libtheora-1.2.0-LICENSE.txt
+		FILE platform/vita/licenses/libvorbis-1.3.7-COPYING.txt
+			licenses/libvorbis-1.3.7-COPYING.txt
+		FILE platform/vita/licenses/math-neon-MIT.txt
+			licenses/math-neon-MIT.txt
+		FILE platform/vita/licenses/newlib-COPYING.NEWLIB.txt
+			licenses/newlib-COPYING.NEWLIB.txt
+		FILE platform/vita/licenses/pthread-embedded-COPYING.txt
+			licenses/pthread-embedded-COPYING.txt
+		FILE platform/vita/licenses/pthread-embedded-COPYING.LIB.txt
+			licenses/pthread-embedded-COPYING.LIB.txt
+		FILE platform/vita/licenses/pthread-embedded-Vita-MIT.txt
+			licenses/pthread-embedded-Vita-MIT.txt
+		FILE platform/vita/licenses/vitaGL-ATITC-MIT.txt
+			licenses/vitaGL-ATITC-MIT.txt
+		FILE platform/vita/licenses/vitaGL-ETC1-Apache-notice.txt
+			licenses/vitaGL-ETC1-Apache-notice.txt
+		FILE platform/vita/licenses/vitaGL-detex-ISC.txt
+			licenses/vitaGL-detex-ISC.txt
+		FILE platform/vita/licenses/vitaGL-stb_dxt-license.txt
+			licenses/vitaGL-stb_dxt-license.txt
+		FILE platform/vita/licenses/vitaGL-xxHash-BSD-2-Clause.txt
+			licenses/vitaGL-xxHash-BSD-2-Clause.txt
+		FILE platform/vita/licenses/zlib-1.3.2-LICENSE.txt
+			licenses/zlib-1.3.2-LICENSE.txt
+		FILE ../../../LICENSE licenses/GPL-3.0.txt
+		FILE ../android/app/src/main/assets/third_party/apache-commons/LICENSE-2.0.txt
+			licenses/Apache-2.0.txt
+		FILE ../../../HPL2/dependencies/OALWrapper/LICENSE
+			licenses/OALWrapper/LICENSE
+		FILE ${VITASDK}/arm-vita-eabi/share/licenses/SDL2/LICENSE.txt
+			licenses/SDL2/LICENSE.txt
+		FILE ${VITASDK}/arm-vita-eabi/share/doc/libjpeg-turbo/LICENSE.md
+			licenses/libjpeg-turbo/LICENSE.md
+		FILE ${VITASDK}/arm-vita-eabi/share/doc/libjpeg-turbo/README.ijg
+			licenses/libjpeg-turbo/README.ijg)
+endif()
 
 IF(APPLE)
 	PostBuildMacBundle(Amnesia "${HPL2_FRAMEWORKS}" "${HPL2_LIBRARIES}")

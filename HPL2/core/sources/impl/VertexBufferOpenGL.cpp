@@ -30,7 +30,11 @@
 
 #include <memory.h>
 
+#ifdef HPL2_VITA
+#include "impl/VitaGLCompat.h"
+#else
 #include <GL/glew.h>
+#endif
 
 namespace hpl {
 
@@ -74,6 +78,54 @@ namespace hpl {
 
 		return 0;
 	}
+
+#ifdef HPL2_VITA
+	int GetVitaGLAttributeFromVertexElement(eVertexBufferElement aType)
+	{
+		switch(aType)
+		{
+		case eVertexBufferElement_Position:
+			return eHplVitaVertexAttribute_Position;
+		case eVertexBufferElement_Normal:
+			return eHplVitaVertexAttribute_Normal;
+		case eVertexBufferElement_Color0:
+			return eHplVitaVertexAttribute_Color;
+		case eVertexBufferElement_Texture0:
+			return eHplVitaVertexAttribute_Texture0;
+		case eVertexBufferElement_Texture1Tangent:
+		case eVertexBufferElement_Texture1:
+			return eHplVitaVertexAttribute_Tangent;
+		default:
+			return -1;
+		}
+	}
+
+	bool IsVitaGLCustomProgramActive()
+	{
+		GLint lCurrentProgram = 0;
+		glGetIntegerv(GL_CURRENT_PROGRAM, &lCurrentProgram);
+		return lCurrentProgram != 0;
+	}
+
+	void DisableVitaGLCustomVertexAttributes()
+	{
+		for(int i = 0; i < eHplVitaVertexAttribute_Count; ++i)
+			glDisableVertexAttribArray(i);
+	}
+
+	void PrepareVitaGLCustomVertexAttributes()
+	{
+		// Explicit constants make buffers that legitimately omit an optional
+		// array deterministic.  In particular, absent vertex colour must mean
+		// white rather than OpenGL's black generic-attribute default.
+		DisableVitaGLCustomVertexAttributes();
+		glVertexAttrib4f(eHplVitaVertexAttribute_Position, 0, 0, 0, 1);
+		glVertexAttrib3f(eHplVitaVertexAttribute_Normal, 0, 0, 1);
+		glVertexAttrib4f(eHplVitaVertexAttribute_Color, 1, 1, 1, 1);
+		glVertexAttrib3f(eHplVitaVertexAttribute_Texture0, 0, 0, 0);
+		glVertexAttrib4f(eHplVitaVertexAttribute_Tangent, 1, 0, 0, 1);
+	}
+#endif
 
 	//-----------------------------------------------------------------------
 
@@ -634,5 +686,3 @@ namespace hpl {
 	//-----------------------------------------------------------------------
 
 }
-
-

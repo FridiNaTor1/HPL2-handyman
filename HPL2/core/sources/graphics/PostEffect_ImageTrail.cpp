@@ -46,6 +46,10 @@ namespace hpl {
 	
 	cPostEffectType_ImageTrail::cPostEffectType_ImageTrail(cGraphics *apGraphics, cResources *apResources) : iPostEffectType("ImageTrail",apGraphics,apResources)
 	{
+		mpProgram = NULL;
+#ifdef HPL2_VITA
+		return;
+#endif
 		cParserVarContainer vars;
 		vars.Add("UseUv");
 
@@ -86,6 +90,11 @@ namespace hpl {
 		mpAccumTexture = NULL;
 		mpAccumBuffer = NULL;
 		mpImageTrailType = static_cast<cPostEffectType_ImageTrail*>(mpType);
+#ifdef HPL2_VITA
+		mbClearFrameBuffer = true;
+		SetDisabled(true);
+		return;
+#endif
 		OnScreenSizeChanged();
 	}
 
@@ -108,6 +117,10 @@ namespace hpl {
 
 	void cPostEffect_ImageTrail::OnScreenSizeChanged()
 	{
+#ifdef HPL2_VITA
+		// The Vita forward path deliberately owns no post-effect history target.
+		return;
+#endif
 		if(mpAccumBuffer)
 		{
 			mpGraphics->DestroyFrameBuffer(mpAccumBuffer);

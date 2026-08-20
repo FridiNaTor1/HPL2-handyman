@@ -1,0 +1,104 @@
+FROM docker.io/library/debian@sha256:362e64223cc0da95422b3b13c045186fc0a81250e765d31c025fbddf257f6143
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV LC_ALL=C
+ENV TZ=UTC
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        binutils \
+        ca-certificates \
+        cmake \
+        curl \
+        file \
+        g++ \
+        gcc \
+        git \
+        libdevil-dev \
+        libgl-dev \
+        libglew-dev \
+        libglu1-mesa-dev \
+        libogg-dev \
+        libopenal-dev \
+        libsdl2-dev \
+        libtheora-dev \
+        libvorbis-dev \
+        libvulkan-dev \
+        libwayland-dev \
+        make \
+        ninja-build \
+        patch \
+        patchelf \
+        perl \
+        pkg-config \
+        python3 \
+        xz-utils \
+        zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Keep shader translation independent of Debian's split Shaderc packages. The
+# tag archive is authenticated by its SHA-256, and git-sync-deps checks out the
+# exact glslang, SPIR-V Tools, and SPIR-V Headers revisions recorded by Shaderc.
+ENV HPL2_SHADERC_VERSION=v2025.4
+ENV HPL2_SHADERC_SHA256=8a89fb6612ace8954470aae004623374a8fc8b7a34a4277bee5527173b064faf
+ENV HPL2_SHADERC_ROOT=/opt/hpl2-x86_64
+
+RUN curl --fail --location --retry 3 \
+        --output /tmp/shaderc.tar.gz \
+        "https://github.com/google/shaderc/archive/refs/tags/${HPL2_SHADERC_VERSION}.tar.gz" \
+    && printf '%s  %s\n' "${HPL2_SHADERC_SHA256}" /tmp/shaderc.tar.gz \
+        | sha256sum --check --strict \
+    && mkdir /tmp/shaderc \
+    && tar --extract --gzip --file /tmp/shaderc.tar.gz \
+        --directory /tmp/shaderc --strip-components=1 \
+    && python3 /tmp/shaderc/utils/git-sync-deps \
+    && cmake -S /tmp/shaderc -B /tmp/shaderc-build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DSHADERC_SKIP_TESTS=ON \
+        -DSHADERC_SKIP_EXAMPLES=ON \
+        -DSHADERC_SKIP_EXECUTABLES=ON \
+        -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
+        -DSHADERC_ENABLE_WERROR_COMPILE=OFF \
+        -DSPIRV_SKIP_TESTS=ON \
+    && cmake --build /tmp/shaderc-build \
+        --target shaderc_combined --parallel \
+    && install -d \
+        "${HPL2_SHADERC_ROOT}/include" \
+        "${HPL2_SHADERC_ROOT}/lib/pkgconfig" \
+    && cp -a /tmp/shaderc/libshaderc/include/shaderc \
+        "${HPL2_SHADERC_ROOT}/include/" \
+    && install -m 0644 \
+        /tmp/shaderc-build/libshaderc/libshaderc_combined.a \
+        "${HPL2_SHADERC_ROOT}/lib/libshaderc_combined.a" \
+    && printf '%s\n' \
+        'prefix=/opt/hpl2-x86_64' \
+        'exec_prefix=${prefix}' \
+        'libdir=${prefix}/lib' \
+        'includedir=${prefix}/include' \
+        '' \
+        'Name: shaderc' \
+        'Description: pinned source-built Shaderc combined archive' \
+        'Version: 2025.4' \
+        'Libs: -L${libdir} -lshaderc_combined' \
+        'Cflags: -I${includedir}' \
+        > "${HPL2_SHADERC_ROOT}/lib/pkgconfig/shaderc.pc" \
+    && readelf -h "${HPL2_SHADERC_ROOT}/lib/libshaderc_combined.a" \
+        >/dev/null \
+    && rm -rf /tmp/shaderc /tmp/shaderc-build /tmp/shaderc.tar.gz
+
+ENV PKG_CONFIG_PATH=/opt/hpl2-x86_64/lib/pkgconfig
+
+# Debian 12's SDL2 is built with both native Wayland and Vulkan integration.
+# Fail the image build if a future base-image change removes either feature.
+RUN test "$(pkg-config --modversion shaderc)" = 2025.4 \
+    && pkg-config --libs shaderc | grep -Fq -- '-lshaderc_combined' \
+    && pkg-config --atleast-version=2.0.16 sdl2 \
+    && sdl_library=$(find /usr/lib/x86_64-linux-gnu \
+        -maxdepth 1 \( -type f -o -type l \) \
+        -name 'libSDL2-2.0.so.*' -print -quit) \
+    && test -n "${sdl_library}" \
+    && nm -D "${sdl_library}" | grep -Fq 'SDL_Vulkan_CreateSurface' \
+    && strings "${sdl_library}" | grep -Fqi 'wayland'
+
+WORKDIR /work

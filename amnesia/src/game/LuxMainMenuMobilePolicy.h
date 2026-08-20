@@ -86,23 +86,30 @@ inline float LuxMainMenuMobileOptionsButtonHeight()
 	return 34.0f;
 }
 
-inline bool LuxMainMenuShowsApplicationQuit(bool abAndroid)
+inline bool LuxMainMenuPlatformOwnsApplicationQuit(bool abAndroid,
+	bool abVita)
 {
-	return abAndroid == false;
+	return abAndroid || abVita;
 }
 
-inline bool LuxMainMenuUsesApplicationQuit(bool abAndroid, bool abMapLoaded,
+inline bool LuxMainMenuShowsApplicationQuit(bool abPlatformOwnsApplicationQuit)
+{
+	return abPlatformOwnsApplicationQuit == false;
+}
+
+inline bool LuxMainMenuUsesApplicationQuit(bool abPlatformOwnsApplicationQuit,
+	bool abMapLoaded,
 	bool abExitMenuDirectly)
 {
-	return LuxMainMenuShowsApplicationQuit(abAndroid) &&
+	return LuxMainMenuShowsApplicationQuit(abPlatformOwnsApplicationQuit) &&
 		(abMapLoaded == false || abExitMenuDirectly);
 }
 
-inline bool LuxMainMenuShowsExitToMainMenu(bool abAndroid, bool abMapLoaded,
-	bool abExitMenuDirectly)
+inline bool LuxMainMenuShowsExitToMainMenu(bool abPlatformOwnsApplicationQuit,
+	bool abMapLoaded, bool abExitMenuDirectly)
 {
 	return abMapLoaded &&
-		LuxMainMenuUsesApplicationQuit(abAndroid, abMapLoaded,
+		LuxMainMenuUsesApplicationQuit(abPlatformOwnsApplicationQuit, abMapLoaded,
 			abExitMenuDirectly) == false;
 }
 

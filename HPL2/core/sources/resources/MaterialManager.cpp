@@ -397,12 +397,25 @@ namespace hpl {
 			{
 				sFile = cString::SetFilePath(sFile, cString::To8Char(cString::GetFilePathW(asPath)));
 			}
+			int lTextureSizeDownScaleLevel = mlTextureSizeDownScaleLevel;
+#ifdef HPL2_VITA
+			// The first-person hand fills a large part of a 960x544 frame. Keeping
+			// only its diffuse top mip costs 512 KiB, while exempting every texture
+			// (or its 1 MiB normal-map top mip) would exhaust the measured pool.
+			const tString sVitaTexturePath = cString::ToLowerCase(
+				cString::ReplaceCharTo(sFile, "\\", "/"));
+			if(sVitaTexturePath.find("models/player/hands/hands.dds") !=
+				tString::npos)
+			{
+				lTextureSizeDownScaleLevel = 0;
+			}
+#endif
 			//Log("Texture: '%s'\n",sFile.c_str());
 			//Log(" Loading!\n");
 
 			if(animMode != eTextureAnimMode_None)
 			{
-				pTex = mpResources->GetTextureManager()->CreateAnim(sFile,bMipMaps,type,eTextureUsage_Normal,mlTextureSizeDownScaleLevel);
+				pTex = mpResources->GetTextureManager()->CreateAnim(sFile,bMipMaps,type,eTextureUsage_Normal,lTextureSizeDownScaleLevel);
 			}
 			else
 			{
@@ -410,27 +423,27 @@ namespace hpl {
 				if(type == eTextureType_1D)
 				{
 					pTex = mpResources->GetTextureManager()->Create1D(sFile,bMipMaps,
-																			eTextureUsage_Normal,
-																			mlTextureSizeDownScaleLevel);
+																eTextureUsage_Normal,
+																lTextureSizeDownScaleLevel);
 				}
 				else if(type == eTextureType_2D)
 				{
 					pTex = mpResources->GetTextureManager()->Create2D(sFile,bMipMaps, eTextureType_2D,
-																		eTextureUsage_Normal,
-																		mlTextureSizeDownScaleLevel);
+																eTextureUsage_Normal,
+																lTextureSizeDownScaleLevel);
 				}
 				else if(type == eTextureType_3D)
 				{
 					pTex = mpResources->GetTextureManager()->Create3D(sFile,bMipMaps,
-																		eTextureUsage_Normal,
-																		mlTextureSizeDownScaleLevel);
+																eTextureUsage_Normal,
+																lTextureSizeDownScaleLevel);
 				}
 				else if(type == eTextureType_CubeMap)
 				{
 					//Check for DDS ending and load cubemap as file.
 					pTex = mpResources->GetTextureManager()->CreateCubeMap(sFile,bMipMaps,
-																			eTextureUsage_Normal,
-																			mlTextureSizeDownScaleLevel);
+																eTextureUsage_Normal,
+																lTextureSizeDownScaleLevel);
 				}
 			}
 

@@ -53,9 +53,19 @@ namespace hpl {
 	
 	cPostEffectType_Bloom::cPostEffectType_Bloom(cGraphics *apGraphics, cResources *apResources) : iPostEffectType("Bloom",apGraphics,apResources)
 	{
+		mpBlurProgram[0] = NULL;
+		mpBlurProgram[1] = NULL;
+		mpBloomProgram = NULL;
 		mpLogicalBlurProgram = NULL;
 		mpLogicalBlurVertexShader = NULL;
 		mpLogicalBlurFragmentShader = NULL;
+
+#ifdef HPL2_VITA
+		// VitaForward has no off-screen source for post effects.  Keep the type
+		// object available to game code without compiling rectangle-texture
+		// shaders that can never be rendered.
+		return;
+#endif
 
 		///////////////////////////
 		// Load programs
@@ -205,6 +215,10 @@ namespace hpl {
 		}
 
 		mpBloomType = static_cast<cPostEffectType_Bloom*>(mpType);
+#ifdef HPL2_VITA
+		SetDisabled(true);
+		return;
+#endif
 		OnScreenSizeChanged();
 	}
 
@@ -223,6 +237,9 @@ namespace hpl {
 		mpLogicalBlurBuffer[1] = NULL;
 		mpLogicalBlurTexture[0] = NULL;
 		mpLogicalBlurTexture[1] = NULL;
+#ifdef HPL2_VITA
+		return;
+#endif
 		const cVector2l vSize = mpLowLevelGraphics->GetScreenSizeInt();
 		for(int i=0; i<2; ++i)
 		{

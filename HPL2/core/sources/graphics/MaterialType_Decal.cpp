@@ -140,6 +140,14 @@ namespace hpl {
 	
 	iGpuProgram* cMaterialType_Decal::GetGpuProgram(cMaterial *apMaterial, eMaterialRenderMode aRenderMode, char alSkeleton)
 	{
+		#if defined(HPL2_VITA)
+		// VitaForward draws decals with its inline single-target program.
+		(void)apMaterial;
+		(void)aRenderMode;
+		(void)alSkeleton;
+		return NULL;
+		#endif
+
 		////////////////////////////
 		//Diffuse
 		if(aRenderMode == eMaterialRenderMode_Diffuse)

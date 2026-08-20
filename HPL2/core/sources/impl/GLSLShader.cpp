@@ -29,6 +29,12 @@
 #include <io.h>
 #endif
 
+#ifdef HPL2_VITA
+#include "impl/VitaGLSLCompat.h"
+
+#include <string>
+#endif
+
 namespace hpl{
 
 	//////////////////////////////////////////////////////////////////////////
@@ -107,10 +113,57 @@ namespace hpl{
 
 		///////////////////////////////////////
 		//Compile
+		const char* pShaderSource = apStringData;
+#ifdef HPL2_VITA
+		// The retail base shader advertises desktop rectangle/MRT extensions even
+		// in RendererSimple variants that only write gl_FragColor. vitaShaRK may
+		// reject the directives before dead-code elimination, so remove just those
+		// declarations while retaining line count for useful compiler diagnostics.
+		std::string sVitaShaderSource(apStringData != NULL ? apStringData : "");
+		const char* pUnsupportedExtensions[] = {
+			"GL_ARB_texture_rectangle", "GL_ARB_draw_buffers"
+		};
+		bool bSanitized = false;
+		for(size_t i = 0; i < sizeof(pUnsupportedExtensions) /
+			sizeof(pUnsupportedExtensions[0]); ++i)
+		{
+			size_t pos = 0;
+			while((pos = sVitaShaderSource.find(pUnsupportedExtensions[i], pos)) !=
+				std::string::npos)
+			{
+				const size_t lineStart = sVitaShaderSource.rfind('\n', pos);
+				const size_t start = lineStart == std::string::npos ? 0 : lineStart + 1;
+				const size_t lineEnd = sVitaShaderSource.find('\n', pos);
+				const size_t end = lineEnd == std::string::npos ?
+					sVitaShaderSource.size() : lineEnd;
+				sVitaShaderSource.replace(start, end - start,
+					"// HPL2 Vita: unsupported desktop GL extension removed");
+				pos = start + 54;
+				bSanitized = true;
+			}
+		}
+		if(bSanitized)
+			Log(" Vita shader sanitation: removed desktop MRT/rectangle directives from '%s'.\n",
+				cString::To8Char(GetFullPath()).c_str());
+
+		const cVitaGLSLCompatResult vitaCompat = NormalizeVitaGLSLSource(
+			sVitaShaderSource, mShaderType == eGpuShaderType_Vertex);
+		if(vitaCompat.mbChanged)
+		{
+			sVitaShaderSource = vitaCompat.msSource;
+			Log(" Vita shader compatibility: normalized legacy GLSL ABI in '%s' "
+				"(stage=%s, mask=0x%02X).\n",
+				cString::To8Char(GetFullPath()).c_str(),
+				mShaderType == eGpuShaderType_Vertex ? "vertex" : "fragment",
+				vitaCompat.mlFlags);
+		}
+		pShaderSource = sVitaShaderSource.c_str();
+		abPrintInfoIfFail = true;
+#endif
 
 		//const char *pConstBuffer = apStringData;
 		//glShaderSource(mlHandle, 1, &pConstBuffer, NULL);
-		glShaderSource(mlHandle, 1, &apStringData, NULL);
+		glShaderSource(mlHandle, 1, &pShaderSource, NULL);
 
 		glCompileShader(mlHandle);
 
@@ -125,7 +178,7 @@ namespace hpl{
 				Error("Failed to compile GLSL shader '%s'!\n",cString::To8Char(GetFullPath()).c_str());
 				Log("Shader code:\n-------------------\n");
 				
-				LogShaderCode(apStringData);
+				LogShaderCode(pShaderSource);
 	            
 				
 				Log("---------------------\n");

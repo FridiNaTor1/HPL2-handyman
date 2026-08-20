@@ -68,6 +68,11 @@ namespace hpl {
 #if SDL_VERSION_ATLEAST(2,0,0)
 		const bool bSelectedWaylandDefault = ConfigurePreferredSDLVideoDriver();
 		SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
+#ifdef HPL2_VITA
+		// Front and rear touch surfaces are handled explicitly by the Vita input
+		// adapter.  In particular, rear touches must never become menu clicks.
+		SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+#endif
 #endif
 		if(alHplSetupFlags & (eHplSetup_Screen | eHplSetup_Video))
 		{

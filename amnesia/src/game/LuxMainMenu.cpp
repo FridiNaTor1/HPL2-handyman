@@ -182,14 +182,23 @@ cLuxMainMenu::cLuxMainMenu() : iLuxUpdateable("LuxDebugHandler")
 	//Crete programs for blur
 	for(int i=0; i<2;++i)
 	{
+#if defined(HPL2_VITA)
+		// vitaGL has no rectangle textures. The Vita pause menu keeps a sharp
+		// 2D capture instead of compiling the rectangle-sampler blur chain.
+		mpBlurProgram[i] = NULL;
+#else
 		cParserVarContainer programVars;
 		if(i==0) programVars.Add("BlurHorisontal");
 		
 		mpBlurProgram[i] = mpGraphics->CreateGpuProgramFromShaders("MainMenuBlur"+cString::ToString(i),
-																	"mainmenu_screen_blur_vtx.glsl",
-																	"mainmenu_screen_blur_frag.glsl",
-																	&programVars);
+															"mainmenu_screen_blur_vtx.glsl",
+															"mainmenu_screen_blur_frag.glsl",
+															&programVars);
+#endif
 	}
+#if defined(HPL2_VITA)
+	Log(" Vita main-menu background: sharp 2D capture (rectangle blur unavailable).\n");
+#endif
 
 	mpScreenTexture = NULL;
 	mpScreenGfx = NULL;
@@ -345,7 +354,7 @@ void cLuxMainMenu::OnEnterContainer(const tString& asOldContainer)
 #else
 	mpGuiSet->SetDrawMouse(true);
 #endif
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_UI)
 	mpGuiSet->SetDrawMouse(false);
 	mpGuiSet->SetMouseMovementEnabled(true);
 #endif
@@ -562,7 +571,12 @@ void cLuxMainMenu::OnDraw(float afFrameTime)
 {
 	/////////////////////////////////
 	//Screen background
-	if(mpScreenGfx)
+#if defined(HPL2_VITA)
+	const bool bPausedMapBackground = gpBase->mpMapHandler->MapIsLoaded();
+#else
+	const bool bPausedMapBackground = false;
+#endif
+	if(mpScreenGfx || bPausedMapBackground)
 	{
 		// A pause-menu capture is independent of the deferred renderer and remains
 		// valid across a live mode change. Resample the original capture with its
@@ -575,9 +589,18 @@ void cLuxMainMenu::OnDraw(float afFrameTime)
 			LuxCalcGuiCoverRect(mpScreenTexture->GetSizeFloat2D(), cVector2f(0),
 				mvGuiScreenSize, vBackgroundPos, vBackgroundSize);
 		}
-		if(mpScreenGfx && mfMenuFadeAlpha>0) 
+		if(mpScreenGfx
+#if !defined(HPL2_VITA)
+			&& mfMenuFadeAlpha>0
+#endif
+			)
 			mpGuiSet->DrawGfx(mpScreenGfx,
 				cVector3f(vBackgroundPos.x, vBackgroundPos.y, 0), vBackgroundSize);
+#if defined(HPL2_VITA)
+		else
+			mpGuiSet->DrawGfx(mpBlackFade, cVector3f(0,0,0),
+				mvGuiScreenSize, cColor(1,1));
+#endif
 		
 		if(mpScreenBlurGfx)
 			mpGuiSet->DrawGfx(mpScreenBlurGfx,
@@ -1140,12 +1163,23 @@ void cLuxMainMenu::CreateTopMenuGui()
 	vLabels.push_back(kTranslate("MainMenu","Options"));
 	vLabels.push_back(kTranslate("MainMenu","Change Profile"));
 #if defined(__ANDROID__)
-	const bool bAndroidMenu = true;
+	const bool bAndroidApplication = true;
 #else
-	const bool bAndroidMenu = false;
+	const bool bAndroidApplication = false;
 #endif
+#if defined(HPL2_VITA)
+	const bool bVitaApplication = true;
+#else
+	const bool bVitaApplication = false;
+#endif
+	// Android and Vita both have a platform-level way to close the application,
+	// so an in-game application Quit row is redundant. Paused games still keep
+	// their Exit to Main Menu / Exit and Save actions below.
+	const bool bPlatformOwnsApplicationQuit =
+		LuxMainMenuPlatformOwnsApplicationQuit(bAndroidApplication,
+			bVitaApplication);
 	const bool bShowApplicationQuit =
-		LuxMainMenuShowsApplicationQuit(bAndroidMenu);
+		LuxMainMenuShowsApplicationQuit(bPlatformOwnsApplicationQuit);
 	if(bShowApplicationQuit)
 		vLabels.push_back(kTranslate("MainMenu","Exit"));
 	vLabels.push_back(kTranslate("MainMenu","ExitToMainMenu"));
@@ -1359,7 +1393,7 @@ void cLuxMainMenu::CreateTopMenuGui()
 	const bool bMapLoaded = gpBase->mpMapHandler->MapIsLoaded();
 	const bool bExitMenuDirectly = gpBase->mbExitMenuDirectly;
 	const bool bUseApplicationExit = LuxMainMenuUsesApplicationQuit(
-		bAndroidMenu, bMapLoaded, bExitMenuDirectly);
+		bPlatformOwnsApplicationQuit, bMapLoaded, bExitMenuDirectly);
 	if(bUseApplicationExit)
 	{
 		pItem = CreateTopMenuItem(vPos, kTranslate("MainMenu","Exit"));
@@ -1367,7 +1401,7 @@ void cLuxMainMenu::CreateTopMenuGui()
 		SetupTopMenuItem(pItem);
 		vPos.y += fRowAdd;
 	}
-	else if(LuxMainMenuShowsExitToMainMenu(bAndroidMenu, bMapLoaded,
+	else if(LuxMainMenuShowsExitToMainMenu(bPlatformOwnsApplicationQuit, bMapLoaded,
 		bExitMenuDirectly))
 	{
 		pItem = CreateTopMenuItem(vPos, kTranslate("MainMenu","ExitToMainMenu"));
@@ -1475,6 +1509,23 @@ void cLuxMainMenu::CreateScreenTextures()
 	cVector3l vTexSize = pLowGfx->GetScreenSizeInt();
 	vTexSize.z = 0;
 
+#if defined(HPL2_VITA)
+	mpScreenBlurTexture = NULL;
+	mpScreenGfx = NULL;
+	mpScreenBlurGfx = NULL;
+	mpScreenTexture = mpGraphics->CreateTexture("Screen",eTextureType_2D,eTextureUsage_RenderTarget);
+	if(mpScreenTexture == NULL ||
+		mpScreenTexture->CreateFromRawData(vTexSize,ePixelFormat_RGBA,NULL) == false)
+	{
+		if(mpScreenTexture) mpGraphics->DestroyTexture(mpScreenTexture);
+		mpScreenTexture = NULL;
+		Warning("Could not allocate the Vita pause background; using black.\n");
+		return;
+	}
+	mpScreenTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
+
+	mpScreenGfx = mpGui->CreateGfxTexture(mpScreenTexture,false,eGuiMaterial_Diffuse);
+#else
 	mpScreenTexture = mpGraphics->CreateTexture("Screen",eTextureType_Rect,eTextureUsage_RenderTarget);
 	mpScreenTexture->CreateFromRawData(vTexSize,ePixelFormat_RGBA,NULL);
 	mpScreenTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
@@ -1484,6 +1535,7 @@ void cLuxMainMenu::CreateScreenTextures()
 	
 	mpScreenGfx = mpGui->CreateGfxTexture(mpScreenTexture,false,eGuiMaterial_Diffuse);
 	mpScreenBlurGfx = mpGui->CreateGfxTexture(mpScreenBlurTexture,false,eGuiMaterial_Alpha);
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -1516,6 +1568,24 @@ void cLuxMainMenu::RenderBlur(iTexture *apInputTexture, iTexture *apTempTexture,
 void cLuxMainMenu::RenderBlurTexture()
 {
 	iLowLevelGraphics *pLowGfx = mpGraphics->GetLowLevel();
+
+#if defined(HPL2_VITA)
+	// Render a deterministic paused frame before copying. The next swap-chain
+	// draw buffer is not guaranteed to contain the last presented frame.
+	if(mpScreenTexture)
+	{
+		// The menu viewport is already active during OnEnterContainer. Exclude it
+		// from this one scene render so the capture contains only the paused game.
+		const bool bMenuWasVisible = mpViewport->IsVisible();
+		mpViewport->SetVisible(false);
+		gpBase->mpHelpFuncs->RenderBackgroundScreen(true);
+		mpViewport->SetVisible(bMenuWasVisible);
+		pLowGfx->CopyFrameBufferToTexure(mpScreenTexture,0,pLowGfx->GetScreenSizeInt(),0);
+	}
+	pLowGfx->FlushRendering();
+	pLowGfx->WaitAndFinishRendering();
+	return;
+#endif
 
 	//////////////////////////////
 	// Create frame buffers

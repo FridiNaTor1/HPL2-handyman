@@ -33,6 +33,9 @@
 #if defined(__ANDROID__)
 #include "LuxAndroidGraphicsPresetPolicy.h"
 #endif
+#if defined(HPL2_VITA)
+#include "LuxVitaGraphicsPolicy.h"
+#endif
 
 //////////////////////////////////////////////////////////////////////////
 // HELPERS
@@ -435,8 +438,9 @@ void cLuxMainMenu_Options::AddGraphicsOptions(cWidgetTab* apTab)
 	AddAdvancedGfxOptions(mpDAdvancedGfxOptions);
 
 	// Basic/Advanced toggle button. Android exposes the complete graphics state
-	// through presets, so there is no second hidden settings page to navigate to.
-#if !defined(__ANDROID__)
+	// through presets. Vita's first forward renderer deliberately omits the
+	// advanced passes, so neither platform has a second page to navigate to.
+#if !defined(__ANDROID__) && !defined(HPL2_VITA)
 	tWStringVec vToggleButtonStrings;
 	vToggleButtonStrings.push_back(kTranslate("OptionsMenu","AdvancedOptions"));
 	vToggleButtonStrings.push_back(kTranslate("OptionsMenu","BasicOptions"));
@@ -1014,6 +1018,31 @@ void cLuxMainMenu_Options::SetAndroidGraphicsPresetWidgets(int alPreset)
 }
 #endif
 
+#if defined(HPL2_VITA)
+void cLuxMainMenu_Options::SetVitaUnsupportedGraphicsWidgets()
+{
+	const cLuxVitaGraphicsSettings settings = LuxVitaMediumGraphicsSettings();
+	mpCBParallaxQuality->SetSelectedItem(
+		settings.mbParallaxEnabled ? 1 : 0, true, false);
+	mpChBShadows->SetChecked(settings.mbShadowsActive, false);
+	mpCBShadowQuality->SetSelectedItem(settings.mlShadowQuality, true, false);
+	mpCBShadowRes->SetSelectedItem(settings.mlShadowResolution, true, false);
+	mpChBWorldReflection->SetChecked(settings.mbWorldReflection, false);
+	mpChBRefraction->SetChecked(settings.mbRefraction, false);
+	mpChEdgeSmooth->SetChecked(settings.mbEdgeSmooth, false);
+	mpChBSSAO->SetChecked(settings.mbSSAOActive, false);
+	mpCBSSAOSamples->SetSelectedItem(
+		GetIndexFromSSAOSamples(settings.mlSSAOSamples), true, false);
+	mpCBSSAOResolution->SetSelectedItem(
+		settings.mlSSAOResolution, true, false);
+	mpChBBloom->SetChecked(settings.mbPostEffectBloom, false);
+	mpChBImageTrail->SetChecked(settings.mbPostEffectImageTrail, false);
+	mpChBSepia->SetChecked(settings.mbPostEffectSepia, false);
+	mpChBRadialBlur->SetChecked(settings.mbPostEffectRadialBlur, false);
+	mpChBInsanity->SetChecked(settings.mbPostEffectInsanity, false);
+}
+#endif
+
 //-----------------------------------------------------------------------
 
 void cLuxMainMenu_Options::AddInputOptions(cWidgetTab* apTab)
@@ -1076,6 +1105,25 @@ void cLuxMainMenu_Options::AddInputOptions(cWidgetTab* apTab)
 	//mpLMouseSensitivity->SetTextAlign(eFontAlign_Center);
 #endif
 
+#if defined(HPL2_VITA)
+	/////////////////////////////
+	// Vita lean input source
+	mpCBVitaLeanMode = NULL;
+	if(!gpBase->mpInputHandler->IsVitaTV())
+	{
+		pLabel = mpGuiSet->CreateWidgetLabel(vPos, -1, _W("Lean Input"), apTab);
+		mpCBVitaLeanMode = mpGuiSet->CreateWidgetComboBox(
+			cVector3f(0, pLabel->GetSize().y + 5, 0), cVector2f(190, 25),
+			_W(""), pLabel);
+		mpCBVitaLeanMode->AddItem(_W("Rear Touch Pad"));
+		mpCBVitaLeanMode->AddItem(_W("Motion Tilt"));
+		SetUpInput(pLabel, mpCBVitaLeanMode, false,
+			_W("Choose the rear touch pad or motion tilt for leaning."));
+		vPos.y += mpCBVitaLeanMode->GetLocalPosition().y +
+			mpCBVitaLeanMode->GetSize().y + 15;
+	}
+#endif
+
 	//////////////////////////////
 	// Key Config Button
 	float fKeyConfigHeight = 25;
@@ -1105,6 +1153,22 @@ void cLuxMainMenu_Options::AddInputOptions(cWidgetTab* apTab)
 	mpChBGamepadInvertLook->SetFocusNavigation(eUIArrow_Down, mpSGamepadLookSensitivity);
 	mpSGamepadLookSensitivity->SetFocusNavigation(eUIArrow_Down, mpBKeyConfig);
 #endif
+#if defined(HPL2_VITA)
+	if(mpCBVitaLeanMode)
+	{
+#ifdef USE_GAMEPAD
+		mpSGamepadLookSensitivity->SetFocusNavigation(eUIArrow_Down,
+			mpCBVitaLeanMode);
+		mpCBVitaLeanMode->SetFocusNavigation(eUIArrow_Up,
+			mpSGamepadLookSensitivity);
+#else
+		mpSMouseSensitivity->SetFocusNavigation(eUIArrow_Down,
+			mpCBVitaLeanMode);
+		mpCBVitaLeanMode->SetFocusNavigation(eUIArrow_Up, mpSMouseSensitivity);
+#endif
+		mpCBVitaLeanMode->SetFocusNavigation(eUIArrow_Down, mpBKeyConfig);
+	}
+#endif
 	mpBKeyConfig->SetFocusNavigation(eUIArrow_Down, mpBOK);
 	
 	// Up
@@ -1115,6 +1179,10 @@ void cLuxMainMenu_Options::AddInputOptions(cWidgetTab* apTab)
 	mpChBGamepadInvertLook->SetFocusNavigation(eUIArrow_Up, mpSMouseSensitivity);
 	mpSGamepadLookSensitivity->SetFocusNavigation(eUIArrow_Up, mpChBGamepadInvertLook);
 	mpBKeyConfig->SetFocusNavigation(eUIArrow_Up, mpSGamepadLookSensitivity);
+#endif
+#if defined(HPL2_VITA)
+	if(mpCBVitaLeanMode)
+		mpBKeyConfig->SetFocusNavigation(eUIArrow_Up, mpCBVitaLeanMode);
 #endif
 
 }
@@ -1426,6 +1494,12 @@ void cLuxMainMenu_Options::SetInputValues(cResourceVarsObject& aObj)
 		float fGamma = aObj.GetVarFloat("Gamma");
 		SetSliderValue(mpSGamma, fGamma, false, mfGammaMin, mfGammaMax);
 		SetGammaLabelString(fGamma);
+#if defined(HPL2_VITA)
+		// The first Vita forward renderer has no source texture for the deferred
+		// post chain and deliberately omits the other advanced passes. Keep the
+		// hidden backing widgets honest even when loading an older profile.
+		SetVitaUnsupportedGraphicsWidgets();
+#endif
 	}
 #endif
 	////////////////////////////////
@@ -1443,6 +1517,12 @@ void cLuxMainMenu_Options::SetInputValues(cResourceVarsObject& aObj)
 	fSensitivity = aObj.GetVarFloat("GamepadLookSensitivity");
 	SetSliderValue(mpSGamepadLookSensitivity, fSensitivity, false, mfGamepadLookSensitivityMin, mfGamepadLookSensitivityMax);
 	SetGamepadLookSensitivityLabelString(fSensitivity);
+#endif
+#if defined(HPL2_VITA)
+	if(mpCBVitaLeanMode)
+		mpCBVitaLeanMode->SetSelectedItem(LuxVitaLeanModeToInt(
+			LuxVitaLeanModeFromInt(aObj.GetVarInt("VitaLeanMode",
+				eLuxVitaLeanMode_RearTouch))), false, false);
 #endif
 
 	////////////////////////////////
@@ -1620,6 +1700,11 @@ void cLuxMainMenu_Options::ApplyChanges()
 #if defined(__ANDROID__)
 		pCfgHdr->mbParallaxEnabled = androidSettings.mbParallaxEnabled;
 		pCfgHdr->mlParallaxQuality = androidSettings.mlParallaxQuality;
+#elif defined(HPL2_VITA)
+		const cLuxVitaGraphicsSettings vitaSettings =
+			LuxVitaMediumGraphicsSettings();
+		pCfgHdr->mbParallaxEnabled = vitaSettings.mbParallaxEnabled;
+		pCfgHdr->mlParallaxQuality = vitaSettings.mlParallaxQuality;
 #else
 		pCfgHdr->mbParallaxEnabled = (mpCBParallaxQuality->GetSelectedItem()==1);
 #endif
@@ -1638,13 +1723,24 @@ void cLuxMainMenu_Options::ApplyChanges()
 		pMatMgr->SetTextureFilter((eTextureFilter)pCfgHdr->mlTextureFilter);
 		
 		// Shadows
+#if defined(HPL2_VITA)
+		pCfgHdr->mbShadowsActive = vitaSettings.mbShadowsActive;
+		pCfgHdr->mlShadowQuality = vitaSettings.mlShadowQuality;
+		pCfgHdr->mlShadowRes = vitaSettings.mlShadowResolution;
+#else
 		pCfgHdr->mbShadowsActive = mpChBShadows->IsChecked();
 		pCfgHdr->mlShadowQuality = mpCBShadowQuality->GetSelectedItem();
 		pCfgHdr->mlShadowRes = mpCBShadowRes->GetSelectedItem();
+#endif
 
 		// Water
+#if defined(HPL2_VITA)
+		pCfgHdr->mbWorldReflection = vitaSettings.mbWorldReflection;
+		pCfgHdr->mbRefraction = vitaSettings.mbRefraction;
+#else
 		pCfgHdr->mbWorldReflection = mpChBWorldReflection->IsChecked();
 		pCfgHdr->mbRefraction = mpChBRefraction->IsChecked();
+#endif
 
 		//Update the viewport stuff
 		gpBase->mpMapHandler->UpdateViewportRenderProperties();
@@ -1653,7 +1749,11 @@ void cLuxMainMenu_Options::ApplyChanges()
 		// Smoothing
 		{
 			//Enabled
+#if defined(HPL2_VITA)
+			pCfgHdr->mbEdgeSmooth = vitaSettings.mbEdgeSmooth;
+#else
 			pCfgHdr->mbEdgeSmooth = mpChEdgeSmooth->IsChecked();
+#endif
 		}
 
 		/////////////////////
@@ -1662,6 +1762,18 @@ void cLuxMainMenu_Options::ApplyChanges()
 			cLuxMapHandler* pMapHdlr = gpBase->mpMapHandler;
 			cLuxPostEffectHandler *pPostEffects = gpBase->mpPostEffectHandler;
 
+#if defined(HPL2_VITA)
+			if(pMapHdlr->GetPostEffect_Bloom())
+				pMapHdlr->GetPostEffect_Bloom()->SetDisabled(true);
+			if(pMapHdlr->GetPostEffect_ImageTrail())
+				pMapHdlr->GetPostEffect_ImageTrail()->SetDisabled(true);
+			if(pMapHdlr->GetPostEffect_Sepia())
+				pMapHdlr->GetPostEffect_Sepia()->SetDisabled(true);
+			if(pMapHdlr->GetPostEffect_RadialBlur())
+				pMapHdlr->GetPostEffect_RadialBlur()->SetDisabled(true);
+			if(pPostEffects->GetInsanity())
+				pPostEffects->GetInsanity()->SetDisabled(true);
+#else
 			// Bloom
 			pMapHdlr->GetPostEffect_Bloom()->SetDisabled(mpChBBloom->IsChecked()==false);
 			// ImageTrail
@@ -1672,12 +1784,19 @@ void cLuxMainMenu_Options::ApplyChanges()
 			pMapHdlr->GetPostEffect_RadialBlur()->SetDisabled(mpChBRadialBlur->IsChecked()==false);
 			//Insanity
 			pPostEffects->GetInsanity()->SetDisabled(mpChBInsanity->IsChecked()==false);
+#endif
 		}
 
 		// SSAO
+#if defined(HPL2_VITA)
+		pCfgHdr->mbSSAOActive = vitaSettings.mbSSAOActive;
+		pCfgHdr->mlSSAOSamples = vitaSettings.mlSSAOSamples;
+		pCfgHdr->mlSSAOResolution = vitaSettings.mlSSAOResolution;
+#else
 		pCfgHdr->mbSSAOActive = mpChBSSAO->IsChecked();
 		pCfgHdr->mlSSAOSamples = GetSSAOSamplesFromIndex(mpCBSSAOSamples->GetSelectedItem());
 		pCfgHdr->mlSSAOResolution = mpCBSSAOResolution->GetSelectedItem();
+#endif
 #if defined(__ANDROID__)
 		// These settings are initialized before renderer data is allocated, so the
 		// preset is explicitly restart-requiring. Persist the complete policy now;
@@ -1699,6 +1818,32 @@ void cLuxMainMenu_Options::ApplyChanges()
 		gpBase->mpMainConfig->SetBool("Graphics", "OcclusionTestLights", false);
 		pCfgHdr->mbOcclusionTestLights = false;
 		pCfgHdr->mbForceShaderModel3And4Off = false;
+#elif defined(HPL2_VITA)
+		// These are backend invariants for the direct-to-display Vita path, not
+		// user quality choices. Persist them again whenever Options is applied so
+		// an imported desktop config cannot resurrect unsupported passes.
+		gpBase->mpMainConfig->SetBool("Graphics", "OcclusionTestLights",
+			vitaSettings.mbOcclusionTestLights);
+		gpBase->mpMainConfig->SetBool("Graphics", "DynamicResolutionEnabled",
+			vitaSettings.mbDynamicResolutionEnabled);
+		gpBase->mpMainConfig->SetFloat("Graphics", "RenderScale",
+			vitaSettings.mfRenderScale);
+		gpBase->mpMainConfig->SetFloat("Graphics",
+			"DynamicResolutionMinimumScale",
+			vitaSettings.mfDynamicResolutionMinimumScale);
+		gpBase->mpMainConfig->SetFloat("Graphics",
+			"DynamicResolutionMaximumScale",
+			vitaSettings.mfDynamicResolutionMaximumScale);
+		gpBase->mpMainConfig->SetFloat("Graphics",
+			"DynamicResolutionTargetFPS",
+			vitaSettings.mfDynamicResolutionTargetFPS);
+		gpBase->mpMainConfig->SetInt("Graphics", "GBufferType",
+			vitaSettings.mlGBufferType);
+		gpBase->mpMainConfig->SetInt("Graphics", "NumOfGBufferTextures",
+			vitaSettings.mlNumGBufferTextures);
+		pCfgHdr->mbOcclusionTestLights =
+			vitaSettings.mbOcclusionTestLights;
+		pCfgHdr->mbForceShaderModel3And4Off = true;
 #endif
 	}
 	
@@ -1713,6 +1858,11 @@ void cLuxMainMenu_Options::ApplyChanges()
 #ifdef USE_GAMEPAD
 	gpBase->mpInputHandler->SetGamepadLookSensitivity(GetGamepadLookSensitivity());
 	gpBase->mpInputHandler->SetInvertGamepadLook(mpChBGamepadInvertLook->IsChecked());
+#endif
+#if defined(HPL2_VITA)
+	if(mpCBVitaLeanMode)
+		gpBase->mpInputHandler->SetVitaLeanMode(LuxVitaLeanModeFromInt(
+			mpCBVitaLeanMode->GetSelectedItem()));
 #endif
 
 	/*
@@ -2018,6 +2168,10 @@ void cLuxMainMenu_Options::DumpInitialValues(cResourceVarsObject &aObj)
 	aObj.AddVarBool("GamepadInvertLook", gpBase->mpInputHandler->GetInvertGamepadLook());
 	aObj.AddVarFloat("GamepadLookSensitivity", gpBase->mpInputHandler->GetGamepadLookSensitivity());
 #endif
+#if defined(HPL2_VITA)
+	aObj.AddVarInt("VitaLeanMode", LuxVitaLeanModeToInt(
+		gpBase->mpInputHandler->GetVitaLeanMode()));
+#endif
 
 	////////////////////////////////
 	// Sound
@@ -2124,6 +2278,12 @@ void cLuxMainMenu_Options::DumpCurrentValues(cResourceVarsObject &aObj)
 #ifdef USE_GAMEPAD
 	aObj.AddVarBool("GamepadInvertLook", mpChBGamepadInvertLook->IsChecked());
 	aObj.AddVarFloat("GamepadLookSensitivity", GetGamepadLookSensitivity());
+#endif
+#if defined(HPL2_VITA)
+	aObj.AddVarInt("VitaLeanMode", LuxVitaLeanModeToInt(
+		mpCBVitaLeanMode ?
+			LuxVitaLeanModeFromInt(mpCBVitaLeanMode->GetSelectedItem()) :
+			gpBase->mpInputHandler->GetVitaLeanMode()));
 #endif
 
 	////////////////////////////////
@@ -2415,6 +2575,11 @@ bool cLuxMainMenu_Options::PressCancel(iWidget* apWidget, const cGuiMessageData&
 	gpBase->mpInputHandler->SetMouseSensitivity(mInitialValues.GetVarFloat("MouseSensitivity"));
 #ifdef USE_GAMEPAD
 	gpBase->mpInputHandler->SetGamepadLookSensitivity(mInitialValues.GetVarFloat("GamepadLookSensitivity"));
+#endif
+#if defined(HPL2_VITA)
+	gpBase->mpInputHandler->SetVitaLeanMode(LuxVitaLeanModeFromInt(
+		mInitialValues.GetVarInt("VitaLeanMode",
+			eLuxVitaLeanMode_RearTouch)));
 #endif
 	gpBase->mpEngine->GetSound()->GetLowLevel()->SetVolume(mInitialValues.GetVarFloat("SoundVolume"));
 

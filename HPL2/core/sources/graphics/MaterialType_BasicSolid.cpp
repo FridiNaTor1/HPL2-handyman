@@ -453,6 +453,18 @@ namespace hpl {
 	
 	iGpuProgram* cMaterialType_SolidDiffuse::GetGpuProgram(cMaterial *apMaterial, eMaterialRenderMode aRenderMode, char alSkeleton)
 	{
+		#if defined(HPL2_VITA)
+		// Vita's main renderer owns its single-target forward programs.  Do not
+		// lazily compile the desktop solid-material variants here: their diffuse
+		// fragment shader writes three or four G-buffer outputs, while vitaGL
+		// exposes exactly one.  The renderer reads the material textures and
+		// variables directly, and also performs alpha cutout/dissolve coverage.
+		(void)apMaterial;
+		(void)aRenderMode;
+		(void)alSkeleton;
+		return NULL;
+		#endif
+
 		cMaterialType_SolidDiffuse_Vars *pVars = (cMaterialType_SolidDiffuse_Vars*)apMaterial->GetVars();
 
 		////////////////////////////

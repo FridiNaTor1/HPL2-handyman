@@ -21,6 +21,16 @@ dependencies/
 
 build/
 /build-*/
+/generated/
+
+# Local regression runs and emulator/build evidence. Test source stays in the
+# repository; machine-specific output from running it does not.
+/.local-tests/
+/test-output/
+/test-results/
+*.test.log
+*.test.xml
+.pytest_cache/
 amnesia/src/android/.deps/
 amnesia/src/android/.gradle/
 amnesia/src/android/.kotlin/

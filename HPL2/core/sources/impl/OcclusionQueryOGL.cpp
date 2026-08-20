@@ -20,7 +20,11 @@
 #include "impl/OcclusionQueryOGL.h"
 #include "impl/LowLevelGraphicsSDL.h"
 
+#ifdef HPL2_VITA
+#include "impl/VitaGLCompat.h"
+#else
 #include <GL/glew.h>
+#endif
 
 
 namespace hpl {
@@ -79,12 +83,16 @@ namespace hpl {
 		;
 
 		//if it is not a query, there are no samples to get!
+#ifndef HPL2_VITA
+		// vitaGL creates/deletes query IDs but does not expose glIsQuery. The ID
+		// here is owned by this object and remains valid until its destructor.
 		if(glIsQuery(mlQueryId) == GL_FALSE)
 		{
 			mbResultsAreFetched = true;
 			mlLastSampleCount =0;
 			return true;
 		}
+#endif
 
 		GLint lAvailable=0;
 		glGetQueryObjectivARB(mlQueryId,GL_QUERY_RESULT_AVAILABLE_ARB,&lAvailable);

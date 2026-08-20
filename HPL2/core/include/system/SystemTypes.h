@@ -66,6 +66,7 @@ namespace hpl {
 		ePlatform_Linux,
 		ePlatform_Mac,
 		ePlatform_Android,
+		ePlatform_Vita,
 
 		ePlatform_LastEnum
 	};

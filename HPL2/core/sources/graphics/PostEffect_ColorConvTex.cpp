@@ -52,6 +52,11 @@ namespace hpl {
 	
 	cPostEffectType_ColorConvTex::cPostEffectType_ColorConvTex(cGraphics *apGraphics, cResources *apResources) : iPostEffectType("ColorConvTex",apGraphics,apResources)
 	{
+		mpProgram[0] = NULL;
+		mpProgram[1] = NULL;
+#ifdef HPL2_VITA
+		return;
+#endif
 		///////////////////////////
 		// Load programs
 		for(int i=0; i<2; ++i)
@@ -102,6 +107,9 @@ namespace hpl {
 		mpSpecificType = static_cast<cPostEffectType_ColorConvTex*>(mpType);
 
 		mpColorConvTex = NULL;
+#ifdef HPL2_VITA
+		SetDisabled(true);
+#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -115,6 +123,9 @@ namespace hpl {
 
 	void cPostEffect_ColorConvTex::OnSetParams()
 	{
+#ifdef HPL2_VITA
+		return;
+#endif
 		if(mParams.msTextureFile == "") return;
 
 		if(mpColorConvTex)

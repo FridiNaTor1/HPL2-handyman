@@ -27,6 +27,9 @@
 #include <jni.h>
 #include <SDL_system.h>
 #endif
+#if defined(HPL2_VITA)
+#include "LuxVitaGraphicsPolicy.h"
+#endif
 
 #include "LuxInputHandler.h"
 
@@ -232,6 +235,74 @@ namespace
 		// backend safety policy, not a quality tier, so no preset may re-enable it.
 		apConfig->SetBool("Graphics", "OcclusionTestLights", false);
 		apConfig->SetBool("Graphics", "ForceShaderModel3And4Off", false);
+	}
+}
+#endif
+
+#if defined(HPL2_VITA)
+namespace
+{
+	void LuxApplyVitaMediumGraphicsSettings(cConfigFile* apConfig)
+	{
+		const cLuxVitaGraphicsSettings settings =
+			LuxVitaMediumGraphicsSettings();
+
+		apConfig->SetInt("Graphics", "VitaGraphicsPreset", 1);
+		apConfig->SetInt("Graphics", "TextureQuality",
+			settings.mlTextureQuality);
+		apConfig->SetInt("Graphics", "TextureFilter",
+			settings.mlTextureFilter);
+		apConfig->SetFloat("Graphics", "TextureAnisotropy",
+			settings.mfTextureAnisotropy);
+		apConfig->SetBool("Graphics", "ShadowsActive",
+			settings.mbShadowsActive);
+		apConfig->SetInt("Graphics", "ShadowQuality",
+			settings.mlShadowQuality);
+		apConfig->SetInt("Graphics", "ShadowResolution",
+			settings.mlShadowResolution);
+		apConfig->SetBool("Graphics", "WorldReflection",
+			settings.mbWorldReflection);
+		apConfig->SetBool("Graphics", "Refraction", settings.mbRefraction);
+		apConfig->SetBool("Graphics", "ParallaxEnabled",
+			settings.mbParallaxEnabled);
+		apConfig->SetInt("Graphics", "ParallaxQuality",
+			settings.mlParallaxQuality);
+		apConfig->SetBool("Graphics", "EdgeSmooth", settings.mbEdgeSmooth);
+		apConfig->SetBool("Graphics", "SSAOActive", settings.mbSSAOActive);
+		apConfig->SetInt("Graphics", "SSAOSamples", settings.mlSSAOSamples);
+		apConfig->SetInt("Graphics", "SSAOResolution",
+			settings.mlSSAOResolution);
+		apConfig->SetBool("Graphics", "PostEffectBloom",
+			settings.mbPostEffectBloom);
+		apConfig->SetBool("Graphics", "PostEffectImageTrail",
+			settings.mbPostEffectImageTrail);
+		apConfig->SetBool("Graphics", "PostEffectSepia",
+			settings.mbPostEffectSepia);
+		apConfig->SetBool("Graphics", "PostEffectRadialBlur",
+			settings.mbPostEffectRadialBlur);
+		apConfig->SetBool("Graphics", "PostEffectInsanity",
+			settings.mbPostEffectInsanity);
+		apConfig->SetFloat("Graphics", "PostEffectImageTrailAmountScale",
+			settings.mfPostEffectImageTrailAmountScale);
+		apConfig->SetBool("Graphics", "OcclusionTestLights",
+			settings.mbOcclusionTestLights);
+		apConfig->SetInt("Graphics", "GBufferType", settings.mlGBufferType);
+		apConfig->SetInt("Graphics", "NumOfGBufferTextures",
+			settings.mlNumGBufferTextures);
+		apConfig->SetBool("Graphics", "DynamicResolutionEnabled",
+			settings.mbDynamicResolutionEnabled);
+		apConfig->SetFloat("Graphics", "RenderScale", settings.mfRenderScale);
+		apConfig->SetFloat("Graphics", "DynamicResolutionMinimumScale",
+			settings.mfDynamicResolutionMinimumScale);
+		apConfig->SetFloat("Graphics", "DynamicResolutionMaximumScale",
+			settings.mfDynamicResolutionMaximumScale);
+		apConfig->SetFloat("Graphics", "DynamicResolutionTargetFPS",
+			settings.mfDynamicResolutionTargetFPS);
+
+		// VitaGL is a GLSL 1.20-class backend and has no MRT path. The
+		// diagnostic/forward renderers must never compile SM3/SM4-only material
+		// variants or enable synchronous visibility queries.
+		apConfig->SetBool("Graphics", "ForceShaderModel3And4Off", true);
 	}
 }
 #endif
@@ -1270,8 +1341,23 @@ bool cLuxBase::InitApp()
 
 	/////////////////////////
 	//Set up log file locations
+#if defined(HPL2_VITA)
+	// Keep Vita diagnostics outside both the read-only-style retail tree and the
+	// normal save/profile folder so a failed boot can be copied as one bounded
+	// directory with VitaShell. The platform entry point selects the same files
+	// before InitApp so missing retail data is logged too; this repeats the path
+	// after the personal directory has been created.
+	const tWString sVitaDebugPath =
+		sPersonalDir + PERSONAL_RELATIVEROOT PERSONAL_RELATIVEGAME_PARENT +
+		_W("debug/");
+	if(cPlatform::FolderExists(sVitaDebugPath) == false)
+		cPlatform::CreateFolder(sVitaDebugPath);
+	SetLogFile(sVitaDebugPath + _W("hpl.log"));
+	SetUpdateLogFile(sVitaDebugPath + _W("hpl_update.log"));
+#else
 	SetLogFile(msBaseSavePath + _W("hpl.log"));
 	SetUpdateLogFile(msBaseSavePath + _W("hpl_update.log"));
+#endif
 
 	return true;
 }
@@ -1291,6 +1377,15 @@ bool cLuxBase::CheckFeatureSupport()
 			return false;
 		}
 
+#if defined(HPL2_VITA)
+		// VitaGL exposes one color output. The Vita main renderer is explicitly
+		// forward/single-target, so applying the desktop deferred-renderer MRT
+		// requirement here would reject a valid device before reaching the menu.
+		// Keep the capability exception isolated to this platform; the desktop and
+		// Android deferred backends retain their original validation below.
+		Log(" Vita graphics capabilities: single-target renderer; deferred MRT "
+			"validation skipped.\n");
+#else
 		if(pLowLevelGfx->GetCaps(eGraphicCaps_MaxDrawBuffers)<4)
 		{
 			msErrorMessage = _W("Not enough drawbuffers supported! Make sure your graphic card drivers are up to date!\n");
@@ -1302,6 +1397,7 @@ bool cLuxBase::CheckFeatureSupport()
 			msErrorMessage = _W("Packed Depth and Stencil not supported! Make sure your graphic card drivers are up to date!\n");
 			return false;
 		}
+#endif
 	}
 	
 	return true;
@@ -1482,6 +1578,35 @@ bool cLuxBase::InitMainConfig()
 		lAndroidGraphicsPresetAutoVersion);
 #endif
 
+#if defined(HPL2_VITA)
+	// The handheld has one fixed native display mode. Keep this independent of
+	// the one-time quality migration so a copied desktop config cannot request a
+	// zero-sized or unsupported window after the user has customized graphics.
+	mpMainConfig->SetInt("Screen", "Width", 960);
+	mpMainConfig->SetInt("Screen", "Height", 544);
+	mpMainConfig->SetInt("Screen", "Display", 0);
+	mpMainConfig->SetBool("Screen", "FullScreen", true);
+
+	int lVitaVisualDefaultsVersion = mpMainConfig->GetInt(
+		"Graphics", "VitaVisualDefaultsVersion", 0);
+	if(LuxVitaShouldApplyVisualDefaults(lVitaVisualDefaultsVersion))
+	{
+		LuxApplyVitaMediumGraphicsSettings(mpMainConfig);
+		// The limiter is a 60 FPS ceiling, not a promise that an early diagnostic
+		// renderer can reach it. It prevents an easy scene from wasting the Vita's
+		// thermal/power headroom once the forward renderer is tuned.
+		mpMainConfig->SetBool("Engine", "LimitFPS", true);
+		mpMainConfig->SetBool("Screen", "Vsync", true);
+		mpMainConfig->SetBool("Screen", "AdaptiveVsync", false);
+		lVitaVisualDefaultsVersion = LuxVitaVisualDefaultsVersion();
+		Log(" Vita graphics preset: %s (one-time defaults version %d, "
+			"960x544, 60 FPS target).\n", LuxVitaGraphicsPresetName(),
+			lVitaVisualDefaultsVersion);
+	}
+	mpMainConfig->SetInt("Graphics", "VitaVisualDefaultsVersion",
+		lVitaVisualDefaultsVersion);
+#endif
+
 	//Load some basic variables
 	mbSaveConfigAtExit = mpMainConfig->GetBool("Main","SaveConfig",true);
 	mbExitMenuDirectly  = mpMainConfig->GetBool("Main","ExitMenuDirectly",false);
@@ -1491,7 +1616,15 @@ bool cLuxBase::InitMainConfig()
 	mbShowPreMenu = mpMainConfig->GetBool("Main", "ShowPreMenu", true);
 	mbShowMenu = mpMainConfig->GetBool("Main", "ShowMenu",true);
 
+#if defined(HPL2_VITA)
+	// The ordinary hpl.log is flushed often enough for hardware bring-up. The
+	// separate per-update stream is too expensive for the Vita and can otherwise
+	// be enabled accidentally by a copied desktop config or missing setting.
+	mpMainConfig->SetBool("Main", "UpdateLogActive", false);
+	SetUpdateLogActive(false);
+#else
 	SetUpdateLogActive(mpMainConfig->GetBool("Main","UpdateLogActive", true));
+#endif
 	
 	////////////////////////////////////
 	// Load the game config file

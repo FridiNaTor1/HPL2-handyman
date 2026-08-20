@@ -74,6 +74,236 @@ function(hpl2_patch_oalwrapper source_dir)
 		file(WRITE "${logger_source}" "${logger_contents}")
 	endif()
 
+	# Vita newlib does not implement the usual NULL-destination sizing form of
+	# mbstowcs/wcstombs: with a non-zero count it writes through the NULL pointer.
+	# OALWrapper invokes these helpers from a static logger initializer, before
+	# hplMain. Use a locale-free UTF-8 codec on Vita so both engine-created wide
+	# paths and SDL/narrow paths remain valid without consulting libc.
+	set(helper_source "${source_dir}/sources/OAL_Helper.cpp")
+	if(NOT EXISTS "${helper_source}")
+		message(FATAL_ERROR "OALWrapper source is missing: ${helper_source}")
+	endif()
+	file(READ "${helper_source}" helper_contents)
+	string(SHA256 helper_original_hash "${helper_contents}")
+	set(helper_old_conversions [=[string WString2String(const wstring& asWString)
+{
+		string sTemp;
+		size_t needed = wcstombs(NULL,&asWString[0],asWString.length());
+		sTemp.resize(needed);
+		wcstombs(&sTemp[0],&asWString[0],asWString.length());
+		return sTemp;
+}
+
+wstring String2WString(const string& asString)
+{
+		wstring wsTemp;
+		size_t needed = mbstowcs(NULL,&asString[0],asString.length());
+		wsTemp.resize(needed);
+		mbstowcs(&wsTemp[0],&asString[0],asString.length());
+		return wsTemp;
+}]=])
+	# This was emitted by the first Vita preview patch. Accept it as an input so
+	# reconfiguring that build tree upgrades it deterministically to the proper
+	# UTF-8 codec below.
+	set(helper_interim_conversions [=[string WString2String(const wstring& asWString)
+{
+#if defined(HPL2_VITA)
+	string sTemp;
+	sTemp.reserve(asWString.size());
+	for(size_t i = 0; i < asWString.size(); ++i)
+		sTemp.push_back(static_cast<char>(static_cast<unsigned char>(asWString[i])));
+	return sTemp;
+#else
+	string sTemp;
+	size_t needed = wcstombs(NULL,&asWString[0],asWString.length());
+	sTemp.resize(needed);
+	wcstombs(&sTemp[0],&asWString[0],asWString.length());
+	return sTemp;
+#endif
+}
+
+wstring String2WString(const string& asString)
+{
+#if defined(HPL2_VITA)
+	wstring wsTemp;
+	wsTemp.reserve(asString.size());
+	for(size_t i = 0; i < asString.size(); ++i)
+		wsTemp.push_back(static_cast<unsigned char>(asString[i]));
+	return wsTemp;
+#else
+	wstring wsTemp;
+	size_t needed = mbstowcs(NULL,&asString[0],asString.length());
+	wsTemp.resize(needed);
+	mbstowcs(&wsTemp[0],&asString[0],asString.length());
+	return wsTemp;
+#endif
+}]=])
+	set(helper_new_conversions [=[string WString2String(const wstring& asWString)
+{
+#if defined(HPL2_VITA) || defined(__vita__)
+	string sTemp;
+	sTemp.reserve(asWString.size());
+	for(size_t i = 0; i < asWString.size(); ++i)
+	{
+		unsigned int lCodePoint = static_cast<unsigned int>(asWString[i]);
+		if(lCodePoint > 0x10ffff ||
+		   (lCodePoint >= 0xd800 && lCodePoint <= 0xdfff))
+			lCodePoint = 0xfffd;
+
+		if(lCodePoint <= 0x7f)
+		{
+			sTemp.push_back(static_cast<char>(lCodePoint));
+		}
+		else if(lCodePoint <= 0x7ff)
+		{
+			sTemp.push_back(static_cast<char>(0xc0 | (lCodePoint >> 6)));
+			sTemp.push_back(static_cast<char>(0x80 | (lCodePoint & 0x3f)));
+		}
+		else if(lCodePoint <= 0xffff)
+		{
+			sTemp.push_back(static_cast<char>(0xe0 | (lCodePoint >> 12)));
+			sTemp.push_back(static_cast<char>(0x80 | ((lCodePoint >> 6) & 0x3f)));
+			sTemp.push_back(static_cast<char>(0x80 | (lCodePoint & 0x3f)));
+		}
+		else
+		{
+			sTemp.push_back(static_cast<char>(0xf0 | (lCodePoint >> 18)));
+			sTemp.push_back(static_cast<char>(0x80 | ((lCodePoint >> 12) & 0x3f)));
+			sTemp.push_back(static_cast<char>(0x80 | ((lCodePoint >> 6) & 0x3f)));
+			sTemp.push_back(static_cast<char>(0x80 | (lCodePoint & 0x3f)));
+		}
+	}
+	return sTemp;
+#else
+	string sTemp;
+	size_t needed = wcstombs(NULL,&asWString[0],asWString.length());
+	sTemp.resize(needed);
+	wcstombs(&sTemp[0],&asWString[0],asWString.length());
+	return sTemp;
+#endif
+}
+
+wstring String2WString(const string& asString)
+{
+#if defined(HPL2_VITA) || defined(__vita__)
+	wstring wsTemp;
+	wsTemp.reserve(asString.size());
+	const unsigned char* pBytes =
+		reinterpret_cast<const unsigned char*>(asString.data());
+	const size_t lSize = asString.size();
+	size_t lPos = 0;
+	while(lPos < lSize)
+	{
+		const unsigned char lLead = pBytes[lPos];
+		unsigned int lCodePoint = 0;
+		size_t lLength = 0;
+		unsigned int lMinimum = 0;
+
+		if(lLead <= 0x7f)
+		{
+			lCodePoint = lLead;
+			lLength = 1;
+		}
+		else if(lLead >= 0xc0 && lLead <= 0xdf)
+		{
+			lCodePoint = lLead & 0x1f;
+			lLength = 2;
+			lMinimum = 0x80;
+		}
+		else if(lLead >= 0xe0 && lLead <= 0xef)
+		{
+			lCodePoint = lLead & 0x0f;
+			lLength = 3;
+			lMinimum = 0x800;
+		}
+		else if(lLead >= 0xf0 && lLead <= 0xf7)
+		{
+			lCodePoint = lLead & 0x07;
+			lLength = 4;
+			lMinimum = 0x10000;
+		}
+		else
+		{
+			wsTemp.push_back(static_cast<wchar_t>(0xfffd));
+			++lPos;
+			continue;
+		}
+
+		if(lPos + lLength > lSize)
+		{
+			wsTemp.push_back(static_cast<wchar_t>(0xfffd));
+			++lPos;
+			continue;
+		}
+
+		bool bValid = true;
+		for(size_t i = 1; i < lLength; ++i)
+		{
+			if((pBytes[lPos + i] & 0xc0) != 0x80)
+			{
+				bValid = false;
+				break;
+			}
+			lCodePoint = (lCodePoint << 6) | (pBytes[lPos + i] & 0x3f);
+		}
+
+		if(!bValid)
+		{
+			wsTemp.push_back(static_cast<wchar_t>(0xfffd));
+			++lPos;
+			continue;
+		}
+
+		if(lCodePoint < lMinimum || lCodePoint > 0x10ffff ||
+		   (lCodePoint >= 0xd800 && lCodePoint <= 0xdfff))
+			lCodePoint = 0xfffd;
+		wsTemp.push_back(static_cast<wchar_t>(lCodePoint));
+		lPos += lLength;
+	}
+	return wsTemp;
+#else
+	wstring wsTemp;
+	size_t needed = mbstowcs(NULL,&asString[0],asString.length());
+	wsTemp.resize(needed);
+	mbstowcs(&wsTemp[0],&asString[0],asString.length());
+	return wsTemp;
+#endif
+}]=])
+	string(FIND "${helper_contents}" "${helper_new_conversions}"
+		helper_conversions_patched)
+	if(helper_conversions_patched EQUAL -1)
+		set(helper_conversions_old -1)
+		set(helper_conversions_interim -1)
+		string(FIND "${helper_contents}" "${helper_interim_conversions}"
+			helper_conversions_interim)
+		if(NOT helper_conversions_interim EQUAL -1)
+			set(helper_replaced_conversions "${helper_interim_conversions}")
+		else()
+			string(FIND "${helper_contents}" "${helper_old_conversions}"
+				helper_conversions_old)
+			set(helper_replaced_conversions "${helper_old_conversions}")
+		endif()
+		if(helper_conversions_interim EQUAL -1 AND
+		   helper_conversions_old EQUAL -1)
+			message(FATAL_ERROR "Unexpected OAL_Helper.cpp string conversions")
+		endif()
+		string(REPLACE "${helper_replaced_conversions}" "${helper_new_conversions}"
+			helper_contents "${helper_contents}")
+	endif()
+	string(SHA256 helper_patched_hash "${helper_contents}")
+	if(NOT helper_original_hash STREQUAL helper_patched_hash)
+		file(WRITE "${helper_source}" "${helper_contents}")
+	endif()
+	string(FIND "${helper_contents}"
+		"lCodePoint > 0x10ffff"
+		helper_wide_conversion)
+	string(FIND "${helper_contents}"
+		"reinterpret_cast<const unsigned char*>(asString.data())"
+		helper_narrow_conversion)
+	if(helper_wide_conversion EQUAL -1 OR helper_narrow_conversion EQUAL -1)
+		message(FATAL_ERROR "OALWrapper Vita conversion patch validation failed")
+	endif()
+
     # The legacy wrapper stores EFX entry points in global function-pointer
     # objects named exactly like the OpenAL API. Static OpenAL Soft exports the
     # real functions, so those object names collide at link time. Rename only

@@ -909,12 +909,38 @@ namespace hpl {
 
 	void cBinaryBuffer::AddData(const void *apData, size_t alSize)
 	{
+		if(alSize > ((size_t)-1) - mlDataPos)
+		{
+			FatalError("Binary buffer size overflow while appending %lu bytes.\n",
+				(unsigned long)alSize);
+		}
+
 		///////////////////////////////////////
 		//Check if data needs to be increased, if double and add size
 		if(mlDataPos + alSize > mlReservedDataSize)
 		{
-			size_t lNewDataSize = mlDataSize*2 + alSize;
-			mpData = (char*)hplRealloc(mpData, lNewDataSize);
+			const size_t lRequiredDataSize = mlDataPos + alSize;
+			size_t lNewDataSize = lRequiredDataSize;
+			if(mlDataSize <= (((size_t)-1) - alSize) / 2)
+			{
+				const size_t lGrownDataSize = mlDataSize * 2 + alSize;
+				if(lGrownDataSize > lNewDataSize)
+					lNewDataSize = lGrownDataSize;
+			}
+
+			// realloc leaves the original allocation valid on failure.  Keep that
+			// pointer until success so an allocation failure can never become a
+			// NULL-plus-offset memcpy (the old code did exactly that on Vita).
+			char *pNewData = (char*)hplRealloc(mpData, lNewDataSize);
+			if(pNewData == NULL)
+			{
+				FatalError("Out of memory growing a binary buffer from %lu to %lu "
+					"bytes (append %lu bytes).\n",
+					(unsigned long)mlReservedDataSize,
+					(unsigned long)lNewDataSize,
+					(unsigned long)alSize);
+			}
+			mpData = pNewData;
 			mlReservedDataSize = lNewDataSize;
 		}
 

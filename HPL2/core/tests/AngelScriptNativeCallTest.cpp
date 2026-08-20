@@ -81,6 +81,17 @@ int main()
 		return 1;
 	}
 	const char* pLibraryOptions = asGetLibraryOptions();
+	#if defined(HPL2_VITA)
+	if(pLibraryOptions == NULL ||
+		std::strstr(pLibraryOptions, "AS_PSVITA") == NULL)
+	{
+		std::fprintf(stderr,
+			"AngelScript did not select its Vita native ABI: %s\n",
+			pLibraryOptions != NULL ? pLibraryOptions : "<no options>");
+		pEngine->Release();
+		return 11;
+	}
+	#endif
 	if(pLibraryOptions == NULL ||
 		std::strstr(pLibraryOptions, "AS_MAX_PORTABILITY") != NULL)
 	{

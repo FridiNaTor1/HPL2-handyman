@@ -708,6 +708,15 @@ namespace hpl {
 #if (defined(__PPC__) || defined(__ppc__))
 		return;
 #endif
+		// Building a Newton/static-mesh cache temporarily keeps the complete
+		// loaded world and a second, geometrically-growing copy of its geometry in
+		// the newlib heap.  That peak does not fit reliably when changing maps on
+		// Vita.  The cache is only a load-time optimization: raw maps have already
+		// been fully compiled by this point, and compatible caches supplied from an
+		// off-device build can still be consumed by LoadCacheFile().
+#if defined(HPL2_VITA)
+		return;
+#endif
 		if(mbLoadedCache) return; //No need to save if cache was loaded!
 		// Retail data ships read-only Newton 2.00 caches and normally forces the
 		// engine to consume them without writing anything. Source-built Newton

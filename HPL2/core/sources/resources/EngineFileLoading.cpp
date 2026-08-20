@@ -233,12 +233,14 @@ namespace hpl {
 			pLightSpot->SetNearClipPlane(apElement->GetAttributeFloat("NearClipPlane", 0.1f));
 
 			//Spot fall off
+			#if !defined(HPL2_VITA)
 			tString sSpotFalloffMap = apElement->GetAttributeString("SpotFalloffMap");
 			if(sSpotFalloffMap != "")
 			{
 				iTexture *pFalloff = apResources->GetTextureManager()->Create1D(sSpotFalloffMap,true);
 				if(pFalloff) pLightSpot->SetSpotFalloffMap(pFalloff);
 			}
+			#endif
 		}
 		//////////////////////////
 		// Point Light
@@ -261,12 +263,14 @@ namespace hpl {
 		if(lightType == eLightType_Point || lightType == eLightType_Spot)
 		{
 			//Falloff
+			#if !defined(HPL2_VITA)
 			tString sFalloffMap = apElement->GetAttributeString("FalloffMap");
 			if(sFalloffMap != "")
 			{
 				iTexture *pFalloff = apResources->GetTextureManager()->Create1D(sFalloffMap,true);
 				if(pFalloff) pLight->SetFalloffMap(pFalloff);
 			}
+			#endif
 
 			//Gobo
 			tString sGobo = apElement->GetAttributeString("Gobo","");

@@ -23,6 +23,7 @@
 //----------------------------------------------
 
 #include "LuxBase.h"
+#include "LuxPlatformInputCapabilities.h"
 
 //----------------------------------------
 
@@ -49,7 +50,7 @@ public:
 	void StartJournalAddedMessage();
 	void AcknowledgeJournalEntry();
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	bool PointOverJournalNotification(const cVector2f& avHudPos) const;
 #endif
 
@@ -104,7 +105,7 @@ private:
 	bool mbQuestMessageActive;
 	float mfQuestMessageAlpha;
 	float mfQuestMessageTime;
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	bool mbJournalNotificationSoundPending;
 	bool mbJournalTouchLegacyMask;
 	cGuiGfxElement* mpJournalTouchBackgroundGfx;

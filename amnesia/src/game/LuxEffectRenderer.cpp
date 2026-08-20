@@ -50,6 +50,34 @@ cLuxEffectRenderer::cLuxEffectRenderer() : iLuxUpdateable("LuxEffectRenderer")
 	, mDynamicResolutionState(cRendererDeferred::GetRenderScale())
 #endif
 {
+	// The first Vita milestone deliberately uses the single-target diagnostic
+	// renderer while the MRT-dependent deferred path is replaced.  Its outline
+	// buffers share deferred depth/accumulation attachments, so constructing them
+	// against the diagnostic renderer would be an invalid down-cast.  Keep the
+	// public module alive (gameplay code queues highlights unconditionally), but
+	// make the deferred-only drawing path a safe no-op until the Vita renderer
+	// advertises equivalent attachments.
+#if defined(HPL2_VITA)
+	mpDeferredAccumBuffer = NULL;
+	mpFrameBufferColor = NULL;
+	mpOutlineColorTexture = NULL;
+	mpFlashProgram = NULL;
+	mpEnemyGlowProgram = NULL;
+	mpOutlineStencilProgram = NULL;
+	mpOutlineStencilAlphaProgram = NULL;
+	mlBlurSizeDiv = 4;
+	for(int i=0; i<2; ++i)
+	{
+		mpBlurProgram[i] = NULL;
+		mpBlurBuffer[i] = NULL;
+		mpBlurTexture[i] = NULL;
+		mpOutlineColorProgram[i] = NULL;
+	}
+	Reset();
+	Log(" Vita diagnostic renderer: deferred outline/flash effects disabled.\n");
+	return;
+#endif
+
 	/////////////////////////////
 	//Setup vars
 	cGraphics *pGraphics = gpBase->mpEngine->GetGraphics();
@@ -182,6 +210,9 @@ void cLuxEffectRenderer::Reset()
 
 void cLuxEffectRenderer::ReleaseScreenSizeResources()
 {
+#if defined(HPL2_VITA)
+	return;
+#endif
 	cGraphics *pGraphics = gpBase->mpEngine->GetGraphics();
 	if(mpFrameBufferColor)
 		pGraphics->DestroyFrameBuffer(mpFrameBufferColor);
@@ -198,6 +229,9 @@ void cLuxEffectRenderer::ReleaseScreenSizeResources()
 
 void cLuxEffectRenderer::OnScreenSizeChanged()
 {
+#if defined(HPL2_VITA)
+	return;
+#endif
 	// Make the refresh idempotent. A failed display request may fall back to a
 	// different drawable and therefore notify modules after they have already
 	// rebound once while recovering the old mode.
@@ -357,6 +391,10 @@ void cLuxEffectRenderer::RenderSolid(cRendererCallbackFunctions* apFunctions)
 
 void cLuxEffectRenderer::RenderTrans(cRendererCallbackFunctions* apFunctions)
 {
+#if defined(HPL2_VITA)
+	(void)apFunctions;
+	return;
+#endif
 #if defined(__ANDROID__)
 	if(apFunctions->GetSettings()->mbIsReflection == false)
 		mbDynamicResolutionWorldRendered = true;

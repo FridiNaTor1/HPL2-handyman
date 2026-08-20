@@ -65,6 +65,9 @@ private:
 #if defined(__ANDROID__)
 	void SetAndroidGraphicsPresetWidgets(int alPreset);
 #endif
+#if defined(HPL2_VITA)
+	void SetVitaUnsupportedGraphicsWidgets();
+#endif
 
 	void SetInputValues(cResourceVarsObject& pObj);
 
@@ -203,6 +206,9 @@ private:
 	cWidgetCheckBox *mpChBGamepadInvertLook;
 	cWidgetLabel	*mpLGamepadLookSensitivity;
 	cWidgetSlider	*mpSGamepadLookSensitivity;
+#endif
+#if defined(HPL2_VITA)
+	cWidgetComboBox *mpCBVitaLeanMode;
 #endif
 
 	cWidgetButton	*mpBKeyConfig;

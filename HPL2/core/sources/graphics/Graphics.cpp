@@ -54,6 +54,9 @@
 #include "graphics/RendererDeferred.h"
 #include "graphics/RendererWireFrame.h"
 #include "graphics/RendererSimple.h"
+#if defined(HPL2_VITA)
+#include "graphics/RendererVitaForward.h"
+#endif
 
 namespace hpl {
 
@@ -148,8 +151,13 @@ namespace hpl {
 		if(alHplSetupFlags & eHplSetup_Screen)
 		{
 			Log("Init lowlevel graphics: %dx%d disp:%d bpp:%d fs:%d ms:%d gpufmt:%d cap:'%s' pos:(%dx%d)\n",alWidth,alHeight,alDisplay,alBpp,abFullscreen,alMultisampling,aGpuProgramFormat, asWindowCaption.c_str(), avWindowPos.x,avWindowPos.y);
-			mpLowLevelGraphics->Init(alWidth,alHeight,alDisplay,alBpp,abFullscreen,alMultisampling,aGpuProgramFormat,asWindowCaption,
-									avWindowPos);
+			if(mpLowLevelGraphics->Init(alWidth,alHeight,alDisplay,alBpp,abFullscreen,
+				alMultisampling,aGpuProgramFormat,asWindowCaption,avWindowPos) == false)
+			{
+				Error("Low-level graphics initialization failed; renderer creation aborted.\n");
+				mbScreenIsSetup = false;
+				return false;
+			}
 			mbScreenIsSetup = true;
 			mCurrentVideoMode = cVideoMode(alDisplay,
 				mpLowLevelGraphics->GetScreenSizeInt(), alBpp, -1);
@@ -177,7 +185,13 @@ namespace hpl {
 
 			mvRenderers.resize(eRenderer_LastEnum, NULL);
 
+#ifdef HPL2_VITA
+			Log(" PS Vita renderer: single-target forward path (vitaGL has no "
+				"deferred MRT/glDrawBuffers).\n");
+			mvRenderers[eRenderer_Main] = hplNew(cRendererVitaForward, (this, apResources));
+#else
 			mvRenderers[eRenderer_Main] = hplNew(cRendererDeferred, (this, apResources));
+#endif
 			mvRenderers[eRenderer_WireFrame] = hplNew(cRendererWireFrame, (this, apResources));
 			mvRenderers[eRenderer_Simple] = hplNew(cRendererSimple, (this, apResources));
 

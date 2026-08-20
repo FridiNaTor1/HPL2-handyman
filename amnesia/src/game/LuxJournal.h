@@ -23,6 +23,7 @@
 //----------------------------------------------
 
 #include "LuxBase.h"
+#include "LuxPlatformInputCapabilities.h"
 
 //----------------------------------------
 
@@ -39,7 +40,7 @@ enum eLuxJournalState
 	eLuxJournalState_LastEnum,
 };
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 enum eLuxJournalUnreadType
 {
 	eLuxJournalUnread_None,
@@ -194,7 +195,7 @@ public:
 
 	void OpenLastReadText();
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	bool HasUnreadEntry() const { return mUnreadType != eLuxJournalUnread_None; }
 	bool OpenLatestUnreadEntry();
 #endif
@@ -232,7 +233,7 @@ private:
 	void CreateScreenTextures();
 	void DestroyBackground();
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	void SetLatestUnread(eLuxJournalUnreadType aType, int alCategory, int alEntry);
 	void AcknowledgeLatestUnread();
 	bool LatestUnreadMatches(eLuxJournalUnreadType aType,
@@ -333,6 +334,8 @@ private:
 
 #if defined(__ANDROID__)
 	cWidgetButton *mpTouchCloseButton;
+#endif
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	eLuxJournalUnreadType mUnreadType;
 	int mlUnreadCategory;
 	int mlUnreadEntry;

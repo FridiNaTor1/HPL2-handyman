@@ -39,8 +39,10 @@
 
 #include "LuxDebugHandler.h"
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 #include "LuxJournalTouchPolicy.h"
+#endif
+#if defined(__ANDROID__)
 #include "LuxTouchControls.h"
 #include "LuxTouchGameplayPolicy.h"
 
@@ -58,6 +60,45 @@ static bool LuxTouchStateHoldsInteraction(eLuxPlayerState aState)
 	default:
 		return false;
 	}
+}
+#endif
+
+#if defined(HPL2_VITA)
+#include "LuxVitaInput.h"
+
+#include <cstdio>
+
+static eLuxVitaInteractionClass LuxVitaGetInteractionClass(
+	eLuxPlayerState aState)
+{
+	switch(aState)
+	{
+	case eLuxPlayerState_InteractGrab:
+		return eLuxVitaInteractionClass_Grab;
+	case eLuxPlayerState_InteractPush:
+		return eLuxVitaInteractionClass_Push;
+	case eLuxPlayerState_InteractSwingDoor:
+		return eLuxVitaInteractionClass_SwingDoor;
+	case eLuxPlayerState_InteractLever:
+		return eLuxVitaInteractionClass_Lever;
+	case eLuxPlayerState_InteractWheel:
+		return eLuxVitaInteractionClass_Wheel;
+	case eLuxPlayerState_InteractSlide:
+		return eLuxVitaInteractionClass_Slide;
+	default:
+		return eLuxVitaInteractionClass_None;
+	}
+}
+
+static bool LuxVitaStateHoldsInteraction(eLuxPlayerState aState)
+{
+	return LuxVitaInteractionIsContinuous(
+		LuxVitaGetInteractionClass(aState));
+}
+
+static bool LuxVitaStateCanRotate(eLuxPlayerState aState)
+{
+	return LuxVitaInteractionCanRotate(LuxVitaGetInteractionClass(aState));
 }
 #endif
 
@@ -137,6 +178,56 @@ static cLuxAction gvLuxActions[] =
 	cLuxAction()
 };
 
+#if defined(HPL2_VITA) && defined(USE_GAMEPAD) && USE_SDL2
+// Runtime-selected production defaults. The static cross-platform table below
+// cannot express a model-dependent Vita/PSTV profile.
+static cLuxInput gvLuxVitaHandheldInputs[] =
+{
+	cLuxInput("GamepadButton", eGamepadButton_Back, eLuxAction_Inventory),
+	cLuxInput("GamepadButton", eGamepadButton_DpadRight, eLuxAction_QuestLog),
+	cLuxInput("GamepadButton", eGamepadButton_DpadLeft, eLuxAction_RecentText),
+	cLuxInput("GamepadAxis.Axis LeftY", eGamepadAxisRange_Negative, eLuxAction_Forward),
+	cLuxInput("GamepadAxis.Axis LeftY", eGamepadAxisRange_Positive, eLuxAction_Backward),
+	cLuxInput("GamepadAxis.Axis LeftX", eGamepadAxisRange_Positive, eLuxAction_Right),
+	cLuxInput("GamepadAxis.Axis LeftX", eGamepadAxisRange_Negative, eLuxAction_Left),
+	cLuxInput("GamepadButton", eGamepadButton_X, eLuxAction_Attack),
+	cLuxInput("GamepadButton", eGamepadButton_Y, eLuxAction_Lantern),
+	cLuxInput("GamepadButton", eGamepadButton_LeftShoulder, eLuxAction_Run),
+	cLuxInput("GamepadButton", eGamepadButton_B, eLuxAction_Crouch),
+	cLuxInput("GamepadButton", eGamepadButton_A, eLuxAction_Jump),
+	cLuxInput()
+};
+
+static cLuxInput gvLuxVitaTVInputs[] =
+{
+	cLuxInput("GamepadButton", eGamepadButton_Back, eLuxAction_Inventory),
+	cLuxInput("GamepadButton", eGamepadButton_Y, eLuxAction_Journal),
+	cLuxInput("GamepadButton", eGamepadButton_DpadRight, eLuxAction_QuestLog),
+	cLuxInput("GamepadButton", eGamepadButton_DpadLeft, eLuxAction_RecentText),
+	cLuxInput("GamepadButton", eGamepadButton_LeftStick, eLuxAction_CrosshairToggle),
+	cLuxInput("GamepadAxis.Axis LeftY", eGamepadAxisRange_Negative, eLuxAction_Forward),
+	cLuxInput("GamepadAxis.Axis LeftY", eGamepadAxisRange_Positive, eLuxAction_Backward),
+	cLuxInput("GamepadAxis.Axis LeftX", eGamepadAxisRange_Positive, eLuxAction_Right),
+	cLuxInput("GamepadAxis.Axis LeftX", eGamepadAxisRange_Negative, eLuxAction_Left),
+	cLuxInput("GamepadAxis.Axis RightTrigger", eGamepadAxisRange_Positive, eLuxAction_Lean),
+	cLuxInput("GamepadButton", eGamepadButton_LeftShoulder, eLuxAction_Attack),
+	cLuxInput("GamepadButton", eGamepadButton_RightShoulder, eLuxAction_Interact),
+	cLuxInput("GamepadButton", eGamepadButton_RightStick, eLuxAction_Rotate),
+	cLuxInput("GamepadButton", eGamepadButton_X, eLuxAction_Lantern),
+	cLuxInput("GamepadAxis.Axis LeftTrigger", eGamepadAxisRange_Positive, eLuxAction_Run),
+	cLuxInput("GamepadButton", eGamepadButton_B, eLuxAction_Crouch),
+	cLuxInput("GamepadButton", eGamepadButton_A, eLuxAction_Jump),
+	cLuxInput()
+};
+
+static cLuxInput* LuxVitaRuntimeDefaultInputs(
+	eLuxVitaModelClass aModelClass)
+{
+	return aModelClass == eLuxVitaModelClass_TV ?
+		gvLuxVitaTVInputs : gvLuxVitaHandheldInputs;
+}
+#endif
+
 //-----------------------------------------------------------------------
 
 // This is a list of all inputs, note that there can be several inputs per action!! (and this is the reason for having two arrays!!)
@@ -175,11 +266,13 @@ static cLuxInput gvLuxInputs[] =
 	cLuxInput("GamepadButton", eGamepadButton_B, eLuxAction_UISecondary),
 	cLuxInput("GamepadButton", eGamepadButton_LeftShoulder, eLuxAction_UIPrevPage),
 	cLuxInput("GamepadButton", eGamepadButton_RightShoulder, eLuxAction_UINextPage),
+#if !defined(HPL2_VITA)
 	cLuxInput("GamepadAxis.Axis LeftTrigger", eGamepadAxisRange_Positive, eLuxAction_UIPrevPage),
 	cLuxInput("GamepadAxis.Axis RightTrigger", eGamepadAxisRange_Positive, eLuxAction_UINextPage),
 
 	cLuxInput("GamepadButton", eGamepadButton_X, eLuxAction_UIDelete),
 	cLuxInput("GamepadButton", eGamepadButton_Y, eLuxAction_UIClear),
+#endif
 #else
 	cLuxInput("GamepadHat.Hat 0", eGamepadHatState_Up, eLuxAction_UIArrowUp),
 	cLuxInput("GamepadHat.Hat 0", eGamepadHatState_Down, eLuxAction_UIArrowDown),
@@ -271,6 +364,20 @@ static cLuxInput gvLuxInputs[] =
 	cLuxInput("GamepadAxis.Axis LeftX", eGamepadAxisRange_Negative, eLuxAction_Left),
 
 	cLuxInput("GamepadButton", eGamepadButton_A, eLuxAction_Jump),
+#if defined(HPL2_VITA)
+	// VitaSDK SDL semantics: Cross=A, Circle=B, Square=X, Triangle=Y.
+	cLuxInput("GamepadButton", eGamepadButton_B, eLuxAction_Crouch),
+	cLuxInput("GamepadButton", eGamepadButton_X, eLuxAction_Attack),
+	cLuxInput("GamepadButton", eGamepadButton_Y, eLuxAction_Lantern),
+	cLuxInput("GamepadButton", eGamepadButton_Back, eLuxAction_Inventory),
+	cLuxInput("GamepadButton", eGamepadButton_DpadRight, eLuxAction_QuestLog),
+	cLuxInput("GamepadButton", eGamepadButton_DpadLeft, eLuxAction_RecentText),
+	cLuxInput("GamepadButton", eGamepadButton_LeftShoulder, eLuxAction_Run),
+	cLuxInput("GamepadButton", eGamepadButton_Start, eLuxAction_Exit),
+
+	cLuxInput("GamepadButton", eGamepadButton_DpadUp, eLuxAction_ZoomOut),
+	cLuxInput("GamepadButton", eGamepadButton_DpadDown, eLuxAction_ZoomIn),
+#else
 	cLuxInput("GamepadButton", eGamepadButton_B, eLuxAction_Crouch),
 	cLuxInput("GamepadButton", eGamepadButton_X, eLuxAction_Lantern),
 	cLuxInput("GamepadButton", eGamepadButton_Y, eLuxAction_Journal),
@@ -287,6 +394,7 @@ static cLuxInput gvLuxInputs[] =
 
 	cLuxInput("GamepadButton", eGamepadButton_DpadUp, eLuxAction_ZoomOut),
 	cLuxInput("GamepadButton", eGamepadButton_DpadDown, eLuxAction_ZoomIn),
+#endif
 #else
 	cLuxInput("GamepadAxis.Axis 1", eGamepadAxisRange_Negative, eLuxAction_Forward),
 	cLuxInput("GamepadAxis.Axis 0", eGamepadAxisRange_Positive, eLuxAction_Right),
@@ -351,6 +459,11 @@ cLuxInputHandler::cLuxInputHandler() : iLuxUpdateable("LuxInputHandler")
 	mlMaxSmoothMousePos = gpBase->mpGameCfg->GetInt("Input","MaxSmoothMousePos",0);
 	mfPrevSmoothMousePosMul = gpBase->mpGameCfg->GetFloat("Input","PrevSmoothMousePosMul",0);
 
+#if defined(HPL2_VITA)
+	mpVitaInput = NULL;
+	mVitaModelClass = LuxVitaDetectModelClass();
+#endif
+
 #ifdef USE_GAMEPAD
 	////////////////////////////////////
 	// Set up gamepad
@@ -364,6 +477,16 @@ cLuxInputHandler::cLuxInputHandler() : iLuxUpdateable("LuxInputHandler")
 #if defined(__ANDROID__)
 	mpTouchControls = hplNew(cLuxTouchControls, ());
 	mpTouchControls->AddActionBindings(mpInput, true);
+#endif
+#if defined(HPL2_VITA)
+#ifdef USE_GAMEPAD
+	mpVitaInput = hplNew(cLuxVitaInput, (mpPad, mVitaModelClass));
+#else
+	mpVitaInput = hplNew(cLuxVitaInput, (NULL, mVitaModelClass));
+#endif
+	mpVitaInput->AddActionBindings(mpInput);
+#endif
+#if defined(LUX_HAS_TOUCH_UI)
 	mvLastTouchUiPos = 0;
 	mbHasTouchUiPos = false;
 #endif
@@ -377,6 +500,10 @@ cLuxInputHandler::cLuxInputHandler() : iLuxUpdateable("LuxInputHandler")
 	mpTouchControls->ChangeState(mState);
 	mpTouchControls->ArmNextInputPoll();
 #endif
+#if defined(HPL2_VITA)
+	mpVitaInput->ChangeState(mState);
+	mpVitaInput->ArmNextInputPoll();
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -385,6 +512,9 @@ cLuxInputHandler::~cLuxInputHandler()
 {
 #if defined(__ANDROID__)
 	hplDelete(mpTouchControls);
+#endif
+#if defined(HPL2_VITA)
+	hplDelete(mpVitaInput);
 #endif
 }
 
@@ -409,9 +539,25 @@ void cLuxInputHandler::LoadUserConfig()
 
 	mbGamepadLookInvert = gpBase->mpUserConfig->GetBool("Input", "InvertGamepadLook", false);
 #endif
+#if defined(HPL2_VITA)
+	SetVitaLeanMode(LuxVitaLeanModeFromInt(
+		gpBase->mpUserConfig->GetInt("Input", "VitaLeanMode",
+			eLuxVitaLeanMode_RearTouch)));
+	const int lVitaControlProfileVersion =
+		gpBase->mpUserKeyConfig->GetInt("Vita", "ControlProfileVersion", 0);
+	const eLuxVitaModelClass storedVitaModelClass =
+		LuxVitaModelClassFromStoredInt(gpBase->mpUserKeyConfig->GetInt(
+			"Vita", "ModelClass", eLuxVitaModelClass_Invalid));
+	const bool bMigrateVitaControlProfile =
+		LuxVitaShouldMigrateControlProfile(lVitaControlProfileVersion,
+			storedVitaModelClass, mVitaModelClass);
+	bool bVitaMigrationBindingsValid = true;
+#endif
 
 
+#if !defined(HPL2_VITA)
 	tString sSep = ".";
+#endif
 	///////////////////////////////////////////////////////////
 	// Load user key config, clear configurable keys first
 	for(int i=0;gvLuxActions[i].msName!="";++i)
@@ -422,6 +568,30 @@ void cLuxInputHandler::LoadUserConfig()
 
 		cAction* pAction = mpInput->GetAction(pLuxAction->mlId);
 		pAction->ClearSubActions();
+
+#if defined(HPL2_VITA)
+		if(bMigrateVitaControlProfile)
+		{
+			const cLuxVitaProductionActionBinding* pBinding =
+				LuxVitaFindProductionActionBinding(mVitaModelClass,
+					pAction->GetName().c_str());
+			if(pBinding == NULL)
+			{
+				bVitaMigrationBindingsValid = false;
+				continue;
+			}
+
+			if(pBinding->mpPrimary[0] != '\0' &&
+				!CreateSubActionFromInputString(pAction,
+					pBinding->mpPrimary))
+				bVitaMigrationBindingsValid = false;
+			if(pBinding->mpSecondary[0] != '\0' &&
+				!CreateSubActionFromInputString(pAction,
+					pBinding->mpSecondary))
+				bVitaMigrationBindingsValid = false;
+			continue;
+		}
+#endif
 		
 		////////////////////////////////////////////////////////////////
 		// Get user key for primary and secondary
@@ -437,6 +607,9 @@ void cLuxInputHandler::LoadUserConfig()
 									bHasUserDefinedInputs;
 		}
 
+		// An empty Vita field is a deliberate remap. Once the Vita profile has
+		// migrated, never silently restore desktop defaults into it.
+#if !defined(HPL2_VITA)
 		// If no valid inputs were loaded, load default
 		if(bHasUserDefinedInputs==false)
 		{
@@ -457,11 +630,40 @@ void cLuxInputHandler::LoadUserConfig()
 #endif
 			}
 		}
+#else
+		(void)bHasUserDefinedInputs;
+#endif
 	}
 
 #if defined(__ANDROID__)
 	// Configurable actions are rebuilt above, so restore their touch bindings.
 	mpTouchControls->AddActionBindings(mpInput, false);
+#endif
+#if defined(HPL2_VITA)
+	// R Use/rotate is intrinsic to the handheld profile and is not a saved key.
+	mpVitaInput->AddActionBindings(mpInput);
+	if(bMigrateVitaControlProfile)
+	{
+		// Set the marker only after the rebuilt actions have been serialized.
+		// SetProfile may save mpUserKeyConfig directly, so this ordering keeps
+		// the marker and its mappings coherent even without SaveUserConfig.
+		SerializeUserKeyConfigBindings();
+		if(bVitaMigrationBindingsValid)
+		{
+			gpBase->mpUserKeyConfig->SetInt("Vita", "ModelClass",
+				LuxVitaModelClassToInt(mVitaModelClass));
+			gpBase->mpUserKeyConfig->SetInt("Vita", "ControlProfileVersion",
+				kLuxVitaControlProfileVersion);
+			Log("Vita controls: installed profile v%d for %s.\n",
+				kLuxVitaControlProfileVersion,
+				LuxVitaModelClassName(mVitaModelClass));
+		}
+		else
+		{
+			Warning("Vita control profile migration was incomplete; "
+				"it will be retried on the next load.\n");
+		}
+	}
 #endif
 }
 
@@ -480,7 +682,18 @@ void cLuxInputHandler::SaveUserConfig()
 	gpBase->mpUserConfig->SetFloat("Input", "GamepadWalkSensitivity", mfGamepadWalkSensitivity);
 	gpBase->mpUserConfig->SetFloat("Input", "GamepadLookSensitivity", mfGamepadLookSensitivity);
 #endif
+#if defined(HPL2_VITA)
+	gpBase->mpUserConfig->SetInt("Input", "VitaLeanMode",
+		LuxVitaLeanModeToInt(GetVitaLeanMode()));
+#endif
 
+	SerializeUserKeyConfigBindings();
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxInputHandler::SerializeUserKeyConfigBindings()
+{
 	//////////////////////////////////////////////////
 	// Save key config
 	tStringVec vInputStringFields;
@@ -503,10 +716,16 @@ void cLuxInputHandler::SaveUserConfig()
 			++lSubAction)
 		{
 			iSubAction* pSubAction = pAction->GetSubAction(lSubAction);
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(HPL2_VITA)
 			// Touch controls are intrinsic to the mobile layout rather than a
 			// user binding and must not consume a primary/secondary config slot.
-			if(pSubAction->GetInputType() == "Touch") continue;
+#if defined(HPL2_VITA)
+			if(!LuxVitaCanSerializeInputType(
+				pSubAction->GetInputType().c_str())) continue;
+#else
+			if(pSubAction->GetInputType() == "Touch" ||
+				pSubAction->GetInputType() == "Vita") continue;
+#endif
 #endif
 			const tString& sInputPos = vInputStringFields[j];
 			
@@ -546,6 +765,17 @@ void cLuxInputHandler::Update(float afTimeStep)
 		}
 	}
 #endif
+#if defined(HPL2_VITA)
+	if(mpVitaInput->HadPointerActivity())
+	{
+		cGuiSet* pSet = gpBase->mpEngine->GetGui()->GetFocusedSet();
+		if(pSet)
+		{
+			pSet->SetMouseMovementEnabled(true);
+			pSet->SetDrawMouse(false);
+		}
+	}
+#endif
 
 	///////////////////////////////////
 	// Update input for current state
@@ -577,6 +807,9 @@ void cLuxInputHandler::Update(float afTimeStep)
 	mpTouchControls->UpdateTextInput(mState);
 	mpTouchControls->ArmNextInputPoll();
 #endif
+#if defined(HPL2_VITA)
+	mpVitaInput->ArmNextInputPoll();
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -588,6 +821,12 @@ void cLuxInputHandler::Reset()
 	ReleaseTouchInteractLatch();
 	mpTouchControls->Reset();
 	mbHasTouchUiPos = false;
+#endif
+#if defined(HPL2_VITA)
+	ReleaseVitaInteractLatch();
+	mpVitaInput->Reset();
+	mbHasTouchUiPos = false;
+	mVitaDebugChord.Reset();
 #endif
 }
 
@@ -633,12 +872,16 @@ void cLuxInputHandler::ChangeState(eLuxInputState aState)
 	if(mState == eLuxInputState_Game && aState != eLuxInputState_Game)
 		ReleaseTouchInteractLatch();
 #endif
+#if defined(HPL2_VITA)
+	if(mState == eLuxInputState_Game && aState != eLuxInputState_Game)
+		ReleaseVitaInteractLatch();
+	mVitaDebugChord.Reset();
+#endif
 
 	mState = aState;
 
 #if defined(__ANDROID__)
 	mpTouchControls->ChangeState(aState);
-	mbHasTouchUiPos = false;
 	// The key configuration screen rebuilds action subactions. Restore the
 	// intrinsic mobile bindings before resetting the new state.
 	mpTouchControls->AddActionBindings(mpInput, true);
@@ -649,6 +892,19 @@ void cLuxInputHandler::ChangeState(eLuxInputState aState)
 		pFocusedSet->SetDrawMouse(false);
 	}
 #endif
+#if defined(HPL2_VITA)
+	mpVitaInput->ChangeState(aState);
+	mpVitaInput->AddActionBindings(mpInput);
+	cGuiSet* pFocusedSet = gpBase->mpEngine->GetGui()->GetFocusedSet();
+	if(pFocusedSet)
+	{
+		pFocusedSet->SetMouseMovementEnabled(true);
+		pFocusedSet->SetDrawMouse(false);
+	}
+#endif
+#if defined(LUX_HAS_TOUCH_UI)
+	mbHasTouchUiPos = false;
+#endif
 	
 
 	//This rests all actions so changing states does not give unwanted clicks!
@@ -656,6 +912,9 @@ void cLuxInputHandler::ChangeState(eLuxInputState aState)
 
 #if defined(__ANDROID__)
 	mpTouchControls->ArmNextInputPoll();
+#endif
+#if defined(HPL2_VITA)
+	mpVitaInput->ArmNextInputPoll();
 #endif
 
 	//Reset some stuff
@@ -681,6 +940,9 @@ bool cLuxInputHandler::IsPrimaryUiPointerDown()
 	// Gameplay HUD fingers never enter this UI queue.
 	if(mpTouchControls && mpTouchControls->KeepsUiPointerHeld()) return true;
 #endif
+#if defined(HPL2_VITA)
+	if(mpVitaInput && mpVitaInput->KeepsUiPointerHeld()) return true;
+#endif
 	return mpInput->IsTriggerd(eLuxAction_LeftClick) ||
 		mpInput->IsTriggerd(eLuxAction_UIPrimary);
 }
@@ -689,6 +951,9 @@ bool cLuxInputHandler::ShouldDrawPickedItemAtPointer()
 {
 #if defined(__ANDROID__)
 	if(mpTouchControls && mpTouchControls->HasActiveUiFinger()) return true;
+#endif
+#if defined(HPL2_VITA)
+	if(mpVitaInput && mpVitaInput->HasActiveUiFinger()) return true;
 #endif
 	// UIPrimary can keep a picked item alive for keyboard/gamepad operation,
 	// but only a physical pointer or active touch should make it follow the
@@ -756,6 +1021,141 @@ void cLuxInputHandler::ValidateTouchInteractLatch()
 }
 #endif
 
+#if defined(HPL2_VITA)
+bool cLuxInputHandler::IsNonVitaInteractDown() const
+{
+	cAction* pAction = mpInput->GetAction(eLuxAction_Interact);
+	if(pAction == NULL) return false;
+
+	for(int i = 0; i < pAction->GetSubActionNum(); ++i)
+	{
+		iSubAction* pSubAction = pAction->GetSubAction(i);
+		if(pSubAction->GetInputType() != "Vita" && pSubAction->IsTriggerd())
+			return true;
+	}
+	return false;
+}
+
+void cLuxInputHandler::ReleaseVitaInteractLatch()
+{
+	if(mpVitaInput == NULL) return;
+	const bool bWasActive = mpVitaInput->CancelInteractLatch();
+	if(!bWasActive) return;
+
+	if(mpPlayer && LuxVitaStateHoldsInteraction(mpPlayer->GetCurrentState()) &&
+		IsNonVitaInteractDown() == false)
+	{
+		mpPlayer->DoAction(eLuxPlayerAction_Interact, false);
+	}
+
+	cAction* pAction = mpInput->GetAction(eLuxAction_Interact);
+	if(pAction) pAction->ResetToCurrentState();
+	#ifdef USE_GAMEPAD
+	cAction* pRotateAction = mpInput->GetAction(eLuxAction_Rotate);
+	if(pRotateAction) pRotateAction->ResetToCurrentState();
+	#endif
+}
+
+void cLuxInputHandler::ValidateVitaInteractLatch()
+{
+	if(mpVitaInput == NULL) return;
+	if(mpPlayer == NULL)
+	{
+		mpVitaInput->CancelInteractLatch();
+		return;
+	}
+
+	const bool bInputPaused =
+		gpBase->mpMessageHandler->IsPauseMessageActive() ||
+		gpBase->mpEffectHandler->GetPlayerIsPaused() ||
+		mpPlayer->IsDead() || mpPlayer->IsActive() == false;
+	if(bInputPaused)
+	{
+		ReleaseVitaInteractLatch();
+		return;
+	}
+
+	const bool bContinuousInteraction =
+		LuxVitaStateHoldsInteraction(mpPlayer->GetCurrentState());
+	const bool bCanRotate =
+		LuxVitaStateCanRotate(mpPlayer->GetCurrentState());
+	mpVitaInput->SetCanRotateGrabbedObject(bCanRotate);
+	if(!bCanRotate)
+	{
+		// cAction caches its aggregate state during the engine input update.
+		// Refresh it after clearing the synthetic policy so Rotate cannot stay
+		// true for the remainder of a Grab -> other-state transition frame.
+		cAction* pRotateAction = mpInput->GetAction(eLuxAction_Rotate);
+		if(pRotateAction) pRotateAction->ResetToCurrentState();
+	}
+	if(mpVitaInput->IsInteractLatched() && !bContinuousInteraction)
+		ReleaseVitaInteractLatch();
+}
+
+void cLuxInputHandler::UpdateVitaDebugInputDump()
+{
+#if defined(USE_GAMEPAD) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	const bool bSelectDown = mpPad &&
+		mpPad->ButtonIsDown(eGamepadButton_Back);
+	const bool bUpDown = mpPad &&
+		mpPad->ButtonIsDown(eGamepadButton_DpadUp);
+	mVitaDebugChord.Update(bUpDown, bSelectDown);
+	if(mVitaDebugChord.ConsumeDumpRequest())
+	{
+		const int lPlayerState = mpPlayer ? (int)mpPlayer->GetCurrentState() : -1;
+		const float fLean = mpVitaInput ? mpVitaInput->GetLean() : 0.0f;
+		const int lLeanMode = mpVitaInput ?
+			LuxVitaLeanModeToInt(mpVitaInput->GetLeanMode()) : 0;
+		const int lMotionSensor = mpVitaInput &&
+			mpVitaInput->HasMotionSensor() ? 1 : 0;
+		const int lMotionCalibrated = mpVitaInput &&
+			mpVitaInput->IsMotionLeanCalibrated() ? 1 : 0;
+		const int lRightDown =
+			mpPad->ButtonIsDown(eGamepadButton_RightShoulder) ? 1 : 0;
+		const int lLatched =
+			mpVitaInput && mpVitaInput->IsInteractLatched() ? 1 : 0;
+		const int lRotating =
+			mpVitaInput && mpVitaInput->IsRotating() ? 1 : 0;
+		const float fLeftX = mpPad->GetAxisValue(eGamepadAxis_LeftX);
+		const float fLeftY = mpPad->GetAxisValue(eGamepadAxis_LeftY);
+		const float fRightX = mpPad->GetAxisValue(eGamepadAxis_RightX);
+		const float fRightY = mpPad->GetAxisValue(eGamepadAxis_RightY);
+		const float fFrameTime = gpBase->mpEngine->GetFrameTime();
+
+		const tWString sDebugDir = _W("ux0:data/Amnesia/debug");
+		if(!cPlatform::FolderExists(sDebugDir))
+			cPlatform::CreateFolder(sDebugDir);
+		FILE* pSnapshot = cPlatform::OpenFile(
+			_W("ux0:data/Amnesia/debug/input_snapshot.txt"), _W("w"));
+		if(pSnapshot)
+		{
+			fprintf(pSnapshot,
+				"time_ms=%lu\ninput_state=%d\nplayer_state=%d\n"
+				"frame_ms=%.3f\nright_shoulder=%d\ninteract_latched=%d\n"
+				"rotating=%d\nlean_mode=%d\nlean=%.3f\n"
+				"motion_sensor=%d\nmotion_calibrated=%d\n"
+				"left_stick=%.4f,%.4f\nright_stick=%.4f,%.4f\n",
+				cPlatform::GetApplicationTime(), (int)mState, lPlayerState,
+				fFrameTime * 1000.0f, lRightDown, lLatched, lRotating,
+				lLeanMode, fLean, lMotionSensor, lMotionCalibrated,
+				fLeftX, fLeftY, fRightX, fRightY);
+			fflush(pSnapshot);
+			fclose(pSnapshot);
+			Log("Vita debug input snapshot written to "
+				"ux0:data/Amnesia/debug/input_snapshot.txt\n");
+		}
+		else
+		{
+			Warning("Could not write Vita debug input snapshot to "
+				"ux0:data/Amnesia/debug/input_snapshot.txt\n");
+		}
+	}
+#else
+	mVitaDebugChord.Reset();
+#endif
+}
+#endif
+
 //-----------------------------------------------------------------------
 
 void cLuxInputHandler::SetMouseSensitivity(float afX)
@@ -765,6 +1165,19 @@ void cLuxInputHandler::SetMouseSensitivity(float afX)
 
 	mfMouseSensitivity = afX;
 }
+
+#if defined(HPL2_VITA)
+eLuxVitaLeanMode cLuxInputHandler::GetVitaLeanMode() const
+{
+	return mpVitaInput ? mpVitaInput->GetLeanMode() :
+		eLuxVitaLeanMode_RearTouch;
+}
+
+void cLuxInputHandler::SetVitaLeanMode(eLuxVitaLeanMode aMode)
+{
+	if(mpVitaInput) mpVitaInput->SetLeanMode(aMode);
+}
+#endif
 
 //-----------------------------------------------------------------------
 
@@ -830,15 +1243,30 @@ tLuxActionVec cLuxInputHandler::GetActionsByCategory(eLuxActionCategory aCat)
 tLuxInputVec cLuxInputHandler::GetDefaultInputsByActionId(int alId)
 {
 	tLuxInputVec vInputs;
+#if defined(HPL2_VITA) && defined(USE_GAMEPAD) && USE_SDL2
+	cLuxInput* pVitaInput = LuxVitaRuntimeDefaultInputs(mVitaModelClass);
+	for(int i = 0; pVitaInput[i].msInputType != ""; ++i)
+		if(pVitaInput[i].mlActionId == alId)
+			vInputs.push_back(&pVitaInput[i]);
+	return vInputs;
+#else
 	for(int i=0; gvLuxInputs[i].msInputType!=""; ++i)
 	{
 		cLuxInput* pInput = &gvLuxInputs[i];
 
-		if(pInput->mlActionId==alId)
+		if(pInput->mlActionId==alId
+#if defined(HPL2_VITA)
+			// The key-config Restore Defaults path must use the same handheld
+			// profile as migration, never the co-located desktop bindings.
+			&& cString::GetFirstStringPos(pInput->msInputType,
+				"Gamepad") == 0
+#endif
+			)
 			vInputs.push_back(pInput);
 	}
 
 	return vInputs;
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -889,6 +1317,9 @@ void cLuxInputHandler::AppDeviceWasPlugged()
 #ifdef USE_GAMEPAD
 void cLuxInputHandler::AppDeviceWasRemoved()
 {
+#if defined(HPL2_VITA)
+	ReleaseVitaInteractLatch();
+#endif
 	SetUpGamepad();
 }
 #endif
@@ -959,9 +1390,13 @@ void cLuxInputHandler::UpdateGlobalInput()
 			pGui->SendKeyPress(mpInput->GetKeyboard()->GetKey());
 		}
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_UI)
 		DispatchTouchUiInput(pGui);
+#if defined(__ANDROID__)
 		if(mpTouchControls->UsesPhysicalMouse())
+#else
+		if(false)
+#endif
 		{
 #endif
 		//Mouse movement
@@ -1003,7 +1438,7 @@ void cLuxInputHandler::UpdateGlobalInput()
 		if(mpInput->BecameTriggerd(eLuxAction_MouseButton9Click))		pGui->SendMouseClickDown(eGuiMouseButton_Button9);
 		if(mpInput->WasTriggerd(eLuxAction_MouseButton9Click))		pGui->SendMouseClickUp(eGuiMouseButton_Button9);
 		if(mpInput->DoubleTriggerd(eLuxAction_MouseButton9Click, 0.3f))	pGui->SendMouseDoubleClick(eGuiMouseButton_Button9);
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_UI)
 		}
 #endif
 
@@ -1014,16 +1449,24 @@ void cLuxInputHandler::UpdateGlobalInput()
 	}
 }
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_UI)
 bool cLuxInputHandler::DispatchTouchUiInput(cGui* apGui)
 {
+#if defined(__ANDROID__)
 	const std::vector<cLuxTouchUiEvent>& vEvents = mpTouchControls->GetUiEvents();
+#else
+	const std::vector<cLuxTouchUiEvent>& vEvents = mpVitaInput->GetUiEvents();
+#endif
 	if(vEvents.empty()) return false;
 
 	const cVector2l vScreen = mpGraphics->GetLowLevel()->GetScreenSizeInt();
 	if(vScreen.x <= 0 || vScreen.y <= 0)
 	{
+#if defined(__ANDROID__)
 		mpTouchControls->ClearUiEvents();
+#else
+		mpVitaInput->ClearUiEvents();
+#endif
 		mbHasTouchUiPos = false;
 		return false;
 	}
@@ -1054,7 +1497,11 @@ bool cLuxInputHandler::DispatchTouchUiInput(cGui* apGui)
 		mbHasTouchUiPos = event.mType != eLuxTouchUiEvent_Up;
 	}
 
+#if defined(__ANDROID__)
 	mpTouchControls->ClearUiEvents();
+#else
+	mpVitaInput->ClearUiEvents();
+#endif
 	return true;
 }
 #endif
@@ -1167,6 +1614,10 @@ void cLuxInputHandler::UpdateGameInput()
 #if defined(__ANDROID__)
 	ValidateTouchInteractLatch();
 #endif
+#if defined(HPL2_VITA)
+	ValidateVitaInteractLatch();
+	UpdateVitaDebugInputDump();
+#endif
 
 	/////////////////
 	// Debug
@@ -1225,12 +1676,24 @@ void cLuxInputHandler::UpdateGameInput()
 	{
 		UpdateGamePlayerInput();
 	}
-	
+
 }
 //-----------------------------------------------------------------------
 
 void cLuxInputHandler::UpdateGamePlayerInput()
 {
+#if defined(HPL2_VITA)
+	const bool bConsumeVitaDebugSelect =
+		mVitaDebugChord.ConsumesSelectThisFrame();
+	if(bConsumeVitaDebugSelect)
+	{
+		// Drain both captured edges before any early return (death, inactive
+		// player, or menu transition) can reinterpret Select as Inventory.
+		mpInput->BecameTriggerd(eLuxAction_Inventory);
+		mpInput->WasTriggerd(eLuxAction_Inventory);
+	}
+#endif
+
 	/////////////////
 	// Check if player is dead
 	if(mpPlayer->IsDead())
@@ -1251,11 +1714,22 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 	// High level
 	if(mpPlayer->GetCurrentStateData()->AllowPlayerMenus())
 	{
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 #if defined(__ANDROID__)
-		if(mpTouchControls->ConsumeJournalNotificationTap() &&
+		const bool bJournalTouchTapped =
+			mpTouchControls->ConsumeJournalNotificationTap();
+#else
+		const bool bJournalTouchTapped =
+			mpVitaInput->ConsumeJournalNotificationTap();
+#endif
+		if(bJournalTouchTapped &&
 			gpBase->mpInventory->GetDisabled() == false)
 		{
+#if defined(__ANDROID__)
 			ReleaseTouchInteractLatch();
+#else
+			ReleaseVitaInteractLatch();
+#endif
 			if(LuxJournalTouchOpenTarget(
 				gpBase->mpJournal->HasUnreadEntry()) ==
 				eLuxJournalTouchOpenTarget_LatestUnread &&
@@ -1347,6 +1821,13 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 			mpPlayer->SetLean(fMobileLean);
 	}
 #endif
+#if defined(HPL2_VITA)
+	if(!bManualLeanRight && !bManualLeanLeft &&
+		!mpInput->IsTriggerd(eLuxAction_Lean))
+	{
+		mpPlayer->SetLean(mpVitaInput->GetLean());
+	}
+#endif
 
 	/////////////////
 	// Actions
@@ -1374,6 +1855,22 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 		gpBase->mpEffectHandler->GetPlayerIsPaused() == false &&
 		mpPlayer->IsDead() == false && mpPlayer->IsActive();
 	mpTouchControls->ResolveInteractLatch(bCanLatchInteract);
+#endif
+#if defined(HPL2_VITA)
+	const bool bCanLatchVitaInteract =
+		LuxVitaStateHoldsInteraction(mpPlayer->GetCurrentState()) &&
+		gpBase->mpMessageHandler->IsPauseMessageActive() == false &&
+		gpBase->mpEffectHandler->GetPlayerIsPaused() == false &&
+		mpPlayer->IsDead() == false && mpPlayer->IsActive();
+	const bool bCanRotateVitaInteract = bCanLatchVitaInteract &&
+		LuxVitaStateCanRotate(mpPlayer->GetCurrentState());
+	mpVitaInput->ResolveInteractLatch(bCanLatchVitaInteract,
+		bCanRotateVitaInteract);
+	if(!bCanRotateVitaInteract)
+	{
+		cAction* pRotateAction = mpInput->GetAction(eLuxAction_Rotate);
+		if(pRotateAction) pRotateAction->ResetToCurrentState();
+	}
 #endif
 
 	//Ignite
@@ -1415,8 +1912,17 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 	if(mpInput->WasTriggerd(eLuxAction_Jump))	mpPlayer->Jump(false);
 
 	//Crouch
-	if(mpInput->BecameTriggerd(eLuxAction_Crouch))mpPlayer->Crouch(true);
-	if(mpInput->WasTriggerd(eLuxAction_Crouch))	mpPlayer->Crouch(false);
+#if defined(HPL2_VITA)
+	if(!bConsumeVitaDebugSelect)
+	{
+#endif
+		if(mpInput->BecameTriggerd(eLuxAction_Crouch))
+			mpPlayer->Crouch(true);
+		if(mpInput->WasTriggerd(eLuxAction_Crouch))
+			mpPlayer->Crouch(false);
+#if defined(HPL2_VITA)
+	}
+#endif
 
 	/////////////////
 	// Head
@@ -1458,7 +1964,12 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 	if(IsGamepadPresent())
 	{
 #if USE_SDL2
-		if(mpPad->ButtonIsDown(eGamepadButton_DpadUp) || mpPad->ButtonIsDown(eGamepadButton_DpadDown))
+		if(
+#if defined(HPL2_VITA)
+			!mVitaDebugChord.SuppressesUpThisFrame() &&
+#endif
+			(mpPad->ButtonIsDown(eGamepadButton_DpadUp) ||
+			 mpPad->ButtonIsDown(eGamepadButton_DpadDown)))
 #else
 		if(mpPad->HatIsInState(eGamepadHat_0, eGamepadHatState_Up) || mpPad->HatIsInState(eGamepadHat_0, eGamepadHatState_Down))
 #endif
@@ -1489,6 +2000,10 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 		{
 			if(mpInput->IsTriggerd(eLuxAction_Rotate))
 			{
+#if defined(HPL2_VITA)
+				// R + right stick rotates the grabbed object. Movement stays on
+				// the left stick; D-pad Up/Down handles object distance.
+#else
 				mpPlayer->Scroll(-gpBase->mpEngine->GetFrameTime() * 6.0f * vAnalogLookAxis.y);
 
 #if USE_SDL2
@@ -1503,6 +2018,7 @@ void cLuxInputHandler::UpdateGamePlayerInput()
 				{
 					mpPlayer->GetCharacterBody()->StopMovement();
 				}
+#endif
 			}
 
 			///////////////
@@ -1615,10 +2131,15 @@ void cLuxInputHandler::UpdateInventoryInput()
 	//If a message is active, we use special input
 	if(gpBase->mpInventory->GetMessageActive())
 	{
-	#if defined(__ANDROID__)
+	#if defined(LUX_HAS_TOUCH_UI)
 		bool bTouchPressed = false;
+	#if defined(__ANDROID__)
 		const std::vector<cLuxTouchUiEvent>& vTouchEvents =
 			mpTouchControls->GetUiEvents();
+	#else
+		const std::vector<cLuxTouchUiEvent>& vTouchEvents =
+			mpVitaInput->GetUiEvents();
+	#endif
 		for(size_t i = 0; i < vTouchEvents.size(); ++i)
 		{
 			if(vTouchEvents[i].mType == eLuxTouchUiEvent_Down)
@@ -1627,13 +2148,21 @@ void cLuxInputHandler::UpdateInventoryInput()
 				break;
 			}
 		}
+	#if defined(__ANDROID__)
 		mpTouchControls->ClearUiEvents();
+	#else
+		mpVitaInput->ClearUiEvents();
+	#endif
 		if(bTouchPressed)
 		{
 			gpBase->mpInventory->ExitPressed();
 			return;
 		}
+	#if defined(__ANDROID__)
 		if(mpTouchControls->UsesPhysicalMouse())
+	#else
+		if(false)
+	#endif
 	#endif
 		gpBase->mpEngine->GetGui()->SendMousePos(mpInput->GetMouse()->GetAbsPosition(), mpInput->GetMouse()->GetRelPosition());
 
@@ -1807,6 +2336,12 @@ void cLuxInputHandler::CreateActions()
 	{
 		cLuxInput *pLuxInput = &gvLuxInputs[i];
 
+#if defined(HPL2_VITA)
+		cLuxAction* pDefaultAction = GetActionById(pLuxInput->mlActionId);
+		if(pDefaultAction && pDefaultAction->mbConfigurable)
+			continue;
+#endif
+
         cAction *pAction = mpInput->GetAction(pLuxInput->mlActionId);
 
 		int lPara = 0;
@@ -1820,7 +2355,18 @@ void cLuxInputHandler::CreateActions()
 						vInputParts,
 						pLuxInput->mlValue);
 	}
-    
+
+#if defined(HPL2_VITA) && defined(USE_GAMEPAD) && USE_SDL2
+	cLuxInput* pVitaInput = LuxVitaRuntimeDefaultInputs(mVitaModelClass);
+	for(int i = 0; pVitaInput[i].msInputType != ""; ++i)
+	{
+		cAction* pAction = mpInput->GetAction(pVitaInput[i].mlActionId);
+		tStringVec vInputParts;
+		cString::GetStringVec(pVitaInput[i].msInputType, vInputParts, &sSep);
+		CreateSubAction(pAction, vInputParts, pVitaInput[i].mlValue);
+	}
+#endif
+
 }
 
 //-----------------------------------------------------------------------
@@ -1948,10 +2494,14 @@ bool cLuxInputHandler::CreateSubActionFromInputString(cAction* apAction, const t
 
 bool cLuxInputHandler::ShowMouseOnMouseInput()
 {
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_UI)
 	// Raw touch events position and click GUI widgets directly, but only a real
 	// mouse should make the software cursor visible.
+#if defined(__ANDROID__)
 	if(!mpTouchControls->UsesPhysicalMouse())
+#else
+	if(true)
+#endif
 	{
 		cGuiSet* pSet = gpBase->mpEngine->GetGui()->GetFocusedSet();
 		if(pSet)
@@ -2033,6 +2583,9 @@ void cLuxInputHandler::SetUpGamepad()
 	{
 		mpPad->SetAxisDeadZoneRadiusValue(0.15f);
 	}
+#if defined(HPL2_VITA)
+	if(mpVitaInput) mpVitaInput->SetGamepad(mpPad);
+#endif
 }
 #endif
 

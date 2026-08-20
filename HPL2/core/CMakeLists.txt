@@ -13,7 +13,7 @@ include(BoilerPlate)
 
 set(HPL2_VERSION_MAJOR 2)
 set(HPL2_VERSION_MINOR 0)
-if(WIN32 OR ANDROID)
+if(WIN32 OR ANDROID OR VITA)
     # BoilerPlate already carries the complete Windows/Android ABI suffix.
     set(BIN_LIBROOT "${PLATFORM_PREFIX}")
 else()
@@ -68,8 +68,11 @@ OPTION(HPL2_ENABLE_UPDATE_TIMING
 OPTION(HPL2_ENABLE_PARALLEL_SKINNING
     "Use persistent worker threads for CPU software skinning"
     ON)
+OPTION(HPL2_VITA_DEBUG_DIAGNOSTICS
+    "Enable Vita debug log capture and diagnostic input shortcuts"
+    OFF)
 
-if(WIN32 OR ANDROID)
+if(WIN32 OR ANDROID OR VITA)
     set(HPL2_BUILD_LEGACY_DEPENDENCIES_DEFAULT ON)
 else()
     set(HPL2_BUILD_LEGACY_DEPENDENCIES_DEFAULT OFF)
@@ -98,6 +101,8 @@ ENDIF()
 SET(HPL2_USE_MODERN_ANGELSCRIPT_DEFAULT ${HPL2_TARGET_AARCH64})
 IF(ANDROID)
     SET(HPL2_USE_MODERN_ANGELSCRIPT_DEFAULT ON)
+ELSEIF(VITA)
+    SET(HPL2_USE_MODERN_ANGELSCRIPT_DEFAULT ON)
 ENDIF()
 OPTION(HPL2_USE_MODERN_ANGELSCRIPT
     "Use the pinned modern AngelScript runtime and compatibility addons"
@@ -109,7 +114,7 @@ ELSE()
     SET(HPL2_ENABLE_VULKAN OFF)
 ENDIF()
 
-IF(LINUX OR WIN32 OR ANDROID)
+IF(LINUX OR WIN32 OR ANDROID OR VITA)
     OPTION(HPL2_USE_SYSTEM_SDL2 "Use the system SDL2 instead of the bundled Linux SDL2" ON)
 ELSE()
     SET(HPL2_USE_SYSTEM_SDL2 OFF)
@@ -123,7 +128,12 @@ IF(HPL2_ENABLE_VULKAN AND (NOT USE_SDL2 OR NOT HPL2_USE_SYSTEM_SDL2))
     MESSAGE(FATAL_ERROR "HPL2_ENABLE_VULKAN requires USE_SDL2=ON and HPL2_USE_SYSTEM_SDL2=ON (the bundled SDL predates Vulkan/Wayland support)")
 ENDIF()
 
-IF(ANDROID AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
+IF(VITA AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
+    FIND_PACKAGE(SDL2 2.0 CONFIG REQUIRED)
+    SET(HPL2_SDL2_LINK_TARGET SDL2::SDL2)
+    SET(HPL2_SDL2_INCLUDE_DIRS ${SDL2_INCLUDE_DIRS})
+    MESSAGE(STATUS "HPL2 SDL2: using VitaSDK SDL2 (${HPL2_SDL2_LINK_TARGET})")
+ELSEIF(ANDROID AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
     # SDL owns the Android Activity/JNI lifecycle. The Android application may
     # add SDL as a subdirectory or provide an installed SDL2 CMake package.
     IF(TARGET SDL2::SDL2)
@@ -171,19 +181,27 @@ ENDIF()
 # OALWrapper normally resolves SDL from the bundled dependency directory. Its
 # public build variables predate imported CMake targets, so seed those names
 # here to make the system-SDL choice apply consistently to the wrapper too.
-IF((LINUX OR WIN32 OR ANDROID) AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
+IF((LINUX OR WIN32 OR ANDROID OR VITA) AND USE_SDL2 AND HPL2_USE_SYSTEM_SDL2)
     SET(SDL_LIBRARY ${HPL2_SDL2_LINK_TARGET})
     SET(SDL_INCLUDE_DIR ${HPL2_SDL2_INCLUDE_DIRS})
 ENDIF()
 include(cmake/PatchOALWrapper.cmake)
 hpl2_patch_oalwrapper("${CMAKE_CURRENT_LIST_DIR}/../dependencies/OALWrapper")
 add_subdirectory(../dependencies/OALWrapper OALWrapper)
+IF(VITA)
+	# OALWrapper is configured before the HPL2 target and therefore does not
+	# inherit HPL2_DEFINES. Its Vita-safe filesystem conversion must be active
+	# even during static logger initialization before hplMain.
+	TARGET_COMPILE_DEFINITIONS(OALWrapper PRIVATE HPL2_VITA=1)
+ENDIF()
 
 SET(HPL2_DEFINES
     PUBLIC $<$<BOOL:${USE_SDL2}>:USE_SDL2>
     PUBLIC $<$<BOOL:${HPL2_USE_SYSTEM_SDL2}>:HPL2_USE_SYSTEM_SDL2>
     PUBLIC $<$<BOOL:${HPL2_ENABLE_VULKAN}>:HPL2_ENABLE_VULKAN>
     PUBLIC $<$<BOOL:${HPL2_ENABLE_UPDATE_TIMING}>:HPL2_ENABLE_UPDATE_TIMING>
+    PUBLIC $<$<BOOL:${VITA}>:HPL2_VITA=1>
+    PUBLIC $<$<BOOL:${HPL2_VITA_DEBUG_DIAGNOSTICS}>:HPL2_VITA_DEBUG_DIAGNOSTICS=1>
     PUBLIC $<$<BOOL:${ANDROID}>:HPL2_VULKAN_ONLY>
     PRIVATE $<$<BOOL:${HPL2_ENABLE_PARALLEL_SKINNING}>:HPL2_ENABLE_PARALLEL_SKINNING>
 )
@@ -199,6 +217,11 @@ set(HPL2_INCLUDES
     PUBLIC ${HPL2_SDL2_INCLUDE_DIRS}
     PUBLIC ../dependencies/include
 )
+IF(VITA AND HPL2_VITAGL_INCLUDE_DIR)
+    # Prefer the header from the pinned project-local vitaGL build over the
+    # independently packaged SDK header.
+    LIST(PREPEND HPL2_INCLUDES PUBLIC "${HPL2_VITAGL_INCLUDE_DIR}")
+ENDIF()
 
 IF(LINUX)
     add_library(binreloc STATIC ../dependencies/sources/binreloc/binreloc.c)
@@ -383,6 +406,11 @@ ELSEIF(ANDROID)
         sources/impl/PlatformUnix.cpp
         sources/impl/PlatformSDL.cpp
     )
+ELSEIF(VITA)
+    LIST(APPEND impl_sources
+        sources/impl/PlatformUnix.cpp
+        sources/impl/PlatformSDL.cpp
+    )
 ELSEIF(WIN32)
     LIST(APPEND impl_sources
         sources/impl/PlatformWin32.cpp
@@ -401,6 +429,8 @@ ELSEIF(WIN32)
     SET(BUILDID_SUFFIX Win32)
 ELSEIF(ANDROID)
     SET(BUILDID_SUFFIX Android)
+ELSEIF(VITA)
+    SET(BUILDID_SUFFIX Vita)
 ELSE()
     message(FATAL_ERROR "Unknown platform")
 ENDIF()
@@ -465,7 +495,13 @@ source_group("Platform" REGULAR_EXPRESSION "\\/impl\\/Platform.+")
 IF(HPL2_BUILD_LEGACY_DEPENDENCIES)
     include(FetchContent)
     SET(HPL2_LEGACY_PATCH_ARGS)
-    IF(MINGW)
+    IF(VITA)
+        SET(HPL2_LEGACY_PATCH_ARGS
+            PATCH_COMMAND
+                ${CMAKE_COMMAND}
+                -DHPL2_LEGACY_SOURCE_DIR=<SOURCE_DIR>
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchLegacyDependenciesVita.cmake")
+    ELSEIF(MINGW)
         # Newton 2.31 predates MinGW-w64: it selects both its MSVC SEH and GNU
         # CPU-detection implementations when cross-compiling for Windows.
         SET(HPL2_LEGACY_PATCH_ARGS
@@ -494,11 +530,17 @@ IF(HPL2_BUILD_LEGACY_DEPENDENCIES)
         "${CMAKE_CURRENT_BINARY_DIR}/legacy/Newton" EXCLUDE_FROM_ALL)
     IF(HPL2_USE_MODERN_ANGELSCRIPT)
         SET(HPL2_MODERN_ANGELSCRIPT_PATCH_ARGS)
-        IF(ANDROID)
+        IF(ANDROID OR VITA)
+            IF(ANDROID)
+                SET(HPL2_MODERN_ANGELSCRIPT_PATCH_TARGET ANDROID)
+            ELSE()
+                SET(HPL2_MODERN_ANGELSCRIPT_PATCH_TARGET VITA)
+            ENDIF()
             SET(HPL2_MODERN_ANGELSCRIPT_PATCH_ARGS
                 PATCH_COMMAND
                     ${CMAKE_COMMAND}
                     -DHPL2_MODERN_ANGELSCRIPT_SOURCE_DIR=<SOURCE_DIR>
+                    -DHPL2_MODERN_ANGELSCRIPT_TARGET=${HPL2_MODERN_ANGELSCRIPT_PATCH_TARGET}
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchModernAngelScript.cmake")
         ENDIF()
         FetchContent_Declare(hpl2_modern_angelscript
@@ -515,6 +557,12 @@ IF(HPL2_BUILD_LEGACY_DEPENDENCIES)
             "${hpl2_modern_angelscript_SOURCE_DIR}/sdk/angelscript/include")
         SET(HPL2_ANGELSCRIPT_ADDON_DIR
             "${hpl2_modern_angelscript_SOURCE_DIR}/sdk/add_on")
+        IF(VITA)
+            # AngelScript uses __psp2__ for its target detection, but VitaSDK's
+            # compiler does not define it automatically. Apply it to every
+            # language so C++ and the preprocessed ARM assembly agree.
+            TARGET_COMPILE_DEFINITIONS(angelscript PRIVATE __psp2__)
+        ENDIF()
     ELSE()
         add_subdirectory(
             "${hpl2_legacy_dependencies_SOURCE_DIR}/external/AngelScript"
@@ -543,7 +591,17 @@ ENDIF()
 # I was unable to source this one...
 #FindPrebuiltLibrary(FBX_LIBRARY fbxsdk-2012.2-static)
 #FindPrebuiltLibrary(FBX_LIBRARY fbxsdk-2013.3-static)
-IF(ANDROID)
+IF(VITA)
+    SET(GLEW_LIBRARY "")
+    FIND_LIBRARY(THEORA_LIBRARY NAMES theoradec theora REQUIRED)
+    IF(NOT TARGET IL)
+        FIND_PATH(HPL2_DEVIL_INCLUDE_DIR IL/il.h REQUIRED)
+        FIND_LIBRARY(DEVIL_LIBRARY NAMES IL DevIL REQUIRED)
+    ELSE()
+        SET(DEVIL_LIBRARY IL)
+    ENDIF()
+    LIST(APPEND HPL2_INCLUDES PUBLIC ${HPL2_DEVIL_INCLUDE_DIR})
+ELSEIF(ANDROID)
     SET(GLEW_LIBRARY "")
     FIND_LIBRARY(THEORA_LIBRARY NAMES theora REQUIRED)
     FIND_PATH(HPL2_DEVIL_INCLUDE_DIR IL/il.h REQUIRED)
@@ -567,7 +625,7 @@ ELSE()
     FindPrebuiltLibrary(DEVIL_LIBRARY IL)
 ENDIF()
 
-IF(NOT ANDROID)
+IF(NOT ANDROID AND NOT VITA)
     find_package(OpenGL REQUIRED)
     # With modern CMake's GLVND preference, OPENGL_gl_LIBRARY is intentionally
     # empty even though OpenGL was found. Use the imported compatibility target
@@ -653,6 +711,11 @@ elseif(ANDROID)
         log
         dl
     )
+elseif(VITA)
+    set(PLATFORM_LIBS
+        pthread
+        m
+    )
 elseif(APPLE)
     FIND_LIBRARY(SC_LIBRARY SystemConfiguration)
     FIND_LIBRARY(COCOA_LIBRARY Cocoa)
@@ -678,9 +741,39 @@ target_link_libraries(HPL2
     ${PLATFORM_LIBS}
 )
 
+IF(VITA)
+    IF(NOT HPL2_VITAGL_LINK_TARGET)
+        MESSAGE(FATAL_ERROR
+            "Vita builds require the pinned FFP-enabled hpl2_vitagl_ffp target")
+    ENDIF()
+    IF(NOT HPL2_VITASHARK_LINK_TARGET)
+        MESSAGE(FATAL_ERROR
+            "Vita builds require the pinned extension-free hpl2_vitashark target")
+    ENDIF()
+    TARGET_LINK_LIBRARIES(HPL2
+        ${HPL2_VITAGL_LINK_TARGET}
+        ${HPL2_VITASHARK_LINK_TARGET}
+        mathneon
+        SceShaccCg_stub
+        SceKernelDmacMgr_stub
+        SceGxm_stub
+        SceDisplay_stub
+        SceSysmodule_stub
+        SceAppMgr_stub
+        SceAppUtil_stub
+        SceCommonDialog_stub
+    )
+ENDIF()
+
 IF(HPL2_ENABLE_VULKAN)
     target_link_libraries(HPL2 Vulkan::Vulkan ${HPL2_SHADERC_LINK_TARGET})
 ENDIF()
+
+add_executable(MobileLeanInputTest EXCLUDE_FROM_ALL
+    tests/MobileLeanInputTest.cpp)
+target_include_directories(MobileLeanInputTest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+add_test(NAME MobileLeanInputTest COMMAND MobileLeanInputTest)
 
 if(APPLE)   
     # helper function to copy the needed frameworks in at build time
@@ -762,6 +855,10 @@ AddStandaloneTestTarget(AndroidLeanInputTest
 AddStandaloneTestTarget(MapCacheCompressionTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/MapCacheCompressionTest.cpp
 )
+AddStandaloneTestTarget(VitaGLSLCompatTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGLSLCompatTest.cpp
+)
+add_test(NAME VitaGLSLCompatTest COMMAND VitaGLSLCompatTest)
 
 IF(HPL2_ENABLE_VULKAN)
     AddStandaloneTestTarget(VulkanDeviceFeaturePolicyTest

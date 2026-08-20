@@ -48,6 +48,10 @@ namespace hpl {
 	
 	cPostEffectType_RadialBlur::cPostEffectType_RadialBlur(cGraphics *apGraphics, cResources *apResources) : iPostEffectType("RadialBlur",apGraphics,apResources)
 	{
+		mpProgram = NULL;
+#ifdef HPL2_VITA
+		return;
+#endif
 		cParserVarContainer vars;
 		mpProgram = mpGraphics->CreateGpuProgramFromShaders("RadialBlur","deferred_base_vtx.glsl", "posteffect_radial_blur_frag.glsl", &vars);
 		if(mpProgram)
@@ -85,9 +89,10 @@ namespace hpl {
 
 	cPostEffect_RadialBlur::cPostEffect_RadialBlur(cGraphics *apGraphics, cResources *apResources, iPostEffectType *apType) : iPostEffect(apGraphics,apResources,apType)
 	{
-		cVector2l vSize = mpLowLevelGraphics->GetScreenSizeInt();
-		
 		mpRadialBlurType = static_cast<cPostEffectType_RadialBlur*>(mpType);
+#ifdef HPL2_VITA
+		SetDisabled(true);
+#endif
 	}
 
 	//-----------------------------------------------------------------------

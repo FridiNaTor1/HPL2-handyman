@@ -77,16 +77,25 @@ int main()
 		return 1;
 	}
 
+	if(!Expect(!LuxMainMenuPlatformOwnsApplicationQuit(false, false) &&
+		LuxMainMenuPlatformOwnsApplicationQuit(true, false) &&
+		LuxMainMenuPlatformOwnsApplicationQuit(false, true) &&
+		LuxMainMenuPlatformOwnsApplicationQuit(true, true),
+		"Android and Vita must both delegate application closing to the platform"))
+	{
+		return 1;
+	}
+
 	if(!Expect(!LuxMainMenuShowsApplicationQuit(true) &&
 		LuxMainMenuShowsApplicationQuit(false),
-		"Android must rely on system navigation while desktop keeps application Quit"))
+		"platform-owned closing must hide redundant application Quit"))
 	{
 		return 1;
 	}
 	if(!Expect(!LuxMainMenuUsesApplicationQuit(true, false, false) &&
 		!LuxMainMenuUsesApplicationQuit(true, true, true) &&
 		LuxMainMenuShowsExitToMainMenu(true, true, true),
-		"Android maps must retain Exit to Main Menu even in direct-exit sessions"))
+		"Android/Vita maps must retain Exit to Main Menu in direct-exit sessions"))
 	{
 		return 1;
 	}

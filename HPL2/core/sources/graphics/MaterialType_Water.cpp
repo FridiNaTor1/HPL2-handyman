@@ -219,6 +219,15 @@ namespace hpl {
 	
 	iGpuProgram* cMaterialType_Water::GetGpuProgram(cMaterial *apMaterial, eMaterialRenderMode aRenderMode, char alSkeleton)
 	{
+		#if defined(HPL2_VITA)
+		// VitaForward renders water as a clearly logged translucent fallback; do
+		// not compile the desktop rectangle/reflection shader variants on Vita.
+		(void)apMaterial;
+		(void)aRenderMode;
+		(void)alSkeleton;
+		return NULL;
+		#endif
+
 		////////////////////////////
 		//Z
 		if(aRenderMode == eMaterialRenderMode_Z)

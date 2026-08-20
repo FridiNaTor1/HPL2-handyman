@@ -42,6 +42,9 @@
 #include "LuxInputHandler.h"
 #include "LuxTouchFocusIconPolicy.h"
 #endif
+#if defined(HPL2_VITA)
+#include "LuxVitaCrosshairPolicy.h"
+#endif
 
 #include "LuxEntity.h"
 
@@ -1177,6 +1180,17 @@ void cLuxPlayer::DrawHud(float afFrameTime)
 		if(pCrossGfx)
 		{
 			cVector2f vGfxSize = pCrossGfx->GetImageSize();
+#if defined(HPL2_VITA)
+			// Vita's 544-line framebuffer otherwise minifies the authored 600-line
+			// center HUD.  The default 2x2 visible mark then becomes a nearly
+			// invisible sub-pixel sample, and the contextual focus icons shrink too.
+			// This retains the desktop-centered HUD rather than Android's touch-Use
+			// routing, while restoring at least the authored pixel footprint.
+			const float fCrosshairScale = LuxVitaCrosshairScale(
+				gpBase->mpEngine->GetGraphics()->GetLowLevel()
+					->GetScreenSizeFloat().y);
+			vGfxSize *= fCrosshairScale;
+#endif
 			cVector2f vPos = (vSetSize - vGfxSize)/2.0f;
 			cVector3f vFinalPos = cVector3f(vPos.x, vPos.y,1);
 

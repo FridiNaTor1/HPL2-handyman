@@ -46,11 +46,24 @@ namespace hpl {
 		mbLogicalExtentActive = false;
 		mvLogicalExtentSize = cVector2l(0, 0);
 		mvLogicalAllocationSize = cVector2l(0, 0);
+		for(int i=0; i<2; ++i)
+		{
+			mpLogicalTempBuffer[i] = NULL;
+			mpFinalTempBuffer[i] = NULL;
+		}
+
+#ifdef HPL2_VITA
+		// The forward renderer draws directly to the display and intentionally
+		// disables the deferred post-effect chain.  Avoid allocating its legacy
+		// rectangle-texture ping-pong FBOs on vitaGL.
+		Log(" Vita post-effect composite: disabled (forward renderer has no "
+			"post-effect source texture).\n");
+		return;
+#endif
 
 		cVector2l vSize = mpLowLevelGraphics->GetScreenSizeInt();
 		for(int i=0; i<2; ++i)
 		{
-			mpLogicalTempBuffer[i] = NULL;
 			mpFinalTempBuffer[i] = mpGraphics->GetTempFrameBuffer(vSize,ePixelFormat_RGBA,i);
 		}
 	}
@@ -74,9 +87,16 @@ namespace hpl {
 		mbLogicalExtentActive = false;
 		mvLogicalExtentSize = cVector2l(0, 0);
 		mvLogicalAllocationSize = cVector2l(0, 0);
-		mpLogicalTempBuffer[0] = NULL;
-		mpLogicalTempBuffer[1] = NULL;
+		for(int i=0; i<2; ++i)
+		{
+			mpLogicalTempBuffer[i] = NULL;
+			mpFinalTempBuffer[i] = NULL;
+		}
 		SetupRenderFunctions(mpGraphics->GetLowLevel());
+
+#ifdef HPL2_VITA
+		return;
+#endif
 
 		const cVector2l vSize = mpLowLevelGraphics->GetScreenSizeInt();
 		for(int i=0; i<2; ++i)
@@ -92,6 +112,16 @@ namespace hpl {
 		iTexture *apInputTexture, const cVector2l& avInputTextureSize,
 		cRenderTarget *apRenderTarget)
 	{
+#ifdef HPL2_VITA
+		(void)afFrameTime;
+		(void)apFrustum;
+		(void)apInputTexture;
+		(void)avInputTextureSize;
+		(void)apRenderTarget;
+		Warning("Ignoring a post-effect composite render request on the Vita "
+			"forward renderer.\n");
+		return;
+#endif
 		////////////////////////////////
 		//Set up stuff needed for rendering
 		BeginRendering(afFrameTime, apFrustum, apInputTexture,
@@ -267,6 +297,11 @@ namespace hpl {
 
 	bool  cPostEffectComposite::HasActiveEffects()
 	{
+#ifdef HPL2_VITA
+		// Scene rendering must never request a source texture from the direct-to-
+		// display Vita forward renderer.
+		return false;
+#endif
 		if(mvPostEffects.empty()) return false;
 
 		bool bActiveEffect = false;

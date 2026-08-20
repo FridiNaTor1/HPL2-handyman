@@ -1,0 +1,35 @@
+Amnesia: The Dark Descent - PS Vita 00.10
+Corresponding Source and relinking information
+
+This VPK is free software. The engine/game code is licensed under the GNU
+General Public License, version 3 or (where stated in individual files) any
+later version. See licenses/GPL-3.0.txt and THIRD_PARTY_NOTICES.txt.
+
+The exact Corresponding Source is distributed beside this VPK as:
+
+  Amnesia-Vita-00.10-source.tar.xz
+
+Keep that archive and SHA256SUMS with the VPK. The archive contains the exact
+source snapshot used for the release, pinned dependency sources and
+patches, VitaSDK package recipes, build manifest, and instructions needed to
+rebuild/relink with modified LGPL libraries. The development repository is:
+
+  https://github.com/FridiNaTor1/HPL2-handyman
+
+Rebuild entry point:
+
+  VITASDK=/path/to/vitasdk \
+    amnesia/src/BuildScripts/build-vita.sh
+
+The build uses the VitaSDK snapshot identified in BUILD-MANIFEST.txt and builds
+the pinned vitaGL revision locally with `HAVE_FFP_SHADER_SUPPORT=1`. It also
+builds pinned vitaShaRK v1.5 locally with
+`DISABLE_SHACCCG_EXTENSIONS=1`. It never links the VitaSDK's stock
+`libvitaGL.a`, `libvitashark.a`, or `libSceShaccCgExt.a`.
+
+The source and VPK deliberately exclude copyrighted Amnesia retail assets and
+Sony's proprietary libshacccg.suprx. Players must supply both from sources they
+are legally entitled to use; neither is part of the Corresponding Source.
+
+This software is supplied without warranty. If the adjacent source archive or
+SHA256SUMS is missing, do not redistribute the VPK as a public release.

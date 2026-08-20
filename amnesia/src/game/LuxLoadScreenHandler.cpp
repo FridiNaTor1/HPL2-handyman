@@ -259,8 +259,15 @@ void cLuxLoadScreenHandler::DrawMenuScreen()
 
 	//////////////////////
 	//Draw Image
-	cVector2f vImageSize = pImage->GetImageSize();
-	pSet->DrawGfx(pImage, cVector3f(400,300,0)- cVector3f(vImageSize.x/2.0f, vImageSize.y/2.0f, 0));
+	if(pImage)
+	{
+		cVector2f vImageSize = pImage->GetImageSize();
+		pSet->DrawGfx(pImage, cVector3f(400,300,0)- cVector3f(vImageSize.x/2.0f, vImageSize.y/2.0f, 0));
+	}
+	else
+	{
+		Warning("Menu loading image could not be created; using the text-only loading screen.\n");
+	}
 	
 	//////////////////////
 	//Draw Text
@@ -272,7 +279,7 @@ void cLuxLoadScreenHandler::DrawMenuScreen()
 
 	//////////////////////
 	//Destroy Image
-	mpGui->DestroyGfx(pImage);
+	if(pImage) mpGui->DestroyGfx(pImage);
 }
 
 //-----------------------------------------------------------------------

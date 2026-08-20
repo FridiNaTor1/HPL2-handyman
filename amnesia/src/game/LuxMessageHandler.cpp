@@ -24,9 +24,26 @@
 #include "LuxHelpFuncs.h"
 #include "LuxJournal.h"
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 #include "LuxJournalTouchPolicy.h"
+#endif
+#if defined(__ANDROID__)
 #include "LuxTouchHudGfx.h"
+#endif
+
+#if defined(LUX_HAS_TOUCH_JOURNAL)
+static bool LuxUsesTouchJournalButton()
+{
+#if defined(HPL2_VITA)
+	// PS TV has no touch surface and uses Triangle for Journal. Keep the
+	// ordinary short-lived journal notification there instead of exposing a
+	// permanently visible, non-interactive touch affordance.
+	return gpBase && gpBase->mpInputHandler &&
+		!gpBase->mpInputHandler->IsVitaTV();
+#else
+	return true;
+#endif
+}
 #endif
 
 //-----------------------------------------------------------------------
@@ -49,8 +66,9 @@ cLuxMessageHandler::cLuxMessageHandler() : iLuxUpdateable("LuxMusicHandler")
 	tString sQuestAddedImage = gpBase->mpMenuCfg->GetString("Messages", "QuestAddedIcon","");
 	if(sQuestAddedImage != "")	mpQuestAddedIcon = pGui->CreateGfxImage(sQuestAddedImage, eGuiMaterial_Alpha);
 	else					mpQuestAddedIcon = NULL;
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	mbJournalTouchLegacyMask = false;
+#if defined(__ANDROID__)
 	mpJournalTouchBackgroundGfx = LuxCreateTouchControlBacking(pGui);
 	if(mpJournalTouchBackgroundGfx == NULL)
 	{
@@ -58,6 +76,10 @@ cLuxMessageHandler::cLuxMessageHandler() : iLuxUpdateable("LuxMusicHandler")
 		mpJournalTouchBackgroundGfx = pGui->CreateGfxImage(
 			"hud_crosshair_active.tga", eGuiMaterial_Alpha);
 	}
+#else
+	// Vita keeps only the journal icon from the Android gameplay overlay.
+	mpJournalTouchBackgroundGfx = NULL;
+#endif
 #endif
 
 	mvFontSize = gpBase->mpMenuCfg->GetVector2f("Messages", "GameMessageFontSize",0);
@@ -67,7 +89,7 @@ cLuxMessageHandler::cLuxMessageHandler() : iLuxUpdateable("LuxMusicHandler")
 
 cLuxMessageHandler::~cLuxMessageHandler()
 {
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	if(mpJournalTouchBackgroundGfx && gpBase && gpBase->mpEngine)
 		gpBase->mpEngine->GetGui()->DestroyGfx(mpJournalTouchBackgroundGfx);
 	mpJournalTouchBackgroundGfx = NULL;
@@ -101,8 +123,9 @@ void cLuxMessageHandler::Reset()
 	mfPauseMessageAlpha =0;
 
 	mbQuestMessageActive = false;
-#if defined(__ANDROID__)
-	mfQuestMessageAlpha = LuxJournalTouchIdleAlpha();
+#if defined(LUX_HAS_TOUCH_JOURNAL)
+	mfQuestMessageAlpha = LuxUsesTouchJournalButton() ?
+		LuxJournalTouchIdleAlpha() : 0.0f;
 	mbJournalNotificationSoundPending = false;
 #else
 	mfQuestMessageAlpha = 0;
@@ -156,17 +179,27 @@ void cLuxMessageHandler::StarQuestAddedMessage()
 
 void cLuxMessageHandler::StartJournalAddedMessage()
 {
-#if defined(__ANDROID__)
-	if(!LuxJournalTouchShouldNotify(gpBase->mpJournal &&
-		gpBase->mpJournal->HasUnreadEntry())) return;
+#if defined(LUX_HAS_TOUCH_JOURNAL)
+	const bool bTouchJournalButton = LuxUsesTouchJournalButton();
+	if(bTouchJournalButton &&
+		!LuxJournalTouchShouldNotify(gpBase->mpJournal &&
+			gpBase->mpJournal->HasUnreadEntry())) return;
 #endif
 	if(mbQuestMessageActive) return;
 
 	mbQuestMessageActive = true;
-#if defined(__ANDROID__)
-	mfQuestMessageAlpha = LuxJournalTouchNotificationStartAlpha(
-		mfQuestMessageAlpha);
-	mbJournalNotificationSoundPending = true;
+#if defined(LUX_HAS_TOUCH_JOURNAL)
+	if(bTouchJournalButton)
+	{
+		mfQuestMessageAlpha = LuxJournalTouchNotificationStartAlpha(
+			mfQuestMessageAlpha);
+		mbJournalNotificationSoundPending = true;
+	}
+	else
+	{
+		mfQuestMessageAlpha = 0.0f;
+		mbJournalNotificationSoundPending = false;
+	}
 #else
 	mfQuestMessageAlpha =0;
 #endif
@@ -177,7 +210,7 @@ void cLuxMessageHandler::AcknowledgeJournalEntry()
 {
 	mbQuestMessageActive = false;
 	mfQuestMessageTime = 0;
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	mbJournalNotificationSoundPending = false;
 #endif
 }
@@ -213,6 +246,10 @@ void cLuxMessageHandler::SetMessage(const tWString& asText, float afTime)
 
 void cLuxMessageHandler::Update(float afTimeStep)
 {
+#if defined(LUX_HAS_TOUCH_JOURNAL)
+	const bool bTouchJournalButton = LuxUsesTouchJournalButton();
+#endif
+
 	////////////////////////////////
 	// Message
 	if(mfMessageTime > 0)
@@ -232,55 +269,61 @@ void cLuxMessageHandler::Update(float afTimeStep)
 	// Quest message
 	if(mbQuestMessageActive)
 	{
-#if defined(__ANDROID__)
-		if(mbJournalNotificationSoundPending)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
+		if(bTouchJournalButton)
 		{
-			gpBase->mpHelpFuncs->PlayGuiSoundData(msQuestAddedSound,
-				eSoundEntryType_Gui);
-			mbJournalNotificationSoundPending = false;
-		}
+			if(mbJournalNotificationSoundPending)
+			{
+				gpBase->mpHelpFuncs->PlayGuiSoundData(msQuestAddedSound,
+					eSoundEntryType_Gui);
+				mbJournalNotificationSoundPending = false;
+			}
 
-		if(mfQuestMessageAlpha < 1)
-		{
-			mfQuestMessageAlpha += afTimeStep;
-			if(mfQuestMessageAlpha > 1)
-				mfQuestMessageAlpha = 1;
-		}
-		else
-		{
-			mfQuestMessageTime += afTimeStep;
-			if(mfQuestMessageTime > 3)
-				mbQuestMessageActive = false;
-		}
-#else
-		if(mfQuestMessageAlpha < 0.1)
-		{
-			mfQuestMessageAlpha += afTimeStep;
-			if(mfQuestMessageAlpha >= 0.1)
-				gpBase->mpHelpFuncs->PlayGuiSoundData(msQuestAddedSound, eSoundEntryType_Gui); //Have it here so that is not played directly!
-		}
-		else if(mfQuestMessageAlpha < 1)
-		{
-			mfQuestMessageAlpha += afTimeStep;
-			if(mfQuestMessageAlpha > 1)
+			if(mfQuestMessageAlpha < 1)
 			{
-				mfQuestMessageAlpha =1;
+				mfQuestMessageAlpha += afTimeStep;
+				if(mfQuestMessageAlpha > 1)
+					mfQuestMessageAlpha = 1;
+			}
+			else
+			{
+				mfQuestMessageTime += afTimeStep;
+				if(mfQuestMessageTime > 3)
+					mbQuestMessageActive = false;
 			}
 		}
 		else
-		{
-			mfQuestMessageTime += afTimeStep;
-			if(mfQuestMessageTime > 3)
-			{
-				mbQuestMessageActive = false;
-			}
-		}
 #endif
+		{
+			if(mfQuestMessageAlpha < 0.1)
+			{
+				mfQuestMessageAlpha += afTimeStep;
+				if(mfQuestMessageAlpha >= 0.1)
+					gpBase->mpHelpFuncs->PlayGuiSoundData(msQuestAddedSound, eSoundEntryType_Gui); //Have it here so that is not played directly!
+			}
+			else if(mfQuestMessageAlpha < 1)
+			{
+				mfQuestMessageAlpha += afTimeStep;
+				if(mfQuestMessageAlpha > 1)
+				{
+					mfQuestMessageAlpha =1;
+				}
+			}
+			else
+			{
+				mfQuestMessageTime += afTimeStep;
+				if(mfQuestMessageTime > 3)
+				{
+					mbQuestMessageActive = false;
+				}
+			}
+		}
 	}
 	else
 	{
-#if defined(__ANDROID__)
-		const float fTargetAlpha = LuxJournalTouchIdleAlpha();
+#if defined(LUX_HAS_TOUCH_JOURNAL)
+		const float fTargetAlpha = bTouchJournalButton ?
+			LuxJournalTouchIdleAlpha() : 0.0f;
 #else
 		const float fTargetAlpha = 0;
 #endif
@@ -298,9 +341,11 @@ void cLuxMessageHandler::Update(float afTimeStep)
 		}
 	}
 
-#if defined(__ANDROID__)
-	if(LuxJournalTouchShouldGlow(gpBase->mpJournal &&
-		gpBase->mpJournal->HasUnreadEntry()))
+#if defined(LUX_HAS_TOUCH_JOURNAL)
+	if(bTouchJournalButton ?
+		LuxJournalTouchShouldGlow(gpBase->mpJournal &&
+			gpBase->mpJournal->HasUnreadEntry()) :
+		mfQuestMessageAlpha > 0)
 	{
 		mQuestOscill.Update(afTimeStep);
 	}
@@ -378,7 +423,7 @@ void cLuxMessageHandler::DrawQuestAdded()
 
 	const cVector3f vPos = GetJournalNotificationPosition();
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	if(mpJournalTouchBackgroundGfx)
 	{
 		const cVector2f vIconSize = mpQuestAddedIcon->GetActiveSize();
@@ -396,9 +441,10 @@ void cLuxMessageHandler::DrawQuestAdded()
 #endif
 	gpBase->mpGameHudSet->DrawGfx(mpQuestAddedIcon, vPos, -1, cColor(1, mfQuestMessageAlpha));
 
-#if defined(__ANDROID__)
-	const bool bGlow = LuxJournalTouchShouldGlow(
-		gpBase->mpJournal && gpBase->mpJournal->HasUnreadEntry());
+#if defined(LUX_HAS_TOUCH_JOURNAL)
+	const bool bGlow = LuxUsesTouchJournalButton() ?
+		LuxJournalTouchShouldGlow(gpBase->mpJournal &&
+			gpBase->mpJournal->HasUnreadEntry()) : true;
 #else
 	const bool bGlow = true;
 #endif
@@ -414,7 +460,19 @@ cVector3f cLuxMessageHandler::GetJournalNotificationPosition() const
 {
 	const cVector2f vSafeOffset = LuxCalcGuiSafeOffset(
 		gpBase->mvHudVirtualCenterSize, gpBase->mvHudVirtualOffset);
-#if defined(__ANDROID__)
+#if defined(HPL2_VITA)
+	if(LuxUsesTouchJournalButton())
+	{
+		// Handheld Vita has no other gameplay touch HUD to avoid; keep Journal
+		// at the natural top-left corner requested for front-touch access.
+		return cVector3f(20.0f - vSafeOffset.x,
+			20.0f - vSafeOffset.y, 10.0f);
+	}
+	const cVector2f vPos2D = gpBase->mvHudVirtualCenterSize -
+		mpQuestAddedIcon->GetActiveSize() - cVector2f(20,20);
+	return cVector3f(vPos2D.x + vSafeOffset.x,
+		vPos2D.y + vSafeOffset.y, 10.0f);
+#elif defined(__ANDROID__)
 	// Leave the top-left BAG control unobstructed while keeping the book within
 	// the same centered 16:9 safe area on ultra-wide displays.
 	return cVector3f(20.0f - vSafeOffset.x, 112.0f, 10.0f);
@@ -426,10 +484,11 @@ cVector3f cLuxMessageHandler::GetJournalNotificationPosition() const
 #endif
 }
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 bool cLuxMessageHandler::PointOverJournalNotification(
 	const cVector2f& avHudPos) const
 {
+	if(!LuxUsesTouchJournalButton()) return false;
 	if(!LuxJournalTouchButtonIsInteractive(mpQuestAddedIcon != NULL,
 		gpBase->mpJournal != NULL))
 	{

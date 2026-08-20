@@ -24,7 +24,11 @@
 
 #include "impl/LowLevelGraphicsSDL.h"
 
+#ifdef HPL2_VITA
+#include "impl/VitaGLCompat.h"
+#else
 #include <GL/glew.h>
+#endif
 
 namespace hpl {
 
@@ -110,11 +114,18 @@ namespace hpl {
 
 		glBindBufferARB(GL_ARRAY_BUFFER_ARB,0);
 
+#ifdef HPL2_VITA
+		DisableVitaGLCustomVertexAttributes();
+#endif
+
 		for(size_t i=0; i<mvElementArrays.size(); ++i)
 		{
 			cVtxBufferGLElementArray *pElement = mvElementArrays[i];
 
 			int lTextureUnit = GetVertexElementTextureUnit(pElement->mType);
+#ifdef HPL2_VITA
+			if(lTextureUnit >= 2) continue;
+#endif
 			if(lTextureUnit >=0) glClientActiveTextureARB(GL_TEXTURE0_ARB + lTextureUnit);
 
 			glDisableClientState( GetGLArrayFromVertexElement(pElement->mType) );
@@ -147,6 +158,36 @@ namespace hpl {
 
 	void cVertexBufferOGL_Array::SetVertexStates()
 	{
+#ifdef HPL2_VITA
+		if(IsVitaGLCustomProgramActive())
+		{
+			// Client pointers must not accidentally be interpreted as offsets into
+			// a VBO left by a previous hardware-buffer draw.
+			glBindBufferARB(GL_ARRAY_BUFFER_ARB, 0);
+			PrepareVitaGLCustomVertexAttributes();
+
+			for(size_t i = 0; i < mvElementArrays.size(); ++i)
+			{
+				cVtxBufferGLElementArray *pElement = mvElementArrays[i];
+				const int lAttribute =
+					GetVitaGLAttributeFromVertexElement(pElement->mType);
+				if(lAttribute < 0) continue;
+
+				const GLenum GLType =
+					GetGLTypeFromVertexFormat(pElement->mFormat);
+				const GLboolean bNormalized =
+					pElement->mType == eVertexBufferElement_Color0 &&
+					pElement->mFormat == eVertexBufferElementFormat_Byte
+						? GL_TRUE : GL_FALSE;
+
+				glEnableVertexAttribArray(lAttribute);
+				glVertexAttribPointer(lAttribute, pElement->mlElementNum,
+					GLType, bNormalized, 0, pElement->GetArrayPtr());
+			}
+			return;
+		}
+#endif
+
 		for(size_t i=0; i<mvElementArrays.size(); ++i)
 		{
 			cVtxBufferGLElementArray *pElement = mvElementArrays[i];
@@ -155,6 +196,9 @@ namespace hpl {
 			int lSize = pElement->mlElementNum;
 
 			int lTextureUnit = GetVertexElementTextureUnit(pElement->mType);
+#ifdef HPL2_VITA
+			if(lTextureUnit >= 2) continue;
+#endif
 			if(lTextureUnit >=0) glClientActiveTextureARB(GL_TEXTURE0_ARB + lTextureUnit);
 
 			glEnableClientState( GetGLArrayFromVertexElement(pElement->mType) );

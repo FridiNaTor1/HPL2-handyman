@@ -75,9 +75,18 @@ namespace hpl {
 		m_mtxViewProj = cMatrixf::Identity;
 		m_mtxProjection = cMatrixf::Identity;
 
+		#if defined(HPL2_VITA)
+		// RendererVitaForward uses analytic cone attenuation; its shader does not
+		// consume the desktop renderer's 1D spotlight falloff texture.
+		mpSpotFalloffMap = NULL;
+		#else
 		mpSpotFalloffMap = mpTextureManager->Create1D("core_falloff_linear",false);
-		mpSpotFalloffMap->SetWrapS(eTextureWrap_ClampToEdge);
-		mpSpotFalloffMap->SetWrapT(eTextureWrap_ClampToEdge);
+		if(mpSpotFalloffMap)
+		{
+			mpSpotFalloffMap->SetWrapS(eTextureWrap_ClampToEdge);
+			mpSpotFalloffMap->SetWrapT(eTextureWrap_ClampToEdge);
+		}
+		#endif
 
 		UpdateBoundingVolume();
 	}

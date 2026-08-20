@@ -73,6 +73,14 @@ int WINAPI WinMain(	HINSTANCE hInstance,  HINSTANCE hPrevInstance,LPSTR	lpCmdLin
 #else
 int main(int argc, char *argv[])
 {
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	// Capture failures that occur before cLuxBase has loaded main_init.cfg.
+	// VitaSDK's mkdir is non-recursive, so create both levels explicitly.
+	mkdir("ux0:data/Amnesia", 0755);
+	mkdir("ux0:data/Amnesia/debug", 0755);
+	hpl::SetLogFile(_W("ux0:data/Amnesia/debug/hpl.log"));
+	hpl::SetUpdateLogFile(_W("ux0:data/Amnesia/debug/hpl_update.log"));
+#endif
 #if defined(__linux__) && !defined(__ANDROID__)
 	if(!std::setlocale(LC_CTYPE, "")) {
 		fprintf(stderr, "Can't set the specified locale! Check LANG, LC_CTYPE, LC_ALL.\n");
@@ -106,7 +114,17 @@ int main(int argc, char *argv[])
 	if (!cwd) {
         hpl::tString dataDir = hpl::cPlatform::GetDataDir();
 
-        chdir(dataDir.c_str());
+#ifdef HPL2_VITA
+		if(chdir(dataDir.c_str()) != 0)
+		{
+			hpl::FatalError("Unable to open the required PS Vita game-data directory "
+				"'ux0:data/Amnesia/game'. Copy the retail Amnesia data there with "
+				"VitaShell, then launch the game again.\n");
+			return 1;
+		}
+#else
+		chdir(dataDir.c_str());
+#endif
 	}
 
 	return hplMain(cmdline);

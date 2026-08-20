@@ -152,9 +152,16 @@ cLuxInventory::cLuxInventory() : iLuxUpdateable("LuxInventory")
 
 	mpWhiteGfx = mpGui->CreateGfxFilledRect(cColor(1,1), eGuiMaterial_Alpha);
  
+#if defined(HPL2_VITA)
+	// The original effect samples a rectangle render target. Keep a sharp 2D
+	// gameplay capture on Vita so inventory remains usable without that API.
+	mpEffectProgram = NULL;
+	Log(" Vita inventory background: sharp 2D capture (rectangle effect unavailable).\n");
+#else
 	cParserVarContainer programVars;
 	mpEffectProgram = mpGraphics->CreateGpuProgramFromShaders("InventoryEffect","inventory_screen_effect_vtx.glsl",
-																"inventory_screen_effect_frag.glsl", &programVars);
+															"inventory_screen_effect_frag.glsl", &programVars);
+#endif
 
 	mpFontDefault = NULL;
 	mpFontHeader = NULL;
@@ -800,7 +807,7 @@ void cLuxInventory::OnEnterContainer(const tString& asOldContainer)
 	
 #endif
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_UI)
 	// Touch positions still drive the GUI, but no cursor is drawn until a
 	// physical mouse becomes the active pointer device.
 	mpGuiSet->SetDrawMouse(false);
@@ -892,11 +899,22 @@ void cLuxInventory::OnDraw(float afFrameTime)
 {
 	////////////////////////
 	//Draw background
+#if defined(HPL2_VITA)
+	// The display buffer's alpha is not a reliable part of a Vita screenshot.
+	// Repaint an opaque backdrop every frame so focus arrows and item effects
+	// cannot accumulate when the inventory viewport has no world to clear it.
+	mpGuiSet->DrawGfx(mpWhiteGfx,
+		mvGuiSetStartPos+cVector3f(0,0,-0.1f), mvGuiSetSize, cColor(0,1));
+	if(mpScreenGfx)
+		mpGuiSet->DrawGfx(mpScreenGfx,
+			mvGuiSetStartPos+cVector3f(0,0,0), mvGuiSetSize);
+#else
 	if(mpScreenGfx && mfAlpha<1) 
 		mpGuiSet->DrawGfx(mpScreenGfx,mvGuiSetStartPos+cVector3f(0,0,0),mvGuiSetSize);
 
 	if(mpScreenBgGfx)
 		mpGuiSet->DrawGfx(mpScreenBgGfx,mvGuiSetStartPos+cVector3f(0,0,0.2f),mvGuiSetSize,cColor(1, mfAlpha));
+#endif
 
 	//////////////////////////////////
 	//Fade
@@ -1571,6 +1589,23 @@ void cLuxInventory::CreateScreenTextures()
 	cVector3l vTexSize = pLowGfx->GetScreenSizeInt();
 	vTexSize.z = 0;
 
+#if defined(HPL2_VITA)
+	mpScreenBgTexture = NULL;
+	mpScreenGfx = NULL;
+	mpScreenBgGfx = NULL;
+	mpScreenTexture = mpGraphics->CreateTexture("Screen",eTextureType_2D,eTextureUsage_RenderTarget);
+	if(mpScreenTexture == NULL ||
+		mpScreenTexture->CreateFromRawData(vTexSize,ePixelFormat_RGBA,NULL) == false)
+	{
+		if(mpScreenTexture) mpGraphics->DestroyTexture(mpScreenTexture);
+		mpScreenTexture = NULL;
+		Warning("Could not allocate the Vita inventory background; using black.\n");
+		return;
+	}
+	mpScreenTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
+
+	mpScreenGfx = mpGui->CreateGfxTexture(mpScreenTexture,false,eGuiMaterial_Diffuse);
+#else
 	mpScreenTexture = mpGraphics->CreateTexture("Screen",eTextureType_Rect,eTextureUsage_RenderTarget);
 	mpScreenTexture->CreateFromRawData(vTexSize,ePixelFormat_RGBA,NULL);
 	mpScreenTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
@@ -1580,6 +1615,7 @@ void cLuxInventory::CreateScreenTextures()
 
 	mpScreenGfx = mpGui->CreateGfxTexture(mpScreenTexture,false,eGuiMaterial_Diffuse);
 	mpScreenBgGfx = mpGui->CreateGfxTexture(mpScreenBgTexture,false,eGuiMaterial_Alpha);
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -1587,6 +1623,17 @@ void cLuxInventory::CreateScreenTextures()
 void cLuxInventory::RenderBackgroundImage()
 {
 	iLowLevelGraphics *pLowGfx = mpGraphics->GetLowLevel();
+
+#if defined(HPL2_VITA)
+	// Capture the world without HUD, then restore the regular background render.
+	gpBase->mpHelpFuncs->RenderBackgroundScreen(false);
+	if(mpScreenTexture)
+		pLowGfx->CopyFrameBufferToTexure(mpScreenTexture,0,pLowGfx->GetScreenSizeInt(),0);
+	gpBase->mpHelpFuncs->RenderBackgroundScreen(true);
+	pLowGfx->FlushRendering();
+	pLowGfx->WaitAndFinishRendering();
+	return;
+#endif
 
 	//////////////////////////////
 	// Create frame buffers
@@ -2075,10 +2122,43 @@ bool cLuxInventory::OilOnDraw(iWidget* apWidget, const cGuiMessageData& aData)
 	////////////////////////
 	//Oil container with remaining oil
 	const cVector2f& vFullOilSize = apWidget->GetSize();
-	float fRemainingOilHeight = gpBase->mpPlayer->GetLampOil()*0.01f * vFullOilSize.y;
+	float fRemainingOilHeight = cMath::Clamp(gpBase->mpPlayer->GetLampOil(), 0.0f, 100.0f)*0.01f * vFullOilSize.y;
 
+#if defined(HPL2_VITA)
+	// The desktop effect moves two oversized liquid quads below GUI clip planes.
+	// Vita's fixed-function clip distances are not reliable for these queued GUI
+	// draws, which lets the quads wander outside the can. Draw a bottom-anchored
+	// fill directly at its final bounds instead; the bubbles provide the motion.
+	if(fRemainingOilHeight > kEpsilonf)
+	{
+		const cVector3f& vOilPos = apWidget->GetGlobalPosition();
+		const cVector3f vFillPos(vOilPos.x,
+			vOilPos.y + vFullOilSize.y - fRemainingOilHeight,
+			vOilPos.z + 0.6f);
+		const cVector2f vFillSize(vFullOilSize.x, fRemainingOilHeight);
+
+		mpGuiSet->DrawGfx(mpOilLiquid, vFillPos, vFillSize,
+			cColor(1, 0.9f*mfAlpha));
+
+		for(int i=0; i<3; ++i)
+		{
+			const cVector2f& vBubbleSize = mpOilBubble[i]->GetActiveSize();
+			const cVector3f& vBubblePos = mvOilBubblePos[i];
+			const float fFillTop = vFillPos.y;
+			const float fFillBottom = vOilPos.y + vFullOilSize.y;
+
+			if(vBubblePos.x >= vOilPos.x &&
+				vBubblePos.x + vBubbleSize.x <= vOilPos.x + vFullOilSize.x &&
+				vBubblePos.y >= fFillTop &&
+				vBubblePos.y + vBubbleSize.y <= fFillBottom)
+			{
+				mpGuiSet->DrawGfx(mpOilBubble[i], vBubblePos, vBubbleSize,
+					cColor(1, mfAlpha));
+			}
+		}
+	}
+#else
 	cVector3f vOilStart = vOilCenter-cVector3f(vFullOilSize)*0.5f;
-	cVector2f vSize = cVector2f(vFullOilSize.x, fRemainingOilHeight);
 
 	////////////////////////////////////
 	// Set clip region so nothing is drawn outside the oil height
@@ -2110,6 +2190,7 @@ bool cLuxInventory::OilOnDraw(iWidget* apWidget, const cGuiMessageData& aData)
 	///////////////////////////////
 	// Return to normal
 	mpGuiSet->SetCurrentClipRegion(pOldClipRegion);
+#endif
 	
 	///////////////////////////////
 	// Draw frame
@@ -2135,7 +2216,7 @@ bool cLuxInventory::OilOnUpdate(iWidget* apWidget, const cGuiMessageData& aData)
 	MouseOverWidgetUpdate(apWidget, kTranslate("Inventory", "LampOil"), kTranslate("Inventory", "LampOilDesc"));
 
 	const cVector2f& vFullOilSize = apWidget->GetSize();
-	float fRemainingOilHeight = gpBase->mpPlayer->GetLampOil()*0.01f * vFullOilSize.y;
+	float fRemainingOilHeight = cMath::Clamp(gpBase->mpPlayer->GetLampOil(), 0.0f, 100.0f)*0.01f * vFullOilSize.y;
 
 	if(fRemainingOilHeight<kEpsilonf)
 		return true;
@@ -2145,6 +2226,37 @@ bool cLuxInventory::OilOnUpdate(iWidget* apWidget, const cGuiMessageData& aData)
 	// Update a var used to move oil
 	mfOilMovementT += aData.mfVal;
 
+#if defined(HPL2_VITA)
+	// Keep every bubble inside the visible fill. Each bubble wraps as soon as it
+	// reaches the surface so low oil levels do not leave stale bubbles elsewhere.
+	const cVector3f& vOilPos = apWidget->GetGlobalPosition();
+	const float fFillTop = vOilPos.y + vFullOilSize.y - fRemainingOilHeight;
+	const float fFillBottom = vOilPos.y + vFullOilSize.y;
+	for(int i=0; i<3; ++i)
+	{
+		const cVector2f& vBubbleSize = mpOilBubble[i]->GetActiveSize();
+		const float fMaxBubbleX = vOilPos.x + cMath::Max(0.0f,
+			vFullOilSize.x - vBubbleSize.x);
+		const bool bOutsideFill =
+			mvOilBubblePos[i].x < vOilPos.x ||
+			mvOilBubblePos[i].x + vBubbleSize.x > vOilPos.x + vFullOilSize.x ||
+			mvOilBubblePos[i].y < fFillTop ||
+			mvOilBubblePos[i].y + vBubbleSize.y > fFillBottom;
+
+		if(bOutsideFill)
+		{
+			mvOilBubbleSpeed[i] = vFullOilSize.y*0.5f *
+				cMath::RandRectf(0.5f, 1.25f);
+			mvOilBubblePos[i].x = cMath::RandRectf(vOilPos.x, fMaxBubbleX);
+			mvOilBubblePos[i].y = fFillBottom - vBubbleSize.y;
+			mvOilBubblePos[i].z = vOilPos.z + 0.7f;
+		}
+		else
+		{
+			mvOilBubblePos[i].y -= aData.mfVal*mvOilBubbleSpeed[i];
+		}
+	}
+#else
 	///////////////////////////////////
 	// Update bubble position
 	int lOutsideCount = 0; //The number of bubbles that reached the top
@@ -2171,6 +2283,7 @@ bool cLuxInventory::OilOnUpdate(iWidget* apWidget, const cGuiMessageData& aData)
 			mvOilBubblePos[i].x = cMath::RandRectf(vOilPos.x, vOilPos.x+vFullOilSize.x);
 		}
 	}
+#endif
 	
 	return true;
 }

@@ -281,16 +281,19 @@ namespace hpl {
 		mpResources->Init(mpGraphics,mpSystem, mpSound,mpScene,mpGui, mpPhysics);
 
 		//Init the graphics
-		mpGraphics->Init(	apVars->mGraphics.mvScreenSize.x,
-							apVars->mGraphics.mvScreenSize.y,
-							apVars->mGraphics.mlDisplay,
-							apVars->mGraphics.mlScreenBpp,
-							apVars->mGraphics.mbFullscreen,
-							apVars->mGraphics.mlMultisampling, 
-							apVars->mGraphics.mGpuProgramFormat,
-							apVars->mGraphics.msWindowCaption,
-							apVars->mGraphics.mvWindowPosition,
-							mpResources,alHplSetupFlags);
+		if(mpGraphics->Init(apVars->mGraphics.mvScreenSize.x,
+			apVars->mGraphics.mvScreenSize.y,
+			apVars->mGraphics.mlDisplay,
+			apVars->mGraphics.mlScreenBpp,
+			apVars->mGraphics.mbFullscreen,
+			apVars->mGraphics.mlMultisampling,
+			apVars->mGraphics.mGpuProgramFormat,
+			apVars->mGraphics.msWindowCaption,
+			apVars->mGraphics.mvWindowPosition,
+			mpResources, alHplSetupFlags) == false)
+		{
+			FatalError("Graphics module initialization failed; engine startup aborted.\n");
+		}
 		
 		//Init Sound
 		mpSound->Init(mpResources, apVars->mSound.mlSoundDeviceID,

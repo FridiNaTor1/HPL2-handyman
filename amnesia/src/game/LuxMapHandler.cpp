@@ -34,6 +34,58 @@
 #include "LuxEnemy.h"
 #include "LuxAchievementHandler.h"
 
+#include "resources/ParticleManager.h"
+#include "resources/SoundManager.h"
+
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+#include "impl/VitaGLCompat.h"
+#include <malloc.h>
+#include <psp2/kernel/sysmem.h>
+
+extern "C" unsigned int _get_vita_heap_size();
+
+namespace
+{
+	void LuxLogVitaFirstMapMemory()
+	{
+		static bool bLogged = false;
+		if(bLogged) return;
+		bLogged = true;
+
+		SceKernelFreeMemorySizeInfo freeMemory;
+		freeMemory.size = sizeof(freeMemory);
+		const struct mallinfo heapInfo = mallinfo();
+		const size_t heapSize = _get_vita_heap_size();
+		const size_t heapCommitted = heapInfo.arena <= heapSize ?
+			heapInfo.arena : heapSize;
+		const size_t heapFree = heapSize - heapCommitted + heapInfo.fordblks;
+		if(sceKernelGetFreeMemorySize(&freeMemory) == 0)
+		{
+			Log("Vita memory after first map: newlib free/total=%u/%u KiB "
+				"(used=%u KiB), system user=%u KiB, "
+				"CDRAM=%u KiB, phycont=%u KiB; vitaGL free/total "
+				"RAM=%u/%u KiB, VRAM=%u/%u KiB, phycont=%u/%u KiB.\n",
+				(unsigned int)(heapFree / 1024),
+				(unsigned int)(heapSize / 1024),
+				(unsigned int)(heapInfo.uordblks / 1024),
+				(unsigned int)(freeMemory.size_user / 1024),
+				(unsigned int)(freeMemory.size_cdram / 1024),
+				(unsigned int)(freeMemory.size_phycont / 1024),
+				(unsigned int)(vglMemFree(VGL_MEM_RAM) / 1024),
+				(unsigned int)(vglMemTotal(VGL_MEM_RAM) / 1024),
+				(unsigned int)(vglMemFree(VGL_MEM_VRAM) / 1024),
+				(unsigned int)(vglMemTotal(VGL_MEM_VRAM) / 1024),
+				(unsigned int)(vglMemFree(VGL_MEM_PHYCONT) / 1024),
+				(unsigned int)(vglMemTotal(VGL_MEM_PHYCONT) / 1024));
+		}
+		else
+		{
+			Warning("Could not query Vita memory after first map.\n");
+		}
+	}
+}
+#endif
+
 //////////////////////////////////////////////////////////////////////////
 // SOUND ENTITY CALLBACK
 //////////////////////////////////////////////////////////////////////////
@@ -198,6 +250,17 @@ cLuxMapHandler::cLuxMapHandler() : iLuxUpdateable("LuxMapHandler")
 	mpPostEffect_Sepia = pGraphics->CreatePostEffect(&sepiaParams);
 	pPostEffectComp->AddPostEffect(mpPostEffect_Sepia, 4);
 	mpPostEffect_Sepia->SetActive(false);
+
+#if defined(HPL2_VITA)
+	// VitaForward renders directly to the display and intentionally has no
+	// post-effect source texture. Keep valid effect objects for the existing
+	// gameplay API, but make every screen-space effect fail closed even before
+	// the main config has been loaded.
+	mpPostEffect_Bloom->SetDisabled(true);
+	mpPostEffect_ImageTrail->SetDisabled(true);
+	mpPostEffect_RadialBlur->SetDisabled(true);
+	mpPostEffect_Sepia->SetDisabled(true);
+#endif
 	
 	//////////////////////////
 	//Saving
@@ -346,7 +409,13 @@ void cLuxMapHandler::SaveUserConfig()
 void cLuxMapHandler::CreateDataCache()
 {
 	if(mpDataCache) DestroyDataCache();
-	
+
+#if defined(HPL2_VITA)
+	// This optional cache pins every current texture, mesh and animation. Vita
+	// needs that memory available for gameplay and the next map instead.
+	return;
+#endif
+
 	mpDataCache = hplNew(cLuxModelCache, () );
 	mpDataCache->Create();
 }
@@ -476,6 +545,10 @@ void cLuxMapHandler::SetCurrentMap(cLuxMap* apMap, bool abRunScript, bool abFirs
 
 		mRenderCallback.mpPhysicsWorld = mpCurrentMap->GetPhysicsWorld();
 		mRenderCallback.mpLowLevelGfx = gpBase->mpEngine->GetGraphics()->GetLowLevel();
+
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		LuxLogVitaFirstMapMemory();
+#endif
 	}
 	else
 	{
@@ -553,10 +626,19 @@ void cLuxMapHandler::AppGotInputFocus()
 
 void cLuxMapHandler::LoadMainConfig()
 {
+#if defined(HPL2_VITA)
+	// Never trust a copied/stale desktop config to enable a post chain which
+	// VitaForward cannot supply with an off-screen source texture.
+	mpPostEffect_Bloom->SetDisabled(true);
+	mpPostEffect_ImageTrail->SetDisabled(true);
+	mpPostEffect_Sepia->SetDisabled(true);
+	mpPostEffect_RadialBlur->SetDisabled(true);
+#else
 	mpPostEffect_Bloom->SetDisabled(gpBase->mpMainConfig->GetBool("Graphics", "PostEffectBloom", true)==false);
 	mpPostEffect_ImageTrail->SetDisabled(gpBase->mpMainConfig->GetBool("Graphics", "PostEffectImageTrail", true)==false);
 	mpPostEffect_Sepia->SetDisabled(gpBase->mpMainConfig->GetBool("Graphics", "PostEffectSepia", true)==false);
 	mpPostEffect_RadialBlur->SetDisabled(gpBase->mpMainConfig->GetBool("Graphics", "PostEffectRadialBlur", true)==false);
+#endif
 
 	cRenderSettings *pRenderSettings = mpViewport->GetRenderSettings();
 	pRenderSettings->mbUseEdgeSmooth = gpBase->mpConfigHandler->mbEdgeSmooth; //This is saved in config handler!
@@ -564,10 +646,17 @@ void cLuxMapHandler::LoadMainConfig()
 
 void cLuxMapHandler::SaveMainConfig()
 {
+#if defined(HPL2_VITA)
+	gpBase->mpMainConfig->SetBool("Graphics", "PostEffectBloom", false);
+	gpBase->mpMainConfig->SetBool("Graphics", "PostEffectImageTrail", false);
+	gpBase->mpMainConfig->SetBool("Graphics", "PostEffectSepia", false);
+	gpBase->mpMainConfig->SetBool("Graphics", "PostEffectRadialBlur", false);
+#else
 	gpBase->mpMainConfig->SetBool("Graphics", "PostEffectBloom", mpPostEffect_Bloom->IsDisabled()==false);
 	gpBase->mpMainConfig->SetBool("Graphics", "PostEffectImageTrail", mpPostEffect_ImageTrail->IsDisabled()==false);
 	gpBase->mpMainConfig->SetBool("Graphics", "PostEffectSepia", mpPostEffect_Sepia->IsDisabled()==false);
 	gpBase->mpMainConfig->SetBool("Graphics", "PostEffectRadialBlur", mpPostEffect_RadialBlur->IsDisabled()==false);
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -640,25 +729,43 @@ void cLuxMapHandler::CheckMapChange(float afTimeStep)
 		//////////////////////
 		// Fadeout sounds and disable stop (meaning they will fade even when sound entities are destroyed)
 		gpBase->mpEngine->GetSound()->GetSoundHandler()->FadeOutAll(eSoundEntryType_World, 0.5f, true);
-		
+
+		cLuxMap *pLastMap = mpCurrentMap;
+		const tString sOldMapName = pLastMap ? pLastMap->GetName() : "";
+		const bool bFirstTime = mpSavedGame->MapExists(sNewMapName)==false;
+
+#if defined(HPL2_VITA)
+		// A second full map does not fit beside the current world and its cached
+		// models on Vita. The old state is already saved above, so release it and
+		// the inexpensive particle/sound caches before allocating the new map.
+		DestroyDataCache();
+		if(pLastMap)
+		{
+			DestroyMap(pLastMap, false);
+			pLastMap = NULL;
+		}
+		gpBase->mpEngine->GetResources()->GetParticleManager()->DestroyUnused(0);
+		gpBase->mpEngine->GetResources()->GetSoundManager()->DestroyUnused(0);
+#endif
+
 		//////////////////////
 		// Load new map
-		cLuxMap *pLastMap = mpCurrentMap;
 		cLuxMap *pMap = LoadMap(mMapChangeData.msMapFile,true);
 		if(pMap == NULL)
 		{
 			Error("Could not load map '%s'!\n", mMapChangeData.msMapFile.c_str());
+			mpSavedGameMutex->Unlock();
 			return;
 		}
-		
-		if(pLastMap)
+
+		if(sOldMapName.empty()==false)
 		{
-			if (pLastMap->GetName() == "08_cellar_maze" && pMap->GetName() == "09_back_hall")
+			if (sOldMapName == "08_cellar_maze" && pMap->GetName() == "09_back_hall")
 			{
 				gpBase->mpAchievementHandler->UnlockAchievement(eLuxAchievement_EscapeArtist);
 			}
 
-			if (pLastMap->GetName() == "14_elevator" && pMap->GetName() == "15_prison_south")
+			if (sOldMapName == "14_elevator" && pMap->GetName() == "15_prison_south")
 			{
 				gpBase->mpAchievementHandler->UnlockAchievement(eLuxAchievement_Descendant);
 			}
@@ -666,7 +773,7 @@ void cLuxMapHandler::CheckMapChange(float afTimeStep)
 			//////////////
 			// HARDMODE
 			if (gpBase->mbHardMode &&
-				pLastMap->GetName() == "27_torture_chancel_redux" && pMap->GetName() == "28_inner_sanctum")
+				sOldMapName == "27_torture_chancel_redux" && pMap->GetName() == "28_inner_sanctum")
 			{
 				gpBase->mpPlayer->AddSanity(100.f, true);
 			}
@@ -674,10 +781,10 @@ void cLuxMapHandler::CheckMapChange(float afTimeStep)
 
 		//////////////////////
 		// Set new and destroy old
-		bool bFirstTime = mpSavedGame->MapExists(sNewMapName)==false;	
-		
 		SetCurrentMap(pMap, false, bFirstTime, mMapChangeData.msStartPos);
+#if !defined(HPL2_VITA)
 		DestroyMap(pLastMap, false);
+#endif
 
 		//////////////////////
 		// Load new map data
@@ -719,5 +826,3 @@ void cLuxMapHandler::CheckMapChange(float afTimeStep)
 }
 
 //-----------------------------------------------------------------------
-
-

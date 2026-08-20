@@ -165,8 +165,9 @@ namespace hpl {
 
 	tWString cPlatform::GetFullFilePath(const tWString& asFilePath)
 	{
-		char rpath[PATH_MAX];
-		realpath(cString::To8Char(asFilePath).c_str(), rpath);
+		char rpath[PATH_MAX] = {0};
+		if(realpath(cString::To8Char(asFilePath).c_str(), rpath) == NULL)
+			return _W("");
 		tWString ret = cString::To16Char(tString(rpath)); 
 		return ret;
 	}
@@ -319,7 +320,12 @@ namespace hpl {
 	}
 
 	//-----------------------------------------------------------------------
-	#if defined(__ANDROID__)
+	#if defined(HPL2_VITA)
+		tString cPlatform::GetDataDir()
+		{
+			return "ux0:data/Amnesia/game";
+		}
+	#elif defined(__ANDROID__)
 	    tString cPlatform::GetDataDir()
 	    {
 			const char* pInternal = SDL_AndroidGetInternalStoragePath();
@@ -451,6 +457,8 @@ namespace hpl {
 	{
 #if defined(__ANDROID__)
 		return ePlatform_Android;
+#elif defined(HPL2_VITA)
+		return ePlatform_Vita;
 #elif defined(__linux__)
 		return ePlatform_Linux;
 #elif defined(__APPLE__)
@@ -461,7 +469,9 @@ namespace hpl {
 	}
 
 	//-----------------------------------------------------------------------
-#if defined(__ANDROID__) && defined(__aarch64__)
+#if defined(HPL2_VITA)
+	tString cPlatform::msName = "PlayStation Vita";
+#elif defined(__ANDROID__) && defined(__aarch64__)
 	tString cPlatform::msName = "Android ARM64";
 #elif defined(__ANDROID__)
 	tString cPlatform::msName = "Android ARM";
@@ -501,7 +511,9 @@ namespace hpl {
 		switch (aPathType)
 		{
 			case eSystemPath_Personal: {
-#ifdef __ANDROID__
+#if defined(HPL2_VITA)
+				tWString sDir = _W("ux0:data/");
+#elif defined(__ANDROID__)
 				char* pPath = SDL_GetPrefPath("Frictional Games", "Amnesia");
 				if(pPath == NULL) return _W("");
 				tWString sDir = cString::To16Char(tString(pPath));
@@ -539,7 +551,7 @@ namespace hpl {
 	{
 #if defined(__APPLE__)
 		OSXLaunchURL(cString::To8Char(asURL));
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__) || defined(HPL2_VITA)
 		if(SDL_OpenURL(cString::To8Char(asURL).c_str()) != 0)
 			Error("Could not open URL %ls: %s\n", asURL.c_str(), SDL_GetError());
 #else
@@ -560,7 +572,7 @@ namespace hpl {
 	{
 #if defined(__APPLE__)
         return OSXOpenFile(cString::To8Char(asPath));
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__) || defined(HPL2_VITA)
 		return false;
 #else
 		pid_t pID = fork();
@@ -583,7 +595,7 @@ namespace hpl {
         bool ret = true;
 #if defined(__APPLE__)
 		ret = OSXRunProgram(cString::To8Char(asPath), cString::To8Char(asParams));
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__) || defined(HPL2_VITA)
 		ret = false;
 #else
 		pid_t pID = fork();

@@ -49,6 +49,22 @@
 
 cLuxPostEffect_Insanity::cLuxPostEffect_Insanity(cGraphics *apGraphics, cResources *apResources) : iLuxPostEffect(apGraphics, apResources)
 {
+	mpProgram = NULL;
+	mpZoomMap = NULL;
+	mfT = 0;
+	mfAnimCount = 0;
+	mfWaveAlpha = 0.0f;
+	mfZoomAlpha = 0.0f;
+	mfWaveSpeed = 0.0f;
+
+#if defined(HPL2_VITA)
+	// VitaForward renders directly to the display.  Retain a disabled object so
+	// gameplay calls remain valid without compiling the rectangle-texture
+	// insanity shader or loading distortion-only textures.
+	SetDisabled(true);
+	return;
+#endif
+
 	//////////////////////////////
 	// Create program
 	cParserVarContainer vars;
@@ -76,11 +92,6 @@ cLuxPostEffect_Insanity::cLuxPostEffect_Insanity(cGraphics *apGraphics, cResourc
 
 	//////////////////////////////
 	// Init vars
-	mfT =0;
-	mfAnimCount =0;
-	mfWaveAlpha = 0.0f;
-	mfZoomAlpha = 0.0f;
-	mfWaveSpeed =0.0f;
 }
 
 //-----------------------------------------------------------------------
@@ -164,6 +175,15 @@ cLuxPostEffect_Ultrawide::cLuxPostEffect_Ultrawide(cGraphics *apGraphics,
 	: iLuxPostEffect(apGraphics, apResources), mpProgram(NULL),
 	  mpVertexShader(NULL), mpFragmentShader(NULL)
 {
+	#if defined(HPL2_VITA)
+	// Vita's fixed 960x544 output never enters the ultrawide correction range,
+	// and its single-target forward renderer has no rectangle-texture post input.
+	// Leave the effect explicitly not ready instead of asking vitaShaRK to
+	// compile an unsupported sampler2DRect program.
+	Log(" Vita post effects: ultrawide projection disabled (rectangle textures unavailable).\n");
+	return;
+	#endif
+
 	// Keep these shaders inline so the native renderer does not require an
 	// extra loose asset beside the original Steam data files.
 	static const char *pVertexSource =
@@ -324,10 +344,17 @@ cLuxPostEffectHandler::cLuxPostEffectHandler() : iLuxUpdateable("LuxPostEffectHa
 	// Create post effects
 	mpInsanity = hplNew(cLuxPostEffect_Insanity, (pGraphics, pResources) );
 	AddEffect(mpInsanity, 25);
-#if defined(__ANDROID__)
+	#if defined(__ANDROID__) || defined(HPL2_VITA)
 	// Both distortion inputs start at zero. Avoid a neutral full-screen copy
-	// until gameplay supplies a visible insanity effect.
+	// until gameplay supplies a visible insanity effect. Vita's direct forward
+	// path additionally has no post-effect source texture.
 	mpInsanity->SetActive(false);
+	#if defined(HPL2_VITA)
+	// Gameplay updates may still request the authored insanity distortion.
+	// Disabled is stronger than inactive, so those requests stay harmless until
+	// VitaForward grows an off-screen post-effect input.
+	mpInsanity->SetDisabled(true);
+	#endif
 #else
 	mpInsanity->SetActive(true);
 #endif
@@ -337,6 +364,10 @@ cLuxPostEffectHandler::cLuxPostEffectHandler() : iLuxUpdateable("LuxPostEffectHa
 	// final display coordinates; the viewport GUI is still drawn afterwards.
 	mpUltrawide = hplNew(cLuxPostEffect_Ultrawide, (pGraphics, pResources) );
 	AddEffect(mpUltrawide, 1000);
+	#if defined(HPL2_VITA)
+	mpUltrawide->SetActive(false);
+	mpUltrawide->SetDisabled(true);
+	#else
 	const cVector2f vScreenSize = pGraphics->GetLowLevel()->GetScreenSizeFloat();
 	const float fAspect = vScreenSize.y > 0 ?
 		vScreenSize.x / vScreenSize.y : 1.0f;
@@ -346,6 +377,7 @@ cLuxPostEffectHandler::cLuxPostEffectHandler() : iLuxUpdateable("LuxPostEffectHa
 	mpUltrawide->SetActive(mpUltrawide->IsReady() &&
 		LuxCalcUltrawidePaniniDistance(fAspect,
 			fTangentHalfHorizontal) > 0.0f);
+	#endif
 }
 
 //-----------------------------------------------------------------------
@@ -366,6 +398,11 @@ void cLuxPostEffectHandler::OnStart()
 
 void cLuxPostEffectHandler::Update(float afTimeStep)
 {
+	#if defined(HPL2_VITA)
+	// Keep this fail-closed even if a future shader implementation makes the
+	// effect report ready: VitaForward currently renders directly to display.
+	mpUltrawide->SetActive(false);
+	#else
 	const cVector2f vScreenSize = gpBase->mpEngine->GetGraphics()->
 		GetLowLevel()->GetScreenSizeFloat();
 	const float fAspect = vScreenSize.y > 0 ?
@@ -376,6 +413,7 @@ void cLuxPostEffectHandler::Update(float afTimeStep)
 	mpUltrawide->SetActive(mpUltrawide->IsReady() &&
 		LuxCalcUltrawidePaniniDistance(fAspect,
 			fTangentHalfHorizontal) > 0.0f);
+	#endif
 
 	for(size_t i=0; i<mvPostEffects.size(); ++i)
 	{
@@ -398,7 +436,12 @@ void cLuxPostEffectHandler::LoadMainConfig()
 {
 	cConfigFile *pMainCfg = gpBase->mpMainConfig;
 
+	#if defined(HPL2_VITA)
+	(void)pMainCfg;
+	mpInsanity->SetDisabled(true);
+	#else
 	mpInsanity->SetDisabled(pMainCfg->GetBool("Graphics", "PostEffectInsanity", true)==false);
+	#endif
 
 }
 

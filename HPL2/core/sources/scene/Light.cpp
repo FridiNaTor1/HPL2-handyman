@@ -94,9 +94,19 @@ namespace hpl {
 
 		///////////////////////////////
 		//Data init
+		#if defined(HPL2_VITA)
+		// The Vita forward renderer evaluates light attenuation analytically and
+		// never samples the legacy 1D falloff texture.  Avoid asking vitaGL to
+		// emulate an otherwise unsupported texture target.
+		mpFalloffMap = NULL;
+		#else
 		mpFalloffMap = mpTextureManager->Create1D("core_falloff_linear",false);
-		mpFalloffMap->SetWrapS(eTextureWrap_ClampToEdge);
-		mpFalloffMap->SetWrapT(eTextureWrap_ClampToEdge);
+		if(mpFalloffMap)
+		{
+			mpFalloffMap->SetWrapS(eTextureWrap_ClampToEdge);
+			mpFalloffMap->SetWrapT(eTextureWrap_ClampToEdge);
+		}
+		#endif
 
 		mpGoboTexture = NULL;
 
@@ -423,8 +433,11 @@ namespace hpl {
 		if(mpFalloffMap) mpTextureManager->Destroy(mpFalloffMap);
 
 		mpFalloffMap = apTexture;
-		mpFalloffMap->SetWrapS(eTextureWrap_ClampToEdge);
-		mpFalloffMap->SetWrapT(eTextureWrap_ClampToEdge);
+		if(mpFalloffMap)
+		{
+			mpFalloffMap->SetWrapS(eTextureWrap_ClampToEdge);
+			mpFalloffMap->SetWrapT(eTextureWrap_ClampToEdge);
+		}
 		
 	}
 
@@ -519,9 +532,11 @@ namespace hpl {
 
 					mDiffuseColor.a = cString::ToFloat(pMainElem->Attribute("Specular"),mDiffuseColor.a);
 					
+					#if !defined(HPL2_VITA)
 					tString sFalloffImage = cString::ToString(pMainElem->Attribute("FalloffImage"),"");
 					iTexture *pTexture = mpTextureManager->Create1D(sFalloffImage,false);
 					if(pTexture) SetFalloffMap(pTexture);
+					#endif
 
 					ExtraXMLProperties(pMainElem);
 				}

@@ -327,14 +327,23 @@ cLuxJournal::cLuxJournal() : iLuxUpdateable("LuxJournal")
 	//Load Data
 	mpWhiteGfx = mpGui->CreateGfxFilledRect(cColor(1,1), eGuiMaterial_Alpha);
 
+#if defined(HPL2_VITA)
+	// The original Journal backdrop shares Inventory's rectangle-sampler
+	// effect. Keep a sharp 2D capture so Journal remains available on Vita.
+	mpEffectProgram = NULL;
+	Log(" Vita journal background: sharp 2D capture (rectangle effect unavailable).\n");
+#else
 	cParserVarContainer programVars;
 	mpEffectProgram = mpGraphics->CreateGpuProgramFromShaders("InventoryEffect","inventory_screen_effect_vtx.glsl", "inventory_screen_effect_frag.glsl", &programVars);
+#endif
 
 	mpFontDefault = NULL;
 	mpFontMenu = NULL;
 
 #if defined(__ANDROID__)
 	mpTouchCloseButton = NULL;
+#endif
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	mUnreadType = eLuxJournalUnread_None;
 	mlUnreadCategory = -1;
 	mlUnreadEntry = -1;
@@ -406,7 +415,7 @@ void cLuxJournal::Reset()
 	mlLastReadTextEntry = -1;
 	mlLastReadTextType = -1;
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	mUnreadType = eLuxJournalUnread_None;
 	mlUnreadCategory = -1;
 	mlUnreadEntry = -1;
@@ -542,7 +551,7 @@ void cLuxJournal::OnEnterContainer(const tString& asOldContainer)
 	mpGuiSet->SetDrawMouse(true);
 #endif
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_UI)
 	mpGuiSet->SetDrawMouse(false);
 	mpGuiSet->SetMouseMovementEnabled(true);
 #endif
@@ -614,11 +623,20 @@ void cLuxJournal::OnDraw(float afFrameTime)
 {
 	////////////////////////
 	//Draw background
+#if defined(HPL2_VITA)
+	// The copied display alpha is not defined for the journal backdrop. Keep a
+	// complete opaque repaint behind the journal so its UI cannot leave trails.
+	mpGuiSet->DrawGfx(mpWhiteGfx,
+		mvGuiSetStartPos+cVector3f(0,0,-0.1f), mvGuiSetSize, cColor(0,1));
+	if(mpScreenGfx)
+		mpGuiSet->DrawGfx(mpScreenGfx,mvGuiSetStartPos,mvGuiSetSize);
+#else
 	if(mpScreenGfx && mfAlpha<1) 
 		mpGuiSet->DrawGfx(mpScreenGfx,mvGuiSetStartPos,mvGuiSetSize);
 
 	if(mpScreenBgGfx)
 		mpGuiSet->DrawGfx(mpScreenBgGfx,mvGuiSetStartPos+cVector3f(0,0,0.2f),mvGuiSetSize,cColor(1, mfAlpha));
+#endif
 
 
 	for(size_t i=0; i<mvStateData.size(); ++i)
@@ -740,7 +758,7 @@ cLuxNote* cLuxJournal::AddNote(const tString& asNameAndTextEntry, const tString&
 	
     mvNotes.push_back(pNote);
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	SetLatestUnread(eLuxJournalUnread_Note, -1, (int)mvNotes.size()-1);
 #endif
 
@@ -794,7 +812,7 @@ cLuxDiary* cLuxJournal::AddDiary(const tString& asNameAndTextEntry, const tStrin
 
 	pContainer->mvDiaries.push_back(pDiary);
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	int lCategory = -1;
 	for(size_t i=0; i<mvDiaryContainers.size(); ++i)
 	{
@@ -829,7 +847,7 @@ bool cLuxJournal::AddQuestNote(const tString& asName, const tString& asNameAndTe
 
 	mvQuestNotes.push_back(pQuestNote);
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	SetLatestUnread(eLuxJournalUnread_Quest, -1,
 		(int)mvQuestNotes.size()-1);
 #endif
@@ -848,7 +866,7 @@ bool cLuxJournal::DisableQuestNote(const tString& asName)
 			if(mvQuestNotes[i]->mbActive)
 			{
 				mvQuestNotes[i]->mbActive = false;
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 				if(LatestUnreadMatches(eLuxJournalUnread_Quest, -1, (int)i))
 					AcknowledgeLatestUnread();
 #endif
@@ -910,7 +928,7 @@ void cLuxJournal::ChangeState(eLuxJournalState aState)
 
 	mvStateData[mCurrentState]->OnEnter();
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	if(aState == eLuxJournalState_QuestLog &&
 		mUnreadType == eLuxJournalUnread_Quest)
 	{
@@ -937,7 +955,7 @@ void cLuxJournal::OpenNote(cLuxNote *apNote, bool abNarration)
 		}
 	}
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	if(LatestUnreadMatches(eLuxJournalUnread_Note, -1,
 		mlLastReadTextEntry))
 	{
@@ -967,7 +985,7 @@ void cLuxJournal::OpenDiary(cLuxDiary *apDiary, bool abNarration)
 {
 	SetDiaryAsLastRead(apDiary);
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 	if(LatestUnreadMatches(eLuxJournalUnread_Diary,
 		mlLastReadTextCat, mlLastReadTextEntry))
 	{
@@ -1046,7 +1064,7 @@ void cLuxJournal::OpenLastReadText()
 	}
 }
 
-#if defined(__ANDROID__)
+#if defined(LUX_HAS_TOUCH_JOURNAL)
 void cLuxJournal::SetLatestUnread(eLuxJournalUnreadType aType,
 	int alCategory, int alEntry)
 {
@@ -1295,7 +1313,13 @@ void cLuxJournal::SetStateBackgroundGfx(const tString& asFile)
 	}
 	
 	if(asFile != "")
+	{
+#if defined(HPL2_VITA)
+		mpStateBackgroundGfx = mpGui->CreateGfxTexture(asFile,eGuiMaterial_Alpha, eTextureType_2D);
+#else
 		mpStateBackgroundGfx = mpGui->CreateGfxTexture(asFile,eGuiMaterial_Alpha, eTextureType_Rect);
+#endif
+	}
 }
 
 //-----------------------------------------------------------------------
@@ -2030,6 +2054,23 @@ void cLuxJournal::CreateScreenTextures()
 	cVector3l vTexSize = pLowGfx->GetScreenSizeInt();
 	vTexSize.z = 0;
 
+#if defined(HPL2_VITA)
+	mpScreenBgTexture = NULL;
+	mpScreenGfx = NULL;
+	mpScreenBgGfx = NULL;
+	mpScreenTexture = mpGraphics->CreateTexture("Screen",eTextureType_2D,eTextureUsage_RenderTarget);
+	if(mpScreenTexture == NULL ||
+		mpScreenTexture->CreateFromRawData(vTexSize,ePixelFormat_RGBA,NULL) == false)
+	{
+		if(mpScreenTexture) mpGraphics->DestroyTexture(mpScreenTexture);
+		mpScreenTexture = NULL;
+		Warning("Could not allocate the Vita journal background; using black.\n");
+		return;
+	}
+	mpScreenTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
+
+	mpScreenGfx = mpGui->CreateGfxTexture(mpScreenTexture,false,eGuiMaterial_Diffuse);
+#else
 	mpScreenTexture = mpGraphics->CreateTexture("Screen",eTextureType_Rect,eTextureUsage_RenderTarget);
 	mpScreenTexture->CreateFromRawData(vTexSize,ePixelFormat_RGBA,NULL);
 	mpScreenTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
@@ -2039,6 +2080,7 @@ void cLuxJournal::CreateScreenTextures()
 
 	mpScreenGfx = mpGui->CreateGfxTexture(mpScreenTexture,false,eGuiMaterial_Diffuse);
 	mpScreenBgGfx = mpGui->CreateGfxTexture(mpScreenBgTexture,false,eGuiMaterial_Alpha);
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -2046,6 +2088,17 @@ void cLuxJournal::CreateScreenTextures()
 void cLuxJournal::RenderBackgroundImage()
 {
 	iLowLevelGraphics *pLowGfx = mpGraphics->GetLowLevel();
+
+#if defined(HPL2_VITA)
+	// Capture the world without HUD, then restore the regular background render.
+	gpBase->mpHelpFuncs->RenderBackgroundScreen(false);
+	if(mpScreenTexture)
+		pLowGfx->CopyFrameBufferToTexure(mpScreenTexture,0,pLowGfx->GetScreenSizeInt(),0);
+	gpBase->mpHelpFuncs->RenderBackgroundScreen(true);
+	pLowGfx->FlushRendering();
+	pLowGfx->WaitAndFinishRendering();
+	return;
+#endif
 
 	//////////////////////////////
 	// Create frame buffers

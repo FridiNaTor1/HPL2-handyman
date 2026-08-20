@@ -23,7 +23,12 @@
 //----------------------------------------------
 
 #include "LuxBase.h"
+#include "LuxPlatformInputCapabilities.h"
 #include "LuxTypes.h"
+#if defined(HPL2_VITA)
+#include "LuxVitaControlProfile.h"
+#include "LuxVitaLeanMode.h"
+#endif
 
 //----------------------------------------------
 
@@ -67,6 +72,7 @@ typedef tLuxInputVec::iterator	tLuxInputVecIt;
 
 class cLuxPlayer;
 class cLuxTouchControls;
+class cLuxVitaInput;
 
 //----------------------------------------------
 
@@ -102,6 +108,16 @@ public:
 
 	float GetMouseSensitivity() { return mfMouseSensitivity; }
 	void SetMouseSensitivity(float afX);
+
+#if defined(HPL2_VITA)
+	eLuxVitaLeanMode GetVitaLeanMode() const;
+	void SetVitaLeanMode(eLuxVitaLeanMode aMode);
+	bool IsVitaTV() const
+	{
+		return mVitaModelClass == eLuxVitaModelClass_TV;
+	}
+	eLuxVitaModelClass GetVitaModelClass() const { return mVitaModelClass; }
+#endif
 
 #ifdef USE_GAMEPAD
 	bool GetInvertGamepadLook() { return mbGamepadLookInvert; }
@@ -156,6 +172,7 @@ private:
 	tStringVec GetInputValueStrings(const tString& asX);
 
 	bool CreateSubActionFromInputString(cAction* apAction, const tString& asInputString);
+	void SerializeUserKeyConfigBindings();
 
 	bool ShowMouseOnMouseInput();
 
@@ -163,6 +180,14 @@ private:
 	bool IsNonTouchInteractDown() const;
 	void ReleaseTouchInteractLatch();
 	void ValidateTouchInteractLatch();
+#endif
+#if defined(HPL2_VITA)
+	bool IsNonVitaInteractDown() const;
+	void ReleaseVitaInteractLatch();
+	void ValidateVitaInteractLatch();
+	void UpdateVitaDebugInputDump();
+#endif
+#if defined(LUX_HAS_TOUCH_UI)
 	bool DispatchTouchUiInput(cGui* apGui);
 #endif
 
@@ -192,6 +217,13 @@ private:
 
 #if defined(__ANDROID__)
 	cLuxTouchControls* mpTouchControls;
+#endif
+#if defined(HPL2_VITA)
+	cLuxVitaInput* mpVitaInput;
+	eLuxVitaModelClass mVitaModelClass;
+	cLuxVitaDebugChordPolicy mVitaDebugChord;
+#endif
+#if defined(LUX_HAS_TOUCH_UI)
 	cVector2l mvLastTouchUiPos;
 	bool mbHasTouchUiPos;
 #endif

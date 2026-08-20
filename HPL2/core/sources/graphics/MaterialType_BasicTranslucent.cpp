@@ -232,6 +232,15 @@ namespace hpl {
 	
 	iGpuProgram* cMaterialType_Translucent::GetGpuProgram(cMaterial *apMaterial, eMaterialRenderMode aRenderMode, char alSkeleton)
 	{
+		#if defined(HPL2_VITA)
+		// VitaForward owns the translucent draw path and deliberately substitutes
+		// simple blending for the desktop refraction/reflection shader family.
+		(void)apMaterial;
+		(void)aRenderMode;
+		(void)alSkeleton;
+		return NULL;
+		#endif
+
 		cMaterialType_Translucent_Vars *pVars = (cMaterialType_Translucent_Vars*)apMaterial->GetVars();
 
 		bool bRefractionEnabled = pVars->mbRefraction && iRenderer::GetRefractionEnabled();

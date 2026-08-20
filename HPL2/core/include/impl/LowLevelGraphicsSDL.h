@@ -20,7 +20,11 @@
 #ifndef HPL_LOWLEVELGRAPHICS_SDL_H
 #define HPL_LOWLEVELGRAPHICS_SDL_H
 
+#ifdef HPL2_VITA
+#include "impl/VitaGLCompat.h"
+#else
 #include <GL/glew.h>
+#endif
 #ifdef WIN32
 #include <GL/wglew.h>
 #endif
