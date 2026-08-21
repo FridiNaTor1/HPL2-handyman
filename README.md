@@ -44,7 +44,7 @@ Your retail root is the directory containing both `resources.cfg` and
 | Windows | Run the complete package from the Steam retail root with `-cwd`, or copy it beside `resources.cfg`. |
 | Linux | Keep the executable and `lib64/` together; run from the Steam retail root with `-cwd`. |
 | Android | Install the APK and use **Import Game Data** with a ZIP/TAR archive of the Steam installation. |
-| PS Vita / PS TV | Install `Amnesia-Vita-00.10.vpk`; place prepared data in `ux0:data/Amnesia/game/` and the required shader module in `ur0:/data/`. |
+| PS Vita / PS TV | Install `Amnesia-Vita-00.10.vpk`; copy the Steam folder into `ux0:data/Amnesia/game/`. A legal shader module can be installed normally or placed in `ux0:data/Amnesia/` for safe automatic installation. |
 
 Desktop example:
 

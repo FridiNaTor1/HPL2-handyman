@@ -51,6 +51,8 @@
 #include "graphics/Bitmap.h"
 
 #if defined(HPL2_VITA)
+#include "impl/VitaStartupPolicy.h"
+#include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #endif
 
@@ -80,6 +82,170 @@ extern "C" unsigned int _get_vita_heap_size(void);
 #endif
 
 namespace hpl {
+
+#if defined(HPL2_VITA)
+	enum eVitaShaderCompilerPreparation
+	{
+		eVitaShaderCompilerPreparation_Canonical,
+		eVitaShaderCompilerPreparation_PibExternal,
+		eVitaShaderCompilerPreparation_Installed,
+		eVitaShaderCompilerPreparation_Missing,
+		eVitaShaderCompilerPreparation_InspectionFailed,
+		eVitaShaderCompilerPreparation_InvalidCanonical,
+		eVitaShaderCompilerPreparation_InvalidInbox,
+		eVitaShaderCompilerPreparation_InstallFailed
+	};
+
+	static const char *gsVitaShaderCompilerCanonical =
+		"ur0:/data/libshacccg.suprx";
+	static const char *gsVitaShaderCompilerPibExternal =
+		"ur0:data/external/libshacccg.suprx";
+	static const char *gsVitaShaderCompilerInbox =
+		"ux0:data/Amnesia/libshacccg.suprx";
+	static const char *gsVitaShaderCompilerTemporary =
+		"ur0:/data/.amnesia-libshacccg.tmp";
+
+	static eVitaShaderCompilerFileStatus InspectVitaShaderCompilerFile(
+		const char *apPath, long long *apSize = NULL)
+	{
+		SceIoStat info = {};
+		const int statResult = sceIoGetstat(apPath, &info);
+		if(statResult < 0)
+			return IsVitaIoNotFoundResult(statResult)
+				? eVitaShaderCompilerFileStatus_Missing
+				: eVitaShaderCompilerFileStatus_Unreadable;
+		if(SCE_S_ISREG(info.st_mode) == 0 ||
+			!IsPlausibleVitaShaderCompilerSize((long long)info.st_size))
+			return eVitaShaderCompilerFileStatus_Invalid;
+
+		SceUID source = sceIoOpen(apPath, SCE_O_RDONLY, 0);
+		if(source < 0) return eVitaShaderCompilerFileStatus_Invalid;
+		unsigned char magic[4] = {};
+		const SceSSize readSize = sceIoRead(source, magic, sizeof(magic));
+		const int closeResult = sceIoClose(source);
+		if(readSize != (SceSSize)sizeof(magic) || closeResult < 0 ||
+			!HasVitaSelfMagic(magic, sizeof(magic)))
+			return eVitaShaderCompilerFileStatus_Invalid;
+
+		if(apSize != NULL) *apSize = (long long)info.st_size;
+		return eVitaShaderCompilerFileStatus_Valid;
+	}
+
+	/*
+	 * Copy only into an absent canonical path. The temporary lives on ur0 too,
+	 * so the final rename is atomic and a power loss cannot expose a partial
+	 * compiler module under vitaShaRK's standard filename.
+	 */
+	static bool InstallVitaShaderCompilerAtomically(const char *apSource)
+	{
+		long long expectedSize = 0;
+		if(InspectVitaShaderCompilerFile(apSource, &expectedSize) !=
+			eVitaShaderCompilerFileStatus_Valid)
+			return false;
+		if(InspectVitaShaderCompilerFile(gsVitaShaderCompilerCanonical) !=
+			eVitaShaderCompilerFileStatus_Missing)
+			return false;
+
+		// Ignore "already exists" for the parent, but never reuse a stale temp.
+		sceIoMkdir("ur0:/data", 0777);
+		sceIoRemove(gsVitaShaderCompilerTemporary);
+
+		SceUID source = sceIoOpen(apSource, SCE_O_RDONLY, 0);
+		if(source < 0) return false;
+		SceUID destination = sceIoOpen(gsVitaShaderCompilerTemporary,
+			SCE_O_WRONLY | SCE_O_CREAT | SCE_O_EXCL, 0666);
+		if(destination < 0)
+		{
+			sceIoClose(source);
+			return false;
+		}
+
+		const SceSize bufferSize = 32 * 1024;
+		unsigned char *buffer = (unsigned char*)malloc(bufferSize);
+		long long copiedSize = 0;
+		bool copySucceeded = buffer != NULL;
+		while(copySucceeded)
+		{
+			const SceSSize readSize = sceIoRead(source, buffer, bufferSize);
+			if(readSize < 0)
+			{
+				copySucceeded = false;
+				break;
+			}
+			if(readSize == 0) break;
+
+			SceSSize written = 0;
+			while(written < readSize)
+			{
+				const SceSSize writeSize = sceIoWrite(destination,
+					buffer + written, (SceSize)(readSize - written));
+				if(writeSize <= 0)
+				{
+					copySucceeded = false;
+					break;
+				}
+				written += writeSize;
+			}
+			copiedSize += written;
+		}
+		free(buffer);
+
+		if(copySucceeded && copiedSize == expectedSize &&
+			sceIoSyncByFd(destination, 0) < 0)
+			copySucceeded = false;
+		if(sceIoClose(source) < 0) copySucceeded = false;
+		if(sceIoClose(destination) < 0) copySucceeded = false;
+
+		long long temporarySize = 0;
+		if(!copySucceeded ||
+			InspectVitaShaderCompilerFile(gsVitaShaderCompilerTemporary,
+				&temporarySize) != eVitaShaderCompilerFileStatus_Valid ||
+			temporarySize != expectedSize ||
+			InspectVitaShaderCompilerFile(gsVitaShaderCompilerCanonical) !=
+				eVitaShaderCompilerFileStatus_Missing ||
+			sceIoRename(gsVitaShaderCompilerTemporary,
+				gsVitaShaderCompilerCanonical) < 0)
+		{
+			sceIoRemove(gsVitaShaderCompilerTemporary);
+			return false;
+		}
+
+		sceIoSync("ur0:", 0);
+		return InspectVitaShaderCompilerFile(gsVitaShaderCompilerCanonical) ==
+			eVitaShaderCompilerFileStatus_Valid;
+	}
+
+	static eVitaShaderCompilerPreparation PrepareVitaShaderCompiler()
+	{
+		const eVitaShaderCompilerFileStatus canonical =
+			InspectVitaShaderCompilerFile(gsVitaShaderCompilerCanonical);
+		const eVitaShaderCompilerFileStatus pibExternal =
+			InspectVitaShaderCompilerFile(gsVitaShaderCompilerPibExternal);
+		const eVitaShaderCompilerFileStatus inbox =
+			InspectVitaShaderCompilerFile(gsVitaShaderCompilerInbox);
+		switch(ChooseVitaShaderCompilerAction(canonical, pibExternal, inbox))
+		{
+		case eVitaShaderCompilerAction_UseCanonical:
+			return eVitaShaderCompilerPreparation_Canonical;
+		case eVitaShaderCompilerAction_UsePibExternal:
+			return eVitaShaderCompilerPreparation_PibExternal;
+		case eVitaShaderCompilerAction_InstallInbox:
+			return InstallVitaShaderCompilerAtomically(
+				gsVitaShaderCompilerInbox)
+				? eVitaShaderCompilerPreparation_Installed
+				: eVitaShaderCompilerPreparation_InstallFailed;
+		case eVitaShaderCompilerAction_InvalidCanonical:
+			return eVitaShaderCompilerPreparation_InvalidCanonical;
+		case eVitaShaderCompilerAction_InvalidInbox:
+			return eVitaShaderCompilerPreparation_InvalidInbox;
+		case eVitaShaderCompilerAction_InspectionFailed:
+			return eVitaShaderCompilerPreparation_InspectionFailed;
+		case eVitaShaderCompilerAction_Missing:
+		default:
+			return eVitaShaderCompilerPreparation_Missing;
+		}
+	}
+#endif
 
 #if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 	static bool gbVitaInitMemoryTelemetryLogged = false;
@@ -312,19 +478,58 @@ namespace hpl {
 #ifdef HPL2_VITA
 		Log(" Setting PS Vita video mode: 960 x 544, direct vitaGL/GXM\n");
 		// vitaGL/vitaShaRK cannot safely compile either custom or fixed-function
-		// shaders without the user-provided runtime compiler module. Check the
-		// exact path used by vitaShaRK before it initializes GXM so a missing or
-		// placeholder module produces an actionable error instead of a driver
-		// crash.
-		SceIoStat shaderCompilerStat = {};
-		if(sceIoGetstat("ur0:/data/libshacccg.suprx", &shaderCompilerStat) < 0 ||
-			SCE_S_ISREG(shaderCompilerStat.st_mode) == 0 ||
-			shaderCompilerStat.st_size <= 0)
+		// shaders without the user-provided runtime compiler module. Accept
+		// vitaShaRK's canonical path, its existing PIB fallback, or atomically
+		// install a legal user-supplied copy from Amnesia's ux0 inbox before GXM
+		// starts. No compiler module is embedded in this executable or VPK.
+		const eVitaShaderCompilerPreparation shaderCompiler =
+			PrepareVitaShaderCompiler();
+		if(shaderCompiler == eVitaShaderCompilerPreparation_Missing)
 		{
-			FatalError("The PS Vita runtime shader compiler module is missing or "
-				"invalid. Install a non-empty regular file at exactly "
-				"ur0:/data/libshacccg.suprx; it is not included in this VPK.\n");
+			FatalError("The PS Vita runtime shader compiler module is missing. "
+				"Legally obtain libshacccg.suprx and place it at "
+				"ux0:data/Amnesia/libshacccg.suprx for automatic installation, "
+				"or install it at ur0:/data/libshacccg.suprx. The module is not "
+				"included in this VPK.\n");
+			return false;
 		}
+		if(shaderCompiler == eVitaShaderCompilerPreparation_InspectionFailed)
+		{
+			FatalError("A PS Vita shader-compiler location could not be inspected. "
+				"No file was changed. Check storage access and permissions for "
+				"ur0:/data and ux0:data/Amnesia, then launch the game again.\n");
+			return false;
+		}
+		if(shaderCompiler == eVitaShaderCompilerPreparation_InvalidCanonical)
+		{
+			FatalError("The existing ur0:/data/libshacccg.suprx is not a plausible "
+				"SCE module. It was preserved rather than overwritten. Remove or "
+				"replace it with your legal copy, then launch the game again.\n");
+			return false;
+		}
+		if(shaderCompiler == eVitaShaderCompilerPreparation_InvalidInbox)
+		{
+			FatalError("ux0:data/Amnesia/libshacccg.suprx is not a plausible SCE "
+				"module. Replace it with your legal extracted copy; the game will "
+				"not install this invalid file.\n");
+			return false;
+		}
+		if(shaderCompiler == eVitaShaderCompilerPreparation_InstallFailed)
+		{
+			FatalError("Could not safely install the user-supplied shader compiler "
+				"from ux0:data/Amnesia/libshacccg.suprx. Check free space and "
+				"ur0:/data permissions, or install it there manually.\n");
+			return false;
+		}
+		if(shaderCompiler == eVitaShaderCompilerPreparation_Installed)
+			Log(" Installed the user-supplied Vita shader compiler atomically at "
+				"ur0:/data/libshacccg.suprx.\n");
+		else if(shaderCompiler == eVitaShaderCompilerPreparation_PibExternal)
+			Log(" Using the existing PIB shader compiler at "
+				"ur0:data/external/libshacccg.suprx.\n");
+		else
+			Log(" Using the user-supplied Vita shader compiler at "
+				"ur0:/data/libshacccg.suprx.\n");
 		mpScreen = SDL_CreateWindow(asWindowCaption.c_str(), SDL_WINDOWPOS_UNDEFINED,
 			SDL_WINDOWPOS_UNDEFINED, 960, 544, SDL_WINDOW_SHOWN);
 		if(mpScreen == NULL)
@@ -372,13 +577,13 @@ namespace hpl {
 		{
 			SDL_DestroyWindow(mpScreen);
 			mpScreen = NULL;
-			FatalError("Unable to initialize the Vita runtime shader compiler. "
-				"Install the user-supplied module at exactly "
-				"ur0:/data/libshacccg.suprx; it is not included in this VPK.\n");
+			FatalError("Unable to initialize the user-supplied Vita runtime shader "
+				"compiler. Re-extract libshacccg.suprx from software you are "
+				"entitled to use, then replace the installed copy. It is not "
+				"included in this VPK.\n");
 			return false;
 		}
-		Log(" Vita runtime shader compiler ready (user module: "
-			"ur0:/data/libshacccg.suprx).\n");
+		Log(" Vita runtime shader compiler ready.\n");
 		mbFullscreen = true;
 		mvScreenSize = cVector2l(960, 544);
 		mvWindowedSize = mvScreenSize;
@@ -809,6 +1014,10 @@ namespace hpl {
 		case eGraphicCaps_ShaderModel_2:
 			return 1;
 		case eGraphicCaps_MaxTextureImageUnits:
+			// vitaGL/GXM expose 16 fragment texture units, while HPL2 tracks
+			// eight. Advertise the engine ceiling so bounded forward-renderer
+			// passes can reserve units above the four base material maps.
+			return kMaxTextureUnits;
 		case eGraphicCaps_MaxAnisotropicFiltering:
 			return 4;
 		case eGraphicCaps_MaxTextureCoordUnits:

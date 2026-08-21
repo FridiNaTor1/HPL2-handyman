@@ -25,6 +25,9 @@
 #include "LuxConfigHandler.h"
 #include "LuxDebugHandler.h"
 #include "LuxLoadScreenHandler.h"
+#if defined(HPL2_VITA)
+#include "LuxVitaGraphicsPolicy.h"
+#endif
 
 //-----------------------------------------------------------------------
 
@@ -211,6 +214,10 @@ cLuxPreMenu::cLuxPreMenu() : iLuxUpdateable("LuxPreMenu")
 
 	mpBlackFade = mpGui->CreateGfxFilledRect(cColor(0,1), eGuiMaterial_Alpha, true);
 	mbExitPreMenu = false;
+#if defined(HPL2_VITA)
+	mpIVitaGammaPreviewLeft = NULL;
+	mpIVitaGammaPreviewRight = NULL;
+#endif
 
 	///////////////////////////////////////
 	// Load skin and sections
@@ -252,6 +259,25 @@ cLuxPreMenu::cLuxPreMenu() : iLuxUpdateable("LuxPreMenu")
 		mpIGammaPreview->SetPosition(cVector3f(0,0,0.1f));
 		mpIGammaPreview->SetSize(vSize);
 
+#if defined(HPL2_VITA)
+		const cVector2f vPreviewScale(mpIGammaPreview->GetSize().x / 220.0f,
+			mpIGammaPreview->GetSize().y / 139.0f);
+		cGuiGfxElement *pWhitePreview = mpGui->CreateGfxFilledRect(
+			cColor(1.0f, 1.0f), eGuiMaterial_Alpha);
+		mpIVitaGammaPreviewLeft = mpGuiSet->CreateWidgetImage("",
+			cVector3f(22.0f * vPreviewScale.x, 29.0f * vPreviewScale.y, 0.01f),
+			cVector2f(73.0f * vPreviewScale.x, 73.0f * vPreviewScale.y),
+			eGuiMaterial_Alpha, false, mpIGammaPreview);
+		mpIVitaGammaPreviewLeft->SetImage(pWhitePreview);
+		mpIVitaGammaPreviewLeft->SetEnabled(false);
+		mpIVitaGammaPreviewRight = mpGuiSet->CreateWidgetImage("",
+			cVector3f(125.0f * vPreviewScale.x, 29.0f * vPreviewScale.y, 0.01f),
+			cVector2f(73.0f * vPreviewScale.x, 73.0f * vPreviewScale.y),
+			eGuiMaterial_Alpha, false, mpIGammaPreview);
+		mpIVitaGammaPreviewRight->SetImage(pWhitePreview);
+		mpIVitaGammaPreviewRight->SetEnabled(false);
+#endif
+
 		mpIGammaPreview->SetVisible(false);
 		mpIGammaPreview->SetEnabled(false);
 
@@ -277,6 +303,10 @@ cLuxPreMenu::cLuxPreMenu() : iLuxUpdateable("LuxPreMenu")
 
 		// Set initial value
 		SetGammaValueToInput(gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetGammaCorrection(), true);
+#if defined(HPL2_VITA)
+		UpdateVitaGammaPreview(
+			gpBase->mpEngine->GetGraphics()->GetLowLevel()->GetGammaCorrection());
+#endif
 
 		mpSGamma->SetVisible(false);
 		mpSGamma->SetEnabled(false);
@@ -427,6 +457,26 @@ void cLuxPreMenu::SetGammaValueToInput(float afGamma, bool abGenCallback)
 
 //-----------------------------------------------------------------------
 
+#if defined(HPL2_VITA)
+void cLuxPreMenu::UpdateVitaGammaPreview(float afGamma)
+{
+	if(mpIVitaGammaPreviewLeft)
+	{
+		const float fLeft = LuxVitaGammaPreviewLuminance(6, afGamma);
+		mpIVitaGammaPreviewLeft->SetColorMul(
+			cColor(fLeft, fLeft, fLeft, 1.0f));
+	}
+	if(mpIVitaGammaPreviewRight)
+	{
+		const float fRight = LuxVitaGammaPreviewLuminance(2, afGamma);
+		mpIVitaGammaPreviewRight->SetColorMul(
+			cColor(fRight, fRight, fRight, 1.0f));
+	}
+}
+#endif
+
+//-----------------------------------------------------------------------
+
 bool cLuxPreMenu::Gamma_ChangeValue(iWidget* apWidget, const cGuiMessageData& aData)
 {
 	float fSliderRelValue = ((float)mpSGamma->GetValue())/(float)mpSGamma->GetMaxValue();
@@ -436,6 +486,9 @@ bool cLuxPreMenu::Gamma_ChangeValue(iWidget* apWidget, const cGuiMessageData& aD
 
 	mpLGamma->SetText(kTranslate("OptionsMenu","Gamma") + _W(": ") + cString::ToStringW(fGamma, 2, true));
 	gpBase->mpEngine->GetGraphics()->GetLowLevel()->SetGammaCorrection(fGamma);
+#if defined(HPL2_VITA)
+	UpdateVitaGammaPreview(fGamma);
+#endif
 
 	return true;
 }

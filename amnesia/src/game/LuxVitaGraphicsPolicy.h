@@ -6,13 +6,17 @@
 #ifndef LUX_VITA_GRAPHICS_POLICY_H
 #define LUX_VITA_GRAPHICS_POLICY_H
 
+#include <cmath>
+
 // Keep this policy independent of engine and VitaSDK headers.  The values are
 // the persistent integer representations used by main_settings.cfg.
 struct cLuxVitaGraphicsSettings
 {
 	cLuxVitaGraphicsSettings()
-		: mlTextureQuality(1), mlTextureFilter(1),
-		mfTextureAnisotropy(2.0f), mbShadowsActive(false),
+		: mlScreenWidth(960), mlScreenHeight(544), mlDisplay(0),
+		mbFullscreen(true), mbVSync(true), mbAdaptiveVSync(false),
+		mbLimitFPS(true), mlTextureQuality(1), mlTextureFilter(1),
+		mfTextureAnisotropy(2.0f), mbShadowsActive(true),
 		mlShadowQuality(0), mlShadowResolution(1),
 		mbWorldReflection(false), mbRefraction(false),
 		mbParallaxEnabled(false), mlParallaxQuality(0),
@@ -28,6 +32,14 @@ struct cLuxVitaGraphicsSettings
 		mfDynamicResolutionTargetFPS(60.0f)
 	{
 	}
+
+	int mlScreenWidth;
+	int mlScreenHeight;
+	int mlDisplay;
+	bool mbFullscreen;
+	bool mbVSync;
+	bool mbAdaptiveVSync;
+	bool mbLimitFPS;
 
 	int mlTextureQuality; // 0 full resolution, 1 half resolution.
 	int mlTextureFilter; // 0 nearest, 1 bilinear, 2 trilinear.
@@ -66,13 +78,10 @@ struct cLuxVitaGraphicsSettings
 
 inline int LuxVitaVisualDefaultsVersion()
 {
-	// Version 2 makes the first forward-renderer migration fail safe.  Its
-	// single-target direct-to-display path cannot yet provide the source texture
-	// required by HPL2's deferred post-effect chain, and it deliberately omits
-	// shadow/refraction passes.  Bumping the marker also repairs configs created
-	// by an earlier diagnostic preview without repeatedly overriding later user
-	// changes.
-	return 2;
+	// Version 4 enables the bounded forward spotlight-shadow path. The policy is
+	// reapplied at every Vita launch; this marker remains useful when identifying
+	// profiles written by older builds.
+	return 4;
 }
 
 inline bool LuxVitaShouldApplyVisualDefaults(int alPersistedVersion)
@@ -80,12 +89,46 @@ inline bool LuxVitaShouldApplyVisualDefaults(int alPersistedVersion)
 	return alPersistedVersion < LuxVitaVisualDefaultsVersion();
 }
 
-inline const char* LuxVitaGraphicsPresetName()
+inline const char* LuxVitaGraphicsPolicyName()
 {
-	return "Medium";
+	return "Fixed";
 }
 
-inline cLuxVitaGraphicsSettings LuxVitaMediumGraphicsSettings()
+inline bool LuxVitaExposeGraphicsQualityControls()
+{
+	return false;
+}
+
+inline bool LuxVitaExposeVSyncControl()
+{
+	return false;
+}
+
+inline bool LuxVitaExposeFrameLimitControl()
+{
+	return false;
+}
+
+inline bool LuxVitaExposeGammaControl()
+{
+	return true;
+}
+
+// SDL cannot apply a hardware gamma ramp on Vita. The forward renderer applies
+// gamma to scene draws in its shaders, but GUI images are submitted afterward
+// through the fixed GUI path. Use the same transfer for the two dark reference
+// patches in menu_gamma.tga so the calibration image remains meaningful.
+inline float LuxVitaGammaPreviewLuminance(unsigned int alSourceLevel,
+	float afGamma)
+{
+	const float fSource = alSourceLevel >= 255
+		? 1.0f
+		: static_cast<float>(alSourceLevel) / 255.0f;
+	const float fSafeGamma = afGamma > 0.01f ? afGamma : 0.01f;
+	return static_cast<float>(std::pow(fSource, 1.0f / fSafeGamma));
+}
+
+inline cLuxVitaGraphicsSettings LuxVitaFixedGraphicsSettings()
 {
 	return cLuxVitaGraphicsSettings();
 }

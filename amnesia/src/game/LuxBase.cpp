@@ -242,12 +242,20 @@ namespace
 #if defined(HPL2_VITA)
 namespace
 {
-	void LuxApplyVitaMediumGraphicsSettings(cConfigFile* apConfig)
+	void LuxApplyVitaFixedGraphicsSettings(cConfigFile* apConfig)
 	{
 		const cLuxVitaGraphicsSettings settings =
-			LuxVitaMediumGraphicsSettings();
+			LuxVitaFixedGraphicsSettings();
 
-		apConfig->SetInt("Graphics", "VitaGraphicsPreset", 1);
+		apConfig->SetInt("Screen", "Width", settings.mlScreenWidth);
+		apConfig->SetInt("Screen", "Height", settings.mlScreenHeight);
+		apConfig->SetInt("Screen", "Display", settings.mlDisplay);
+		apConfig->SetBool("Screen", "FullScreen", settings.mbFullscreen);
+		apConfig->SetBool("Screen", "Vsync", settings.mbVSync);
+		apConfig->SetBool("Screen", "AdaptiveVsync",
+			settings.mbAdaptiveVSync);
+		apConfig->SetBool("Engine", "LimitFPS", settings.mbLimitFPS);
+
 		apConfig->SetInt("Graphics", "TextureQuality",
 			settings.mlTextureQuality);
 		apConfig->SetInt("Graphics", "TextureFilter",
@@ -1579,31 +1587,21 @@ bool cLuxBase::InitMainConfig()
 #endif
 
 #if defined(HPL2_VITA)
-	// The handheld has one fixed native display mode. Keep this independent of
-	// the one-time quality migration so a copied desktop config cannot request a
-	// zero-sized or unsupported window after the user has customized graphics.
-	mpMainConfig->SetInt("Screen", "Width", 960);
-	mpMainConfig->SetInt("Screen", "Height", 544);
-	mpMainConfig->SetInt("Screen", "Display", 0);
-	mpMainConfig->SetBool("Screen", "FullScreen", true);
-
+	// Vita has one audited hardware configuration. Reapply it on every launch so
+	// copied desktop settings and profiles from older previews cannot select an
+	// unsupported mode or silently enable expensive renderer paths. Gamma is not
+	// part of this policy and remains user-configurable.
 	int lVitaVisualDefaultsVersion = mpMainConfig->GetInt(
 		"Graphics", "VitaVisualDefaultsVersion", 0);
-	if(LuxVitaShouldApplyVisualDefaults(lVitaVisualDefaultsVersion))
-	{
-		LuxApplyVitaMediumGraphicsSettings(mpMainConfig);
-		// The limiter is a 60 FPS ceiling, not a promise that an early diagnostic
-		// renderer can reach it. It prevents an easy scene from wasting the Vita's
-		// thermal/power headroom once the forward renderer is tuned.
-		mpMainConfig->SetBool("Engine", "LimitFPS", true);
-		mpMainConfig->SetBool("Screen", "Vsync", true);
-		mpMainConfig->SetBool("Screen", "AdaptiveVsync", false);
-		lVitaVisualDefaultsVersion = LuxVitaVisualDefaultsVersion();
-		Log(" Vita graphics preset: %s (one-time defaults version %d, "
-			"960x544, 60 FPS target).\n", LuxVitaGraphicsPresetName(),
-			lVitaVisualDefaultsVersion);
-	}
+	const bool bMigratedVitaPolicy =
+		LuxVitaShouldApplyVisualDefaults(lVitaVisualDefaultsVersion);
+	LuxApplyVitaFixedGraphicsSettings(mpMainConfig);
+	lVitaVisualDefaultsVersion = LuxVitaVisualDefaultsVersion();
 	mpMainConfig->SetInt("Graphics", "VitaVisualDefaultsVersion",
+		lVitaVisualDefaultsVersion);
+	Log(" Vita graphics policy: %s%s (version %d, 960x544, V-sync, "
+		"60 FPS ceiling).\n", LuxVitaGraphicsPolicyName(),
+		bMigratedVitaPolicy ? " [profile migrated]" : "",
 		lVitaVisualDefaultsVersion);
 #endif
 

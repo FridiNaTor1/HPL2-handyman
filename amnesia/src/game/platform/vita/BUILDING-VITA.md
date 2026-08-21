@@ -51,6 +51,12 @@ VITA_BUILD_DIR="$PWD/build/vita-preview" \
 That variant configures `RelWithDebInfo`, enables the FPS/input diagnostics,
 and produces `Amnesia-Vita-Debug-Preview.vpk`.
 
+Vita Release builds enable the bounded forward-renderer features
+`HPL2_VITA_FORWARD_SPOT_SHADOWS` and
+`HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS` by default. Maintainers may disable
+either CMake option in a separate profiling build when comparing GPU cost on
+real hardware. They are kept off automatically for non-Vita builds.
+
 The build downloads six archives pinned by URL and SHA-256 in CMake:
 
 - libpng `1.6.58`, built locally against the active VitaSDK/newlib ABI;
@@ -124,5 +130,9 @@ directories, and build outputs.
 
 `libshacccg.suprx` is a proprietary runtime module, not a build input and not
 part of this source release. The player must extract/decrypt it from software
-they are entitled to use and install it at `ur0:/data/libshacccg.suprx` as
-documented in `README-data-layout.md`. Retail Amnesia data is likewise excluded.
+they are entitled to use. It may be installed at
+`ur0:/data/libshacccg.suprx`, placed at
+`ux0:data/Amnesia/libshacccg.suprx` for the game's validated atomic installer,
+or supplied by an existing lawful PIB setup at vitaShaRK's external fallback.
+See `README-data-layout.md`. Retail Amnesia data is likewise excluded and can be
+copied directly from its Steam directory without running a staging tool.

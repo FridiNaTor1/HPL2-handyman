@@ -5,6 +5,7 @@
 
 #include "LuxVitaGraphicsPolicy.h"
 
+#include <cmath>
 #include <iostream>
 #include <string>
 
@@ -20,32 +21,47 @@ namespace
 
 int main()
 {
-	if(!Expect(LuxVitaVisualDefaultsVersion() == 2 &&
+	if(!Expect(LuxVitaVisualDefaultsVersion() == 4 &&
 		LuxVitaShouldApplyVisualDefaults(0) &&
 		LuxVitaShouldApplyVisualDefaults(-1) &&
 		LuxVitaShouldApplyVisualDefaults(1) &&
-		!LuxVitaShouldApplyVisualDefaults(2),
-		"Vita Medium defaults must be a one-time versioned migration")) return 1;
-	if(!Expect(std::string(LuxVitaGraphicsPresetName()) == "Medium",
-		"the initial Vita visual preset must be Medium")) return 1;
+		LuxVitaShouldApplyVisualDefaults(2) &&
+		LuxVitaShouldApplyVisualDefaults(3) &&
+		!LuxVitaShouldApplyVisualDefaults(4),
+		"Vita fixed-policy profiles must carry the current version")) return 1;
+	if(!Expect(std::string(LuxVitaGraphicsPolicyName()) == "Fixed",
+		"the Vita visual policy must not advertise a user preset")) return 1;
+	if(!Expect(!LuxVitaExposeGraphicsQualityControls() &&
+		!LuxVitaExposeVSyncControl() &&
+		!LuxVitaExposeFrameLimitControl() &&
+		LuxVitaExposeGammaControl(),
+		"Vita options must expose Gamma but no hardware-tuned controls")) return 1;
 
 	const cLuxVitaGraphicsSettings settings =
-		LuxVitaMediumGraphicsSettings();
+		LuxVitaFixedGraphicsSettings();
+	if(!Expect(settings.mlScreenWidth == 960 &&
+		settings.mlScreenHeight == 544 && settings.mlDisplay == 0 &&
+		settings.mbFullscreen && settings.mbVSync &&
+		!settings.mbAdaptiveVSync && settings.mbLimitFPS,
+		"Vita must use native fullscreen presentation and fixed 60 FPS pacing"))
+	{
+		return 1;
+	}
 	if(!Expect(settings.mlTextureQuality == 1 &&
 		settings.mlTextureFilter == 1 &&
 		settings.mfTextureAnisotropy == 2.0f,
-		"Medium must use the memory-aware texture baseline")) return 1;
-	if(!Expect(!settings.mbShadowsActive &&
+		"the fixed policy must use the memory-aware texture baseline")) return 1;
+	if(!Expect(settings.mbShadowsActive &&
 		settings.mlShadowQuality == 0 &&
 		settings.mlShadowResolution == 1,
-		"the first Vita forward path must keep shadow work disabled")) return 1;
+		"the Vita policy must enable its bounded spotlight-shadow path")) return 1;
 	if(!Expect(!settings.mbWorldReflection && !settings.mbRefraction &&
 		!settings.mbParallaxEnabled && settings.mlParallaxQuality == 0 &&
 		!settings.mbEdgeSmooth,
-		"Medium must disable unsupported or expensive surface paths")) return 1;
+		"the fixed policy must disable unsupported or expensive surface paths")) return 1;
 	if(!Expect(!settings.mbSSAOActive && settings.mlSSAOSamples == 4 &&
 		settings.mlSSAOResolution == 0,
-		"Medium must keep SSAO disabled with safe dormant values")) return 1;
+		"the fixed policy must keep SSAO disabled with safe dormant values")) return 1;
 	if(!Expect(!settings.mbPostEffectBloom &&
 		!settings.mbPostEffectImageTrail && !settings.mbPostEffectSepia &&
 		!settings.mbPostEffectRadialBlur && !settings.mbPostEffectInsanity &&
@@ -56,7 +72,7 @@ int main()
 	}
 	if(!Expect(!settings.mbOcclusionTestLights &&
 		settings.mlGBufferType == 0 && settings.mlNumGBufferTextures == 3,
-		"Medium must use the compact stable deferred-renderer configuration"))
+		"the fixed policy must use the compact stable renderer configuration"))
 	{
 		return 1;
 	}
@@ -66,6 +82,21 @@ int main()
 		settings.mfDynamicResolutionMaximumScale == 1.0f &&
 		settings.mfDynamicResolutionTargetFPS == 60.0f,
 		"Vita must stay native-resolution and retain the 60 FPS acceptance target"))
+	{
+		return 1;
+	}
+
+	const float fLeftNeutral = LuxVitaGammaPreviewLuminance(6, 1.0f);
+	const float fRightNeutral = LuxVitaGammaPreviewLuminance(2, 1.0f);
+	const float fLeftBright = LuxVitaGammaPreviewLuminance(6, 1.6f);
+	const float fRightBright = LuxVitaGammaPreviewLuminance(2, 1.6f);
+	const float fBlackBright = LuxVitaGammaPreviewLuminance(0, 2.0f);
+	if(!Expect(std::fabs(fLeftNeutral - (6.0f / 255.0f)) < 0.00001f &&
+		std::fabs(fRightNeutral - (2.0f / 255.0f)) < 0.00001f &&
+		fLeftBright > fLeftNeutral && fRightBright > fRightNeutral &&
+		fLeftBright <= 1.0f && fRightBright <= 1.0f &&
+		fBlackBright == 0.0f,
+		"the Vita gamma reference patches must follow the renderer transfer"))
 	{
 		return 1;
 	}

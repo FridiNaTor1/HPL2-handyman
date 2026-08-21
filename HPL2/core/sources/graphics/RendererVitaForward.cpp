@@ -13,14 +13,17 @@
 
 #include "graphics/GPUProgram.h"
 #include "graphics/GPUShader.h"
+#include "graphics/FrameBuffer.h"
 #include "graphics/Graphics.h"
 #include "graphics/LowLevelGraphics.h"
 #include "graphics/Material.h"
 #include "graphics/MaterialType.h"
+#include "graphics/MaterialType_BasicSolid.h"
 #include "graphics/MaterialType_BasicTranslucent.h"
 #include "graphics/RenderList.h"
 #include "graphics/Renderable.h"
 #include "graphics/Texture.h"
+#include "graphics/VitaForwardShadowPolicy.h"
 #include "graphics/VertexBuffer.h"
 
 #include "math/BoundingVolume.h"
@@ -44,6 +47,26 @@ namespace hpl {
 
 	namespace
 	{
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS) || \
+	defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+		tString EnableVitaForwardFeatures(const char *apSource,
+			bool abSpotShadow, bool abCubeMapReflection)
+		{
+			tString sSource(apSource ? apSource : "");
+			const size_t lVersionStart = sSource.find("#version");
+			if(lVersionStart == tString::npos) return sSource;
+			const size_t lVersionEnd = sSource.find('\n', lVersionStart);
+			if(lVersionEnd == tString::npos) return sSource;
+			tString sDefines;
+			if(abSpotShadow)
+				sDefines += "#define HPL_VITA_SPOT_SHADOW 1\n";
+			if(abCubeMapReflection)
+				sDefines += "#define HPL_VITA_CUBEMAP_REFLECTION 1\n";
+			sSource.insert(lVersionEnd + 1, sDefines);
+			return sSource;
+		}
+#endif
+
 		// The shaders are part of the GPL engine binary rather than retail data.
 		// This keeps the VPK self-contained and avoids replacing files in a user's
 		// legally-owned game directory.
@@ -63,6 +86,11 @@ varying vec3 vViewTangent;
 varying vec3 vViewBinormal;
 varying vec4 vVertexColor;
 
+#ifdef HPL_VITA_SPOT_SHADOW
+varying vec4 vShadowCoord;
+uniform mat4 uShadowViewProjection;
+#endif
+
 uniform mat4 uUvMatrix;
 
 void main()
@@ -79,6 +107,9 @@ void main()
 	vViewTangent = tangent;
 	vViewBinormal = binormal;
 	vVertexColor = aColor;
+#ifdef HPL_VITA_SPOT_SHADOW
+	vShadowCoord = uShadowViewProjection * viewPosition;
+#endif
 }
 )GLSL";
 
@@ -96,6 +127,22 @@ uniform sampler2D uDiffuseMap;
 uniform sampler2D uNormalMap;
 uniform sampler2D uSpecularMap;
 uniform sampler2D uAuxMap;
+
+#ifdef HPL_VITA_CUBEMAP_REFLECTION
+uniform samplerCube uCubeMap;
+uniform sampler2D uCubeMapAlpha;
+uniform float uHasCubeMap;
+uniform float uHasCubeMapAlpha;
+uniform vec2 uFresnelBiasPower;
+uniform mat4 uInverseViewRotation;
+#endif
+
+#ifdef HPL_VITA_SPOT_SHADOW
+varying vec4 vShadowCoord;
+uniform sampler2D uShadowMap;
+uniform float uShadowActive;
+uniform float uShadowLightIndex;
+#endif
 
 uniform float uHasDiffuse;
 uniform float uHasNormal;
@@ -182,6 +229,30 @@ float FogAmount()
 	return pow(linearFog, max(uFogFalloff, 0.0001)) * uFogColor.a;
 }
 
+#ifdef HPL_VITA_SPOT_SHADOW
+float DecodeShadowDepth(vec2 encodedDepth)
+{
+	return dot(encodedDepth, vec2(1.0, 1.0 / 255.0));
+}
+
+float ShadowVisibility()
+{
+	if(uShadowActive < 0.5 || vShadowCoord.w <= 0.0) return 1.0;
+	vec3 projected = vShadowCoord.xyz / vShadowCoord.w;
+	if(projected.x <= 0.0 || projected.x >= 1.0 ||
+		projected.y <= 0.0 || projected.y >= 1.0 ||
+		projected.z <= 0.0 || projected.z >= 1.0)
+		return 1.0;
+
+	float storedDepth = DecodeShadowDepth(
+		texture2D(uShadowMap, projected.xy).rg);
+	// The caster pass uses HPL's authored polygon offset. Keep this receiver
+	// allowance near RG8 packed-depth quantisation (1 / 65025) so contact
+	// shadows are not detached across a spotlight's perspective depth range.
+	return projected.z <= storedDepth + 0.00005 ? 1.0 : 0.0;
+}
+#endif
+
 void main()
 {
 	vec4 diffuseSample = uHasDiffuse > 0.5
@@ -230,20 +301,53 @@ void main()
 		specularPower = exp2(specular.g * 10.0) + 1.0;
 	}
 
+	vec3 surfaceDiffuse = diffuseSample.rgb;
 	vec3 eyeDirection = normalize(-vViewPosition);
-	vec3 litColor = diffuseSample.rgb * uBoxAmbient;
-	litColor += EvaluateLight(uLightPositionRadius0, uLightColor0,
-		uLightDirectionCone0, normal, eyeDirection, diffuseSample.rgb,
+#ifdef HPL_VITA_CUBEMAP_REFLECTION
+	if(uHasCubeMap > 0.5)
+	{
+		// Match SolidDiffuse's authored desktop environment-map semantics:
+		// reflect the camera-to-fragment vector, rotate it back to world space,
+		// apply optional UV-space alpha, then add Fresnel-weighted reflection to
+		// the diffuse term before direct/ambient lighting.
+		vec3 cameraSpaceEye = normalize(vViewPosition);
+		vec3 envUv = reflect(cameraSpaceEye, normal);
+		envUv = (uInverseViewRotation * vec4(envUv, 1.0)).xyz;
+		vec3 reflectionColor = textureCube(uCubeMap, envUv).rgb;
+		if(uHasCubeMapAlpha > 0.5)
+			reflectionColor *= texture2D(uCubeMapAlpha, vUv).a;
+		float eyeDotNormal = max(dot(-cameraSpaceEye, normal), 0.0);
+		float facing = 1.0 - eyeDotNormal;
+		float fresnel = max(uFresnelBiasPower.x +
+			(1.0 - uFresnelBiasPower.x) * pow(facing,
+				max(uFresnelBiasPower.y, 0.0001)), 0.0);
+		surfaceDiffuse += reflectionColor * fresnel;
+	}
+#endif
+
+	vec3 light0 = EvaluateLight(uLightPositionRadius0, uLightColor0,
+		uLightDirectionCone0, normal, eyeDirection, surfaceDiffuse,
 		specularAmount, specularPower);
-	litColor += EvaluateLight(uLightPositionRadius1, uLightColor1,
-		uLightDirectionCone1, normal, eyeDirection, diffuseSample.rgb,
+	vec3 light1 = EvaluateLight(uLightPositionRadius1, uLightColor1,
+		uLightDirectionCone1, normal, eyeDirection, surfaceDiffuse,
 		specularAmount, specularPower);
-	litColor += EvaluateLight(uLightPositionRadius2, uLightColor2,
-		uLightDirectionCone2, normal, eyeDirection, diffuseSample.rgb,
+	vec3 light2 = EvaluateLight(uLightPositionRadius2, uLightColor2,
+		uLightDirectionCone2, normal, eyeDirection, surfaceDiffuse,
 		specularAmount, specularPower);
-	litColor += EvaluateLight(uLightPositionRadius3, uLightColor3,
-		uLightDirectionCone3, normal, eyeDirection, diffuseSample.rgb,
+	vec3 light3 = EvaluateLight(uLightPositionRadius3, uLightColor3,
+		uLightDirectionCone3, normal, eyeDirection, surfaceDiffuse,
 		specularAmount, specularPower);
+
+#ifdef HPL_VITA_SPOT_SHADOW
+	float shadow = ShadowVisibility();
+	if(uShadowLightIndex < 0.5) light0 *= shadow;
+	else if(uShadowLightIndex < 1.5) light1 *= shadow;
+	else if(uShadowLightIndex < 2.5) light2 *= shadow;
+	else light3 *= shadow;
+#endif
+
+	vec3 litColor = surfaceDiffuse * uBoxAmbient;
+	litColor += light0 + light1 + light2 + light3;
 	litColor += emission;
 	litColor = mix(litColor, uFogColor.rgb, fog);
 	litColor = pow(max(litColor, vec3(0.0)), vec3(uInverseGamma));
@@ -251,6 +355,54 @@ void main()
 	gl_FragColor = vec4(litColor, diffuseSample.a);
 }
 )GLSL";
+
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		const char *gVitaShadowVertexShader = R"GLSL(
+#version 120
+
+attribute vec4 aPosition;
+attribute vec3 aTexCoord0;
+
+varying vec2 vUv;
+uniform mat4 uUvMatrix;
+
+void main()
+{
+	gl_Position = gl_ModelViewProjectionMatrix * aPosition;
+	vUv = (uUvMatrix * vec4(aTexCoord0, 1.0)).xy;
+}
+)GLSL";
+
+		const char *gVitaShadowFragmentShader = R"GLSL(
+#version 120
+
+varying vec2 vUv;
+uniform sampler2D uAlphaMap;
+uniform float uHasAlpha;
+uniform float uCoverage;
+
+vec2 EncodeShadowDepth(float depth)
+{
+	vec2 encoded = fract(vec2(1.0, 255.0) * depth);
+	encoded.x -= encoded.y / 255.0;
+	return encoded;
+}
+
+void main()
+{
+	if(uHasAlpha > 0.5 && texture2D(uAlphaMap, vUv).a < 0.5)
+		discard;
+	if(uCoverage < 0.999)
+	{
+		float dither = fract(gl_FragCoord.x * 0.754877666 +
+			gl_FragCoord.y * 0.569840296);
+		if(dither > uCoverage) discard;
+	}
+	gl_FragColor = vec4(EncodeShadowDepth(
+		min(gl_FragCoord.z, 0.999999)), 0.0, 1.0);
+}
+)GLSL";
+#endif
 
 		const char *gVitaTransVertexShader = R"GLSL(
 #version 120
@@ -541,6 +693,14 @@ void main()
 		  mlEmissionOnly(-1), mlUvMatrix(-1), mlBoxAmbient(-1),
 		  mlFogEnabled(-1), mlFogStartLength(-1), mlFogColor(-1),
 		  mlFogFalloff(-1), mlInverseGamma(-1)
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		  , mlShadowActive(-1), mlShadowLightIndex(-1),
+		  mlShadowViewProjection(-1)
+#endif
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+		  , mlHasCubeMap(-1), mlHasCubeMapAlpha(-1),
+		  mlFresnelBiasPower(-1), mlInverseViewRotation(-1)
+#endif
 	{
 		for(int i = 0; i < kMaxForwardLights; ++i)
 		{
@@ -557,6 +717,13 @@ void main()
 	{
 	}
 
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+	cRendererVitaForward::cShadowProgramVars::cShadowProgramVars()
+		: mlHasAlpha(-1), mlCoverage(-1), mlUvMatrix(-1)
+	{
+	}
+#endif
+
 	cRendererVitaForward::cSelectedLight::cSelectedLight()
 		: mpLight(NULL), mlGameplayPriority(0), mfScore(0.0f),
 		  mlStableOrder(0)
@@ -571,12 +738,40 @@ void main()
 		cResources *apResources)
 		: iRenderer("VitaForward", apGraphics, apResources, 0),
 		  mpForwardProgram(NULL), mpForwardVertexShader(NULL),
-		  mpForwardFragmentShader(NULL), mpTransProgram(NULL),
+		  mpForwardFragmentShader(NULL), mpActiveForwardProgram(NULL),
+		  mpActiveForwardVars(NULL), mpTransProgram(NULL),
 		  mpTransVertexShader(NULL), mpTransFragmentShader(NULL),
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		  mpForwardShadowProgram(NULL), mpForwardShadowVertexShader(NULL),
+		  mpForwardShadowFragmentShader(NULL), mpShadowProgram(NULL),
+		  mpShadowVertexShader(NULL), mpShadowFragmentShader(NULL),
+		  mpShadowColorTexture(NULL), mpShadowFrameBuffer(NULL),
+		  mpShadowDepthBuffer(NULL), mpFrameShadowLight(NULL),
+		  mpShadowWorld(NULL), mlLastShadowRenderFrame(-1000),
+		  mbShadowResourcesReady(false), mbFrameShadowReady(false),
+#endif
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+		  mpForwardCubeProgram(NULL), mpForwardCubeVertexShader(NULL),
+		  mpForwardCubeFragmentShader(NULL),
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		  mpForwardShadowCubeProgram(NULL),
+		  mpForwardShadowCubeVertexShader(NULL),
+		  mpForwardShadowCubeFragmentShader(NULL),
+#endif
+		  mbCubeReflectionReady(false),
+#endif
 		  mbForwardProgramReady(false), mbTransProgramReady(false),
 		  mbLoggedFallback(false), mbLoggedUnsupportedMaterials(false),
 		  mbLoggedFirstVisibleScene(false)
 	{
+		mpActiveForwardProgram = mpForwardProgram;
+		mpActiveForwardVars = &mForwardVars;
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		mShadowCache.mpTempDiffTexture = NULL;
+		mShadowCache.mpTexture = NULL;
+		mShadowCache.mpBuffer = NULL;
+		mShadowCache.mlFrameCount = -1;
+#endif
 		mbSetFrameBufferAtBeginRendering = true;
 		mbClearFrameBufferAtBeginRendering = true;
 		mbSetupOcclusionPlaneForFog = false;
@@ -607,17 +802,62 @@ void main()
 				"fallback for decals and particles.\n");
 		}
 
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		mbShadowResourcesReady = mpForwardShadowProgram != NULL &&
+			mpShadowProgram != NULL && CreateShadowResources();
+		if(!mbShadowResourcesReady)
+		{
+			Warning("Vita spotlight shadows are unavailable; continuing with the "
+				"unshadowed forward path.\n");
+		}
+#endif
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+		if(!mbCubeReflectionReady)
+		{
+			Warning("Vita authored SolidDiffuse cubemap reflections are "
+				"unavailable; continuing with ordinary solid materials.\n");
+		}
+#endif
+
 		Log("Vita forward renderer: native single target, four strongest local "
 			"lights per object, box-light ambient, normal/specular/alpha/emissive "
 			"materials and distance fog.\n");
-		Log("Vita forward renderer first-pass omissions: shadow maps, SSAO, world "
-			"reflections, refraction/water distortion, parallax, light gobos and "
+		Log("Vita forward renderer omissions: SSAO, planar world reflections, "
+			"refraction/water distortion, parallax, light gobos and "
 			"authored falloff maps, fog volumes and deferred-only outline effects.\n");
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		if(mbShadowResourcesReady)
+			Log("Vita bounded forward spotlight shadows: one stable authored "
+				"spotlight, "
+				"256x256 RG depth, static/dynamic and alpha-tested casters.\n");
+#endif
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+		if(mbCubeReflectionReady)
+			Log("Vita authored environment reflections: SolidDiffuse cubemaps, "
+				"Fresnel response and optional cubemap-alpha masks.\n");
+#endif
 		return true;
 	}
 
 	void cRendererVitaForward::DestroyData()
 	{
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		DestroyShadowResources();
+		DestroyInlineProgram(mpShadowProgram, mpShadowVertexShader,
+			mpShadowFragmentShader);
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+		DestroyInlineProgram(mpForwardShadowCubeProgram,
+			mpForwardShadowCubeVertexShader,
+			mpForwardShadowCubeFragmentShader);
+#endif
+		DestroyInlineProgram(mpForwardShadowProgram,
+			mpForwardShadowVertexShader, mpForwardShadowFragmentShader);
+#endif
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+		DestroyInlineProgram(mpForwardCubeProgram, mpForwardCubeVertexShader,
+			mpForwardCubeFragmentShader);
+		mbCubeReflectionReady = false;
+#endif
 		DestroyInlineProgram(mpForwardProgram, mpForwardVertexShader,
 			mpForwardFragmentShader);
 		DestroyInlineProgram(mpTransProgram, mpTransVertexShader,
@@ -626,6 +866,8 @@ void main()
 		mbTransProgramReady = false;
 		mvFrameLocalLights.clear();
 		mvFrameBoxLights.clear();
+		mpActiveForwardProgram = NULL;
+		mpActiveForwardVars = NULL;
 	}
 
 	//////////////////////////////////////////////////////////////////////////
@@ -643,8 +885,111 @@ void main()
 			mpForwardProgram->SetSamplerToUnit("uNormalMap", 1);
 			mpForwardProgram->SetSamplerToUnit("uSpecularMap", 2);
 			mpForwardProgram->SetSamplerToUnit("uAuxMap", 3);
-			ResolveForwardProgramVariables();
+			ResolveForwardProgramVariables(mpForwardProgram, mForwardVars);
 		}
+
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		const tString sShadowVertex =
+			EnableVitaForwardFeatures(gVitaForwardVertexShader, true, false);
+		const tString sShadowFragment =
+			EnableVitaForwardFeatures(gVitaForwardFragmentShader, true, false);
+		mpForwardShadowProgram = CreateInlineProgram("VitaForwardSolidShadow",
+			sShadowVertex.c_str(), sShadowFragment.c_str(),
+			&mpForwardShadowVertexShader, &mpForwardShadowFragmentShader);
+		if(mpForwardShadowProgram)
+		{
+			mpForwardShadowProgram->SetSamplerToUnit("uDiffuseMap", 0);
+			mpForwardShadowProgram->SetSamplerToUnit("uNormalMap", 1);
+			mpForwardShadowProgram->SetSamplerToUnit("uSpecularMap", 2);
+			mpForwardShadowProgram->SetSamplerToUnit("uAuxMap", 3);
+			// HPL exposes eight texture units and pinned vitaGL exposes sixteen;
+			// keep every authored material map intact and dedicate unit four to
+			// the bounded spotlight shadow map.
+			mpForwardShadowProgram->SetSamplerToUnit("uShadowMap",
+				kVitaForwardShadowTextureUnit);
+			ResolveForwardProgramVariables(mpForwardShadowProgram,
+				mForwardShadowVars);
+		}
+
+		mpShadowProgram = CreateInlineProgram("VitaForwardShadowCaster",
+			gVitaShadowVertexShader, gVitaShadowFragmentShader,
+			&mpShadowVertexShader, &mpShadowFragmentShader);
+		if(mpShadowProgram)
+		{
+			mpShadowProgram->SetSamplerToUnit("uAlphaMap", 0);
+			ResolveShadowProgramVariables();
+		}
+#endif
+
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+		const bool bCubeMapUnitsAvailable = VitaForwardCubeMapSupported(
+			mpLowLevelGraphics->GetCaps(eGraphicCaps_MaxTextureImageUnits));
+		if(bCubeMapUnitsAvailable)
+		{
+			const tString sCubeVertex = EnableVitaForwardFeatures(
+				gVitaForwardVertexShader, false, true);
+			const tString sCubeFragment = EnableVitaForwardFeatures(
+				gVitaForwardFragmentShader, false, true);
+			mpForwardCubeProgram = CreateInlineProgram("VitaForwardSolidCube",
+				sCubeVertex.c_str(), sCubeFragment.c_str(),
+				&mpForwardCubeVertexShader, &mpForwardCubeFragmentShader);
+			if(mpForwardCubeProgram)
+			{
+				mpForwardCubeProgram->SetSamplerToUnit("uDiffuseMap", 0);
+				mpForwardCubeProgram->SetSamplerToUnit("uNormalMap", 1);
+				mpForwardCubeProgram->SetSamplerToUnit("uSpecularMap", 2);
+				mpForwardCubeProgram->SetSamplerToUnit("uAuxMap", 3);
+				mpForwardCubeProgram->SetSamplerToUnit("uCubeMap",
+					kVitaForwardCubeMapTextureUnit);
+				mpForwardCubeProgram->SetSamplerToUnit("uCubeMapAlpha",
+					kVitaForwardCubeMapAlphaTextureUnit);
+				ResolveForwardProgramVariables(mpForwardCubeProgram,
+					mForwardCubeVars);
+			}
+
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+			const tString sShadowCubeVertex = EnableVitaForwardFeatures(
+				gVitaForwardVertexShader, true, true);
+			const tString sShadowCubeFragment = EnableVitaForwardFeatures(
+				gVitaForwardFragmentShader, true, true);
+			mpForwardShadowCubeProgram = CreateInlineProgram(
+				"VitaForwardSolidShadowCube", sShadowCubeVertex.c_str(),
+				sShadowCubeFragment.c_str(),
+				&mpForwardShadowCubeVertexShader,
+				&mpForwardShadowCubeFragmentShader);
+			if(mpForwardShadowCubeProgram)
+			{
+				mpForwardShadowCubeProgram->SetSamplerToUnit("uDiffuseMap", 0);
+				mpForwardShadowCubeProgram->SetSamplerToUnit("uNormalMap", 1);
+				mpForwardShadowCubeProgram->SetSamplerToUnit("uSpecularMap", 2);
+				mpForwardShadowCubeProgram->SetSamplerToUnit("uAuxMap", 3);
+				mpForwardShadowCubeProgram->SetSamplerToUnit("uShadowMap",
+					kVitaForwardShadowTextureUnit);
+				mpForwardShadowCubeProgram->SetSamplerToUnit("uCubeMap",
+					kVitaForwardCubeMapTextureUnit);
+				mpForwardShadowCubeProgram->SetSamplerToUnit("uCubeMapAlpha",
+					kVitaForwardCubeMapAlphaTextureUnit);
+				ResolveForwardProgramVariables(mpForwardShadowCubeProgram,
+					mForwardShadowCubeVars);
+			}
+#endif
+		}
+		else
+		{
+			Warning("Vita forward: authored cubemap reflections require seven "
+				"fragment texture units; this backend reports fewer.\n");
+		}
+		mbCubeReflectionReady = mpForwardCubeProgram != NULL;
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		if(mpForwardShadowProgram != NULL && mbCubeReflectionReady &&
+			mpForwardShadowCubeProgram == NULL)
+		{
+			Warning("Vita forward: the combined shadow/cubemap shader is "
+				"unavailable; shadowed reflective solids will use the bounded "
+				"shadow variant without environment reflection.\n");
+		}
+#endif
+#endif
 
 		mpTransProgram = CreateInlineProgram("VitaForwardTranslucent",
 			gVitaTransVertexShader, gVitaTransFragmentShader,
@@ -733,36 +1078,60 @@ void main()
 		}
 	}
 
-	void cRendererVitaForward::ResolveForwardProgramVariables()
+	void cRendererVitaForward::ResolveForwardProgramVariables(
+		iGpuProgram *apProgram, cForwardProgramVars& aVars)
 	{
-		mForwardVars.mlHasDiffuse = mpForwardProgram->GetVariableId("uHasDiffuse");
-		mForwardVars.mlHasNormal = mpForwardProgram->GetVariableId("uHasNormal");
-		mForwardVars.mlHasSpecular = mpForwardProgram->GetVariableId("uHasSpecular");
-		mForwardVars.mlAuxMode = mpForwardProgram->GetVariableId("uAuxMode");
-		mForwardVars.mlIlluminationAmount =
-			mpForwardProgram->GetVariableId("uIlluminationAmount");
-		mForwardVars.mlCoverage = mpForwardProgram->GetVariableId("uCoverage");
-		mForwardVars.mlEmissionOnly = mpForwardProgram->GetVariableId("uEmissionOnly");
-		mForwardVars.mlUvMatrix = mpForwardProgram->GetVariableId("uUvMatrix");
-		mForwardVars.mlBoxAmbient = mpForwardProgram->GetVariableId("uBoxAmbient");
-		mForwardVars.mlFogEnabled = mpForwardProgram->GetVariableId("uFogEnabled");
-		mForwardVars.mlFogStartLength = mpForwardProgram->GetVariableId("uFogStartLength");
-		mForwardVars.mlFogColor = mpForwardProgram->GetVariableId("uFogColor");
-		mForwardVars.mlFogFalloff = mpForwardProgram->GetVariableId("uFogFalloff");
-		mForwardVars.mlInverseGamma =
-			mpForwardProgram->GetVariableId("uInverseGamma");
+		aVars.mlHasDiffuse = apProgram->GetVariableId("uHasDiffuse");
+		aVars.mlHasNormal = apProgram->GetVariableId("uHasNormal");
+		aVars.mlHasSpecular = apProgram->GetVariableId("uHasSpecular");
+		aVars.mlAuxMode = apProgram->GetVariableId("uAuxMode");
+		aVars.mlIlluminationAmount =
+			apProgram->GetVariableId("uIlluminationAmount");
+		aVars.mlCoverage = apProgram->GetVariableId("uCoverage");
+		aVars.mlEmissionOnly = apProgram->GetVariableId("uEmissionOnly");
+		aVars.mlUvMatrix = apProgram->GetVariableId("uUvMatrix");
+		aVars.mlBoxAmbient = apProgram->GetVariableId("uBoxAmbient");
+		aVars.mlFogEnabled = apProgram->GetVariableId("uFogEnabled");
+		aVars.mlFogStartLength = apProgram->GetVariableId("uFogStartLength");
+		aVars.mlFogColor = apProgram->GetVariableId("uFogColor");
+		aVars.mlFogFalloff = apProgram->GetVariableId("uFogFalloff");
+		aVars.mlInverseGamma = apProgram->GetVariableId("uInverseGamma");
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		aVars.mlShadowActive = apProgram->GetVariableId("uShadowActive");
+		aVars.mlShadowLightIndex = apProgram->GetVariableId("uShadowLightIndex");
+		aVars.mlShadowViewProjection =
+			apProgram->GetVariableId("uShadowViewProjection");
+#endif
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+		aVars.mlHasCubeMap = apProgram->GetVariableId("uHasCubeMap");
+		aVars.mlHasCubeMapAlpha =
+			apProgram->GetVariableId("uHasCubeMapAlpha");
+		aVars.mlFresnelBiasPower =
+			apProgram->GetVariableId("uFresnelBiasPower");
+		aVars.mlInverseViewRotation =
+			apProgram->GetVariableId("uInverseViewRotation");
+#endif
 
 		for(int i = 0; i < kMaxForwardLights; ++i)
 		{
 			const tString sIndex = cString::ToString(i);
-			mForwardVars.mlLightPositionRadius[i] = mpForwardProgram->GetVariableId(
+			aVars.mlLightPositionRadius[i] = apProgram->GetVariableId(
 				"uLightPositionRadius" + sIndex);
-			mForwardVars.mlLightColor[i] = mpForwardProgram->GetVariableId(
+			aVars.mlLightColor[i] = apProgram->GetVariableId(
 				"uLightColor" + sIndex);
-			mForwardVars.mlLightDirectionCone[i] = mpForwardProgram->GetVariableId(
+			aVars.mlLightDirectionCone[i] = apProgram->GetVariableId(
 				"uLightDirectionCone" + sIndex);
 		}
 	}
+
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+	void cRendererVitaForward::ResolveShadowProgramVariables()
+	{
+		mShadowVars.mlHasAlpha = mpShadowProgram->GetVariableId("uHasAlpha");
+		mShadowVars.mlCoverage = mpShadowProgram->GetVariableId("uCoverage");
+		mShadowVars.mlUvMatrix = mpShadowProgram->GetVariableId("uUvMatrix");
+	}
+#endif
 
 	void cRendererVitaForward::ResolveTransProgramVariables()
 	{
@@ -805,6 +1174,9 @@ void main()
 	void cRendererVitaForward::RenderObjects()
 	{
 		BuildFrameLightLists();
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		RenderFrameShadowMap();
+#endif
 		if(!mbLoggedFirstVisibleScene &&
 			mpCurrentRenderList->GetSolidObjectNum() > 0)
 		{
@@ -1033,19 +1405,23 @@ void main()
 		const cSelectedLight *apSelectedLights, int alSelectedCount,
 		const cColor& aBoxAmbient)
 	{
-		mpForwardProgram->SetColor3f(mForwardVars.mlBoxAmbient, aBoxAmbient);
+		if(mpActiveForwardProgram == NULL || mpActiveForwardVars == NULL) return;
+
+		iGpuProgram *pProgram = mpActiveForwardProgram;
+		cForwardProgramVars& vars = *mpActiveForwardVars;
+		pProgram->SetColor3f(vars.mlBoxAmbient, aBoxAmbient);
 		const cMatrixf& mtxView = mpCurrentFrustum->GetViewMatrix();
 
 		for(int i = 0; i < kMaxForwardLights; ++i)
 		{
 			if(i >= alSelectedCount || apSelectedLights[i].mpLight == NULL)
 			{
-				mpForwardProgram->SetVec4f(
-					mForwardVars.mlLightPositionRadius[i], 0, 0, 0, 1);
-				mpForwardProgram->SetVec4f(
-					mForwardVars.mlLightColor[i], 0, 0, 0, 0);
-				mpForwardProgram->SetVec4f(
-					mForwardVars.mlLightDirectionCone[i], 0, 0, 1, -1);
+				pProgram->SetVec4f(
+					vars.mlLightPositionRadius[i], 0, 0, 0, 1);
+				pProgram->SetVec4f(
+					vars.mlLightColor[i], 0, 0, 0, 0);
+				pProgram->SetVec4f(
+					vars.mlLightDirectionCone[i], 0, 0, 1, -1);
 				continue;
 			}
 
@@ -1056,12 +1432,12 @@ void main()
 				pLight->GetWorldPosition());
 			const float fInvRadius = 1.0f / cMath::Max(pLight->GetRadius(),
 				0.0001f);
-			mpForwardProgram->SetVec4f(
-				mForwardVars.mlLightPositionRadius[i], vViewPosition.x,
+			pProgram->SetVec4f(
+				vars.mlLightPositionRadius[i], vViewPosition.x,
 				vViewPosition.y, vViewPosition.z, fInvRadius);
 			cColor lightColor = pLight->GetDiffuseColor();
 			if(bHandLanternLight) lightColor.a = 0.0f;
-			mpForwardProgram->SetColor4f(mForwardVars.mlLightColor[i],
+			pProgram->SetColor4f(vars.mlLightColor[i],
 				lightColor);
 
 			if(pLight->GetLightType() == eLightType_Spot)
@@ -1071,35 +1447,402 @@ void main()
 					pLight->GetWorldMatrix());
 				const cVector3f vDirection = cMath::MatrixMul3x3(
 					mtxViewLight, cVector3f(0, 0, 1));
-				mpForwardProgram->SetVec4f(
-					mForwardVars.mlLightDirectionCone[i], vDirection.x,
+				pProgram->SetVec4f(
+					vars.mlLightDirectionCone[i], vDirection.x,
 					vDirection.y, vDirection.z, pSpotLight->GetCosHalfFOV());
 			}
 			else
 			{
-				mpForwardProgram->SetVec4f(
-					mForwardVars.mlLightDirectionCone[i], 0, 0, 1,
+				pProgram->SetVec4f(
+					vars.mlLightDirectionCone[i], 0, 0, 1,
 					bHandLanternLight ? -2.0f : -1.0f);
 			}
 		}
 	}
 
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+	bool cRendererVitaForward::CreateShadowResources()
+	{
+		DestroyShadowResources();
+		if(!VitaForwardSpotShadowSupported(mpLowLevelGraphics->GetCaps(
+			eGraphicCaps_MaxTextureImageUnits)))
+		{
+			Warning("Vita forward: bounded spotlight shadows require five "
+				"fragment texture units; this backend reports fewer.\n");
+			return false;
+		}
+
+		mpShadowColorTexture = mpGraphics->CreateTexture(
+			"VitaForwardSpotShadowColor", eTextureType_2D,
+			eTextureUsage_RenderTarget);
+		if(mpShadowColorTexture == NULL ||
+			!mpShadowColorTexture->CreateFromRawData(
+				cVector3l(kVitaForwardShadowMapSize,
+					kVitaForwardShadowMapSize, 1),
+				ePixelFormat_RGBA, NULL))
+		{
+			Error("Vita forward: could not allocate the spotlight shadow color "
+				"texture.\n");
+			DestroyShadowResources();
+			return false;
+		}
+		mpShadowColorTexture->SetFilter(eTextureFilter_Nearest);
+		mpShadowColorTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
+
+		mpShadowDepthBuffer = mpGraphics->CreateDepthStencilBuffer(
+			cVector2l(kVitaForwardShadowMapSize,
+				kVitaForwardShadowMapSize), 16, 0, false);
+		mpShadowFrameBuffer = mpGraphics->CreateFrameBuffer(
+			"VitaForwardSpotShadowBuffer");
+		if(mpShadowDepthBuffer == NULL || mpShadowFrameBuffer == NULL)
+		{
+			Error("Vita forward: could not allocate the spotlight shadow "
+				"frame buffer.\n");
+			DestroyShadowResources();
+			return false;
+		}
+
+		mpShadowFrameBuffer->SetTexture2D(0, mpShadowColorTexture);
+		mpShadowFrameBuffer->SetDepthStencilBuffer(mpShadowDepthBuffer);
+		if(!mpShadowFrameBuffer->CompileAndValidate())
+		{
+			Error("Vita forward: the spotlight shadow frame buffer is not "
+				"supported by this graphics backend.\n");
+			DestroyShadowResources();
+			return false;
+		}
+
+		mShadowCache.mpTempDiffTexture = NULL;
+		mShadowCache.mpTexture = mpShadowColorTexture;
+		mShadowCache.mpBuffer = mpShadowFrameBuffer;
+		mShadowCache.mlFrameCount = -1;
+		mShadowCache.mCache = cShadowMapLightCache();
+		mlLastShadowRenderFrame = -1000;
+		return true;
+	}
+
+	void cRendererVitaForward::DestroyShadowResources()
+	{
+		mbFrameShadowReady = false;
+		mbShadowResourcesReady = false;
+		mpFrameShadowLight = NULL;
+		mpShadowWorld = NULL;
+
+		if(mpShadowFrameBuffer)
+			mpGraphics->DestroyFrameBuffer(mpShadowFrameBuffer);
+		if(mpShadowDepthBuffer)
+			mpGraphics->DestoroyDepthStencilBuffer(mpShadowDepthBuffer);
+		if(mpShadowColorTexture)
+			mpGraphics->DestroyTexture(mpShadowColorTexture);
+
+		mpShadowFrameBuffer = NULL;
+		mpShadowDepthBuffer = NULL;
+		mpShadowColorTexture = NULL;
+		mShadowCache.mpTempDiffTexture = NULL;
+		mShadowCache.mpTexture = NULL;
+		mShadowCache.mpBuffer = NULL;
+		mShadowCache.mlFrameCount = -1;
+		mShadowCache.mCache = cShadowMapLightCache();
+	}
+
+	void cRendererVitaForward::SelectFrameShadowLight()
+	{
+		mbFrameShadowReady = false;
+		if(mpShadowWorld != mpCurrentWorld)
+		{
+			// A world transition destroys its lights. Never inspect the previous
+			// pointer after observing the world change.
+			mpShadowWorld = mpCurrentWorld;
+			mpFrameShadowLight = NULL;
+			mShadowCache.mCache = cShadowMapLightCache();
+			mlLastShadowRenderFrame = -1000;
+		}
+
+		if(!mbShadowResourcesReady || mpCurrentSettings == NULL ||
+			!mpCurrentSettings->mbRenderShadows)
+		{
+			mpFrameShadowLight = NULL;
+			return;
+		}
+
+		cLightSpot *pBestLight = NULL;
+		float fBestScore = -1.0f;
+		int lBestOrder = 0;
+		cLightSpot *pPreviousLight = NULL;
+		float fPreviousScore = -1.0f;
+		const cVector3f& vCamera = mpCurrentFrustum->GetOrigin();
+
+		for(size_t i = 0; i < mvFrameLocalLights.size(); ++i)
+		{
+			iLight *pLight = mvFrameLocalLights[i];
+			if(pLight->GetLightType() != eLightType_Spot ||
+				!pLight->GetCastShadows())
+				continue;
+
+			cLightSpot *pSpot = static_cast<cLightSpot*>(pLight);
+			if(!pSpot->CollidesWithFrustum(mpCurrentFrustum)) continue;
+			const float fRadius = LightSelectionRadius(pSpot);
+			if(fRadius <= 0.0001f) continue;
+			const float fDistanceRatio = cMath::Vector3Dist(
+				pSpot->GetWorldPosition(), vCamera) / fRadius;
+			const float fCameraWeight = cMath::Max(
+				1.0f - fDistanceRatio * fDistanceRatio, 0.05f);
+			const float fScore = LightSelectionIntensity(pSpot) * fCameraWeight;
+
+			if(pSpot == mpFrameShadowLight)
+			{
+				pPreviousLight = pSpot;
+				fPreviousScore = fScore;
+			}
+			if(pBestLight == NULL || fScore > fBestScore)
+			{
+				pBestLight = pSpot;
+				fBestScore = fScore;
+				lBestOrder = (int)i;
+			}
+			else if(fScore == fBestScore && (int)i < lBestOrder)
+			{
+				pBestLight = pSpot;
+				lBestOrder = (int)i;
+			}
+		}
+
+		// Keep the previous valid light until another candidate is decisively
+		// stronger. This prevents two similar torches from exchanging the one
+		// bounded shadow slot as the camera moves by a few pixels.
+		if(pPreviousLight && pBestLight != pPreviousLight &&
+			fBestScore <= fPreviousScore * 1.5f)
+			pBestLight = pPreviousLight;
+
+		mpFrameShadowLight = pBestLight;
+	}
+
+	void cRendererVitaForward::RenderFrameShadowMap()
+	{
+		SelectFrameShadowLight();
+		if(mpFrameShadowLight == NULL) return;
+
+		// SetupShadowMapRendering normally fills this vector. Clearing first also
+		// makes the unsupported occlusion-query shortcut fail closed rather than
+		// accidentally reusing another light's caster list.
+		mvShadowCasters.resize(0);
+		if(!SetupShadowMapRendering(mpFrameShadowLight)) return;
+
+		const int lFrame = GetRenderFrameCount();
+		const bool bCacheChanged = ShadowMapNeedsUpdate(mpFrameShadowLight,
+			&mShadowCache);
+		int lRefreshFrames = kVitaForwardShadowRefreshFrames;
+		for(size_t i = 0; i < mvShadowCasters.size(); ++i)
+		{
+			iRenderable *pCaster = mvShadowCasters[i];
+			cMaterial *pMaterial = pCaster->GetMaterial();
+			if(pMaterial == NULL) continue;
+			iTexture *pAlpha = pMaterial->GetTexture(eMaterialTexture_Alpha);
+			const float fCoverage = pCaster->GetCoverageAmount();
+			if(pMaterial->HasUvAnimation() ||
+				(pAlpha && pAlpha->HasAnimation()) ||
+				(fCoverage > 0.0f && fCoverage < 1.0f))
+			{
+				// Texture frames, UV transforms and dissolve coverage do not
+				// increment an entity transform counter. Refresh them every frame.
+				lRefreshFrames = 1;
+				break;
+			}
+			if(!pCaster->IsStatic())
+				lRefreshFrames = cMath::Min(lRefreshFrames,
+					(int)kVitaForwardDynamicShadowRefreshFrames);
+		}
+		const bool bBoundedRefresh =
+			VitaForwardSpotShadowRefreshDue(lFrame,
+				mlLastShadowRenderFrame, lRefreshFrames);
+		if(bCacheChanged || bBoundedRefresh)
+		{
+			RenderShadowCastersToColor(mpFrameShadowLight);
+			mlLastShadowRenderFrame = lFrame;
+			mShadowCache.mlFrameCount = lFrame;
+		}
+		mbFrameShadowReady = true;
+	}
+
+	void cRendererVitaForward::RenderShadowCastersToColor(cLightSpot *apLight)
+	{
+		cFrustum *pViewFrustum = mpCurrentFrustum;
+		cFrustum *pLightFrustum = apLight->GetFrustum();
+
+		SetDepthTest(true);
+		SetDepthWrite(true);
+		SetDepthTestFunc(eDepthTestFunc_LessOrEqual);
+		SetBlendMode(eMaterialBlendMode_None);
+		SetAlphaMode(eMaterialAlphaMode_Solid);
+		SetChannelMode(eMaterialChannelMode_RGBA);
+		SetTextureRange(NULL, 0);
+		SetOcclusionPlanesActive(false);
+		mpLowLevelGraphics->SetPolygonOffsetActive(true);
+		mpLowLevelGraphics->SetPolygonOffset(
+			mpCurrentSettings->mfShadowMapBias * apLight->GetShadowMapBiasMul(),
+			mpCurrentSettings->mfShadowMapSlopeScaleBias *
+				apLight->GetShadowMapSlopeScaleBiasMul());
+
+		SetFrameBuffer(mpShadowFrameBuffer, false, false);
+		mpLowLevelGraphics->SetClearColor(cColor(1.0f, 1.0f, 1.0f, 1.0f));
+		mpLowLevelGraphics->SetClearDepth(1.0f);
+		ClearFrameBuffer(eClearFrameBufferFlag_Color |
+			eClearFrameBufferFlag_Depth, false);
+
+		mpCurrentFrustum = pLightFrustum;
+		SetFrustumProjection(pLightFrustum);
+		SetProgram(mpShadowProgram);
+		for(size_t i = 0; i < mvShadowCasters.size(); ++i)
+		{
+			iRenderable *pObject = mvShadowCasters[i];
+			cMaterial *pMaterial = pObject->GetMaterial();
+			if(pMaterial == NULL || pMaterial->GetType()->IsTranslucent())
+				continue;
+
+			iTexture *pAlpha =
+				pMaterial->GetTexture(eMaterialTexture_Alpha);
+			SetTexture(0, pAlpha);
+			mpShadowProgram->SetFloat(mShadowVars.mlHasAlpha,
+				pAlpha ? 1.0f : 0.0f);
+			mpShadowProgram->SetFloat(mShadowVars.mlCoverage,
+				cMath::Clamp(pObject->GetCoverageAmount(), 0.0f, 1.0f));
+			mpShadowProgram->SetMatrixf(mShadowVars.mlUvMatrix,
+				pMaterial->HasUvAnimation() ? pMaterial->GetUvMatrix() :
+				cMatrixf::Identity);
+
+			SetMatrix(pObject->GetModelMatrix(pLightFrustum));
+			SetVertexBuffer(pObject->GetVertexBuffer());
+			DrawCurrent();
+		}
+
+		SetTextureRange(NULL, 0);
+		mpLowLevelGraphics->SetPolygonOffsetActive(false);
+		SetOcclusionPlanesActive(true);
+		mpCurrentFrustum = pViewFrustum;
+		SetFrameBuffer(mpCurrentRenderTarget->mpFrameBuffer, true, true);
+		mpLowLevelGraphics->SetClearColor(mpCurrentSettings->mClearColor);
+		SetFrustumProjection(pViewFrustum);
+	}
+
+	int cRendererVitaForward::FindSelectedShadowLight(
+		const cSelectedLight *apSelectedLights, int alSelectedCount) const
+	{
+		if(!mbFrameShadowReady || mpFrameShadowLight == NULL) return -1;
+		for(int i = 0; i < alSelectedCount; ++i)
+			if(apSelectedLights[i].mpLight == mpFrameShadowLight) return i;
+		return -1;
+	}
+
+	void cRendererVitaForward::UploadObjectShadow(int alLightIndex)
+	{
+		if(mpActiveForwardProgram == NULL || mpActiveForwardVars == NULL ||
+			mpActiveForwardVars->mlShadowActive < 0 ||
+			mpFrameShadowLight == NULL)
+			return;
+
+		const cMatrixf mtxInverseView = cMath::MatrixInverse(
+			mpCurrentFrustum->GetViewMatrix());
+		// GetViewProjMatrix already includes LightSpot's texture-unit fix
+		// (clip xyz * 0.5 + 0.5). The vertex shader starts from camera-view
+		// coordinates, hence only the inverse camera view is appended here.
+		const cMatrixf mtxShadowViewProjection = cMath::MatrixMul(
+			mpFrameShadowLight->GetViewProjMatrix(), mtxInverseView);
+		mpActiveForwardProgram->SetFloat(mpActiveForwardVars->mlShadowActive,
+			1.0f);
+		mpActiveForwardProgram->SetFloat(
+			mpActiveForwardVars->mlShadowLightIndex, (float)alLightIndex);
+		mpActiveForwardProgram->SetMatrixf(
+			mpActiveForwardVars->mlShadowViewProjection,
+			mtxShadowViewProjection);
+		SetTexture(kVitaForwardShadowTextureUnit, mpShadowColorTexture);
+	}
+#endif
+
 	//////////////////////////////////////////////////////////////////////////
 	// OBJECT RENDERING
 	//////////////////////////////////////////////////////////////////////////
 
+	void cRendererVitaForward::ActivateForwardProgram(iGpuProgram *apProgram,
+		cForwardProgramVars *apVars)
+	{
+		mpActiveForwardProgram = apProgram;
+		mpActiveForwardVars = apVars;
+		SetProgram(apProgram);
+	}
+
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+	bool cRendererVitaForward::MaterialUsesAuthoredCubeMap(
+		cMaterial *apMaterial) const
+	{
+		return mbCubeReflectionReady && apMaterial != NULL &&
+			apMaterial->GetType() != NULL &&
+			cString::ToLowerCase(apMaterial->GetType()->GetName()) ==
+				"soliddiffuse" &&
+			apMaterial->GetTexture(eMaterialTexture_CubeMap) != NULL;
+	}
+
+	void cRendererVitaForward::UploadMaterialCubeMap(cMaterial *apMaterial)
+	{
+		if(mpActiveForwardProgram == NULL || mpActiveForwardVars == NULL ||
+			mpActiveForwardVars->mlHasCubeMap < 0 || apMaterial == NULL)
+			return;
+
+		iTexture *pCubeMap =
+			apMaterial->GetTexture(eMaterialTexture_CubeMap);
+		iTexture *pCubeMapAlpha =
+			apMaterial->GetTexture(eMaterialTexture_CubeMapAlpha);
+		mpActiveForwardProgram->SetFloat(mpActiveForwardVars->mlHasCubeMap,
+			pCubeMap ? 1.0f : 0.0f);
+		mpActiveForwardProgram->SetFloat(
+			mpActiveForwardVars->mlHasCubeMapAlpha,
+			pCubeMapAlpha ? 1.0f : 0.0f);
+		if(pCubeMap == NULL) return;
+
+		float fFresnelBias = 0.2f;
+		float fFresnelPower = 8.0f;
+		if(apMaterial->GetType() != NULL &&
+			cString::ToLowerCase(apMaterial->GetType()->GetName()) ==
+				"soliddiffuse")
+		{
+			const cMaterialType_SolidDiffuse_Vars *pVars =
+				static_cast<cMaterialType_SolidDiffuse_Vars*>(
+					apMaterial->GetVars());
+			if(pVars != NULL)
+			{
+				fFresnelBias = pVars->mfFrenselBias;
+				fFresnelPower = pVars->mfFrenselPow;
+			}
+		}
+
+		mpActiveForwardProgram->SetVec2f(
+			mpActiveForwardVars->mlFresnelBiasPower,
+			cMath::Clamp(fFresnelBias, 0.0f, 1.0f),
+			cMath::Max(fFresnelPower, 0.0001f));
+		const cMatrixf mtxInverseView =
+			mpCurrentFrustum->GetViewMatrix().GetTranspose();
+		mpActiveForwardProgram->SetMatrixf(
+			mpActiveForwardVars->mlInverseViewRotation,
+			mtxInverseView.GetRotation());
+		SetTexture(kVitaForwardCubeMapTextureUnit, pCubeMap);
+		SetTexture(kVitaForwardCubeMapAlphaTextureUnit, pCubeMapAlpha);
+	}
+#endif
+
 	void cRendererVitaForward::SetupForwardFog()
 	{
+		if(mpActiveForwardProgram == NULL || mpActiveForwardVars == NULL) return;
+		iGpuProgram *pProgram = mpActiveForwardProgram;
+		cForwardProgramVars& vars = *mpActiveForwardVars;
 		const bool bFog = mpCurrentWorld->GetFogActive();
-		mpForwardProgram->SetFloat(mForwardVars.mlFogEnabled, bFog ? 1.0f : 0.0f);
-		mpForwardProgram->SetVec2f(mForwardVars.mlFogStartLength,
+		pProgram->SetFloat(vars.mlFogEnabled, bFog ? 1.0f : 0.0f);
+		pProgram->SetVec2f(vars.mlFogStartLength,
 			mpCurrentWorld->GetFogStart(),
 			mpCurrentWorld->GetFogEnd() - mpCurrentWorld->GetFogStart());
-		mpForwardProgram->SetColor4f(mForwardVars.mlFogColor,
+		pProgram->SetColor4f(vars.mlFogColor,
 			mpCurrentWorld->GetFogColor());
-		mpForwardProgram->SetFloat(mForwardVars.mlFogFalloff,
+		pProgram->SetFloat(vars.mlFogFalloff,
 			mpCurrentWorld->GetFogFalloffExp());
-		mpForwardProgram->SetFloat(mForwardVars.mlInverseGamma,
+		pProgram->SetFloat(vars.mlInverseGamma,
 			1.0f / cMath::Max(mpLowLevelGraphics->GetGammaCorrection(), 0.01f));
 	}
 
@@ -1120,11 +1863,12 @@ void main()
 
 	void cRendererVitaForward::SetupMaterialUv(cMaterial *apMaterial)
 	{
+		if(mpActiveForwardProgram == NULL || mpActiveForwardVars == NULL) return;
 		if(apMaterial->HasUvAnimation())
-			mpForwardProgram->SetMatrixf(mForwardVars.mlUvMatrix,
+			mpActiveForwardProgram->SetMatrixf(mpActiveForwardVars->mlUvMatrix,
 				apMaterial->GetUvMatrix());
 		else
-			mpForwardProgram->SetMatrixf(mForwardVars.mlUvMatrix,
+			mpActiveForwardProgram->SetMatrixf(mpActiveForwardVars->mlUvMatrix,
 				cMatrixf::Identity);
 	}
 
@@ -1141,8 +1885,36 @@ void main()
 
 		if(mbForwardProgramReady)
 		{
-			SetProgram(mpForwardProgram);
+			ActivateForwardProgram(mpForwardProgram, &mForwardVars);
 			SetupForwardFog();
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+			if(mbShadowResourcesReady && mpForwardShadowProgram)
+			{
+				ActivateForwardProgram(mpForwardShadowProgram,
+					&mForwardShadowVars);
+				SetupForwardFog();
+				ActivateForwardProgram(mpForwardProgram, &mForwardVars);
+			}
+#endif
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+			if(mbCubeReflectionReady && mpForwardCubeProgram)
+			{
+				ActivateForwardProgram(mpForwardCubeProgram,
+					&mForwardCubeVars);
+				SetupForwardFog();
+				ActivateForwardProgram(mpForwardProgram, &mForwardVars);
+			}
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+			if(mbShadowResourcesReady && mbCubeReflectionReady &&
+				mpForwardShadowCubeProgram)
+			{
+				ActivateForwardProgram(mpForwardShadowCubeProgram,
+					&mForwardShadowCubeVars);
+				SetupForwardFog();
+				ActivateForwardProgram(mpForwardProgram, &mForwardVars);
+			}
+#endif
+#endif
 		}
 
 		cRenderableVecIterator objectIt =
@@ -1170,41 +1942,96 @@ void main()
 			iTexture *pAux = pAlpha ? pAlpha :
 				(bUseIllumination ? pIllumination : NULL);
 
-			SetTexture(0, pDiffuse);
-			SetTexture(1, pNormal);
-			SetTexture(2, pSpecular);
-			SetTexture(3, pAux);
-			SetTextureRange(NULL, 4);
-
-			mpForwardProgram->SetFloat(mForwardVars.mlHasDiffuse,
-				pDiffuse ? 1.0f : 0.0f);
-			mpForwardProgram->SetFloat(mForwardVars.mlHasNormal,
-				pNormal ? 1.0f : 0.0f);
-			mpForwardProgram->SetFloat(mForwardVars.mlHasSpecular,
-				pSpecular ? 1.0f : 0.0f);
-			mpForwardProgram->SetFloat(mForwardVars.mlAuxMode,
-				pAlpha ? 1.0f : (bUseIllumination ? 2.0f : 0.0f));
-			mpForwardProgram->SetFloat(mForwardVars.mlIlluminationAmount,
-				pObject->GetIlluminationAmount());
-			mpForwardProgram->SetFloat(mForwardVars.mlCoverage,
-				cMath::Clamp(pObject->GetCoverageAmount(), 0.0f, 1.0f));
-			mpForwardProgram->SetFloat(mForwardVars.mlEmissionOnly, 0.0f);
-			SetupMaterialUv(pMaterial);
-
 			cSelectedLight selectedLights[kMaxForwardLights];
 			int lSelectedLightCount = 0;
 			cColor boxAmbient;
 			SelectLightsForObject(pObject, selectedLights,
 				lSelectedLightCount, boxAmbient);
+
+			iGpuProgram *pSolidProgram = mpForwardProgram;
+			cForwardProgramVars *pSolidVars = &mForwardVars;
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+			int lShadowLightIndex = -1;
+			bool bUseShadow = false;
+#endif
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+			bool bUseCubeMap = false;
+#endif
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+			lShadowLightIndex = FindSelectedShadowLight(
+				selectedLights, lSelectedLightCount);
+			bUseShadow = lShadowLightIndex >= 0 &&
+				mpForwardShadowProgram != NULL;
+			if(bUseShadow)
+			{
+				pSolidProgram = mpForwardShadowProgram;
+				pSolidVars = &mForwardShadowVars;
+			}
+#endif
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+			const bool bWantsCubeMap =
+				MaterialUsesAuthoredCubeMap(pMaterial);
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+			if(bWantsCubeMap && bUseShadow && mpForwardShadowCubeProgram)
+			{
+				pSolidProgram = mpForwardShadowCubeProgram;
+				pSolidVars = &mForwardShadowCubeVars;
+				bUseCubeMap = true;
+			}
+			else if(bWantsCubeMap && !bUseShadow && mpForwardCubeProgram)
+#else
+			if(bWantsCubeMap && mpForwardCubeProgram)
+#endif
+			{
+				pSolidProgram = mpForwardCubeProgram;
+				pSolidVars = &mForwardCubeVars;
+				bUseCubeMap = true;
+			}
+#endif
+			ActivateForwardProgram(pSolidProgram, pSolidVars);
+
+			SetTexture(0, pDiffuse);
+			SetTexture(1, pNormal);
+			SetTexture(2, pSpecular);
+			SetTexture(3, pAux);
+			SetTextureRange(NULL, 4);
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+			if(bUseShadow) SetTexture(kVitaForwardShadowTextureUnit,
+				mpShadowColorTexture);
+#endif
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+			if(bUseCubeMap) UploadMaterialCubeMap(pMaterial);
+#endif
+
+			iGpuProgram *pProgram = mpActiveForwardProgram;
+			cForwardProgramVars& vars = *mpActiveForwardVars;
+			pProgram->SetFloat(vars.mlHasDiffuse,
+				pDiffuse ? 1.0f : 0.0f);
+			pProgram->SetFloat(vars.mlHasNormal,
+				pNormal ? 1.0f : 0.0f);
+			pProgram->SetFloat(vars.mlHasSpecular,
+				pSpecular ? 1.0f : 0.0f);
+			pProgram->SetFloat(vars.mlAuxMode,
+				pAlpha ? 1.0f : (bUseIllumination ? 2.0f : 0.0f));
+			pProgram->SetFloat(vars.mlIlluminationAmount,
+				pObject->GetIlluminationAmount());
+			pProgram->SetFloat(vars.mlCoverage,
+				cMath::Clamp(pObject->GetCoverageAmount(), 0.0f, 1.0f));
+			pProgram->SetFloat(vars.mlEmissionOnly, 0.0f);
+			SetupMaterialUv(pMaterial);
+
 			UploadObjectLights(selectedLights, lSelectedLightCount, boxAmbient);
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+			if(bUseShadow) UploadObjectShadow(lShadowLightIndex);
+#endif
 
 			SetMatrix(pObject->GetModelMatrixPtr());
 			SetVertexBuffer(pObject->GetVertexBuffer());
 			DrawCurrent();
 
-			// Four texture units are exposed by the Vita policy.  An object which
-			// needs both an independent alpha map and illumination uses one extra
-			// depth-equal pass; all other solid objects remain one draw.
+			// The base material layout reserves units zero through three. An object
+			// which needs both an independent alpha map and illumination uses one
+			// extra depth-equal pass; all other solid objects remain one draw.
 			if(pAlpha && bUseIllumination)
 				RenderEmissionPass(pObject, pMaterial);
 		}
@@ -1223,17 +2050,25 @@ void main()
 		SetDepthWrite(false);
 		SetDepthTestFunc(eDepthTestFunc_Equal);
 		SetBlendMode(eMaterialBlendMode_Add);
+		ActivateForwardProgram(mpForwardProgram, &mForwardVars);
 		SetTextureRange(NULL, 0);
 		SetTexture(3, pIllumination);
 
-		mpForwardProgram->SetFloat(mForwardVars.mlHasDiffuse, 0.0f);
-		mpForwardProgram->SetFloat(mForwardVars.mlHasNormal, 0.0f);
-		mpForwardProgram->SetFloat(mForwardVars.mlHasSpecular, 0.0f);
-		mpForwardProgram->SetFloat(mForwardVars.mlAuxMode, 2.0f);
-		mpForwardProgram->SetFloat(mForwardVars.mlIlluminationAmount,
+		mpActiveForwardProgram->SetFloat(mpActiveForwardVars->mlHasDiffuse,
+			0.0f);
+		mpActiveForwardProgram->SetFloat(mpActiveForwardVars->mlHasNormal,
+			0.0f);
+		mpActiveForwardProgram->SetFloat(mpActiveForwardVars->mlHasSpecular,
+			0.0f);
+		mpActiveForwardProgram->SetFloat(mpActiveForwardVars->mlAuxMode, 2.0f);
+		mpActiveForwardProgram->SetFloat(
+			mpActiveForwardVars->mlIlluminationAmount,
 			apObject->GetIlluminationAmount());
-		mpForwardProgram->SetFloat(mForwardVars.mlCoverage, 1.0f);
-		mpForwardProgram->SetFloat(mForwardVars.mlEmissionOnly, 1.0f);
+		mpActiveForwardProgram->SetFloat(mpActiveForwardVars->mlCoverage,
+			1.0f);
+		mpActiveForwardProgram->SetFloat(mpActiveForwardVars->mlEmissionOnly,
+			1.0f);
+		SetupMaterialUv(apMaterial);
 		cSelectedLight noLights[kMaxForwardLights];
 		UploadObjectLights(noLights, 0, cColor(0.0f, 0.0f, 0.0f, 1.0f));
 
@@ -1244,7 +2079,8 @@ void main()
 		SetDepthWrite(true);
 		SetDepthTestFunc(eDepthTestFunc_LessOrEqual);
 		SetBlendMode(eMaterialBlendMode_None);
-		mpForwardProgram->SetFloat(mForwardVars.mlEmissionOnly, 0.0f);
+		mpActiveForwardProgram->SetFloat(mpActiveForwardVars->mlEmissionOnly,
+			0.0f);
 	}
 
 	void cRendererVitaForward::RenderDecals()

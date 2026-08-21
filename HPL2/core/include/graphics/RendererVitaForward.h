@@ -17,7 +17,10 @@
 namespace hpl {
 
 	class cBoundingVolume;
+	class iDepthStencilBuffer;
+	class iFrameBuffer;
 	class cLightBox;
+	class cLightSpot;
 	class iGpuProgram;
 	class iGpuShader;
 	class iLight;
@@ -63,6 +66,17 @@ namespace hpl {
 			int mlFogColor;
 			int mlFogFalloff;
 			int mlInverseGamma;
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+			int mlShadowActive;
+			int mlShadowLightIndex;
+			int mlShadowViewProjection;
+#endif
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+			int mlHasCubeMap;
+			int mlHasCubeMapAlpha;
+			int mlFresnelBiasPower;
+			int mlInverseViewRotation;
+#endif
 			int mlLightPositionRadius[kMaxForwardLights];
 			int mlLightColor[kMaxForwardLights];
 			int mlLightDirectionCone[kMaxForwardLights];
@@ -82,6 +96,17 @@ namespace hpl {
 			int mlFogFalloff;
 			int mlInverseGamma;
 		};
+
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		struct cShadowProgramVars
+		{
+			cShadowProgramVars();
+
+			int mlHasAlpha;
+			int mlCoverage;
+			int mlUvMatrix;
+		};
+#endif
 
 		struct cSelectedLight
 		{
@@ -103,8 +128,12 @@ namespace hpl {
 			iGpuShader **appVertexShader, iGpuShader **appFragmentShader);
 		void DestroyInlineProgram(iGpuProgram *&apProgram,
 			iGpuShader *&apVertexShader, iGpuShader *&apFragmentShader);
-		void ResolveForwardProgramVariables();
+		void ResolveForwardProgramVariables(iGpuProgram *apProgram,
+			cForwardProgramVars& aVars);
 		void ResolveTransProgramVariables();
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		void ResolveShadowProgramVariables();
+#endif
 
 		void BuildFrameLightLists();
 		void SelectLightsForObject(iRenderable *apObject,
@@ -116,6 +145,23 @@ namespace hpl {
 		void UploadObjectLights(const cSelectedLight *apSelectedLights,
 			int alSelectedCount, const cColor& aBoxAmbient);
 
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		bool CreateShadowResources();
+		void DestroyShadowResources();
+		void SelectFrameShadowLight();
+		void RenderFrameShadowMap();
+		void RenderShadowCastersToColor(cLightSpot *apLight);
+		int FindSelectedShadowLight(const cSelectedLight *apSelectedLights,
+			int alSelectedCount) const;
+		void UploadObjectShadow(int alLightIndex);
+#endif
+
+		void ActivateForwardProgram(iGpuProgram *apProgram,
+			cForwardProgramVars *apVars);
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+		bool MaterialUsesAuthoredCubeMap(cMaterial *apMaterial) const;
+		void UploadMaterialCubeMap(cMaterial *apMaterial);
+#endif
 		void SetupForwardFog();
 		void SetupTransFog();
 		void SetupMaterialUv(cMaterial *apMaterial);
@@ -130,11 +176,49 @@ namespace hpl {
 		iGpuShader *mpForwardVertexShader;
 		iGpuShader *mpForwardFragmentShader;
 		cForwardProgramVars mForwardVars;
+		iGpuProgram *mpActiveForwardProgram;
+		cForwardProgramVars *mpActiveForwardVars;
 
 		iGpuProgram *mpTransProgram;
 		iGpuShader *mpTransVertexShader;
 		iGpuShader *mpTransFragmentShader;
 		cTransProgramVars mTransVars;
+
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		iGpuProgram *mpForwardShadowProgram;
+		iGpuShader *mpForwardShadowVertexShader;
+		iGpuShader *mpForwardShadowFragmentShader;
+		cForwardProgramVars mForwardShadowVars;
+
+		iGpuProgram *mpShadowProgram;
+		iGpuShader *mpShadowVertexShader;
+		iGpuShader *mpShadowFragmentShader;
+		cShadowProgramVars mShadowVars;
+
+		iTexture *mpShadowColorTexture;
+		iFrameBuffer *mpShadowFrameBuffer;
+		iDepthStencilBuffer *mpShadowDepthBuffer;
+		cShadowMapData mShadowCache;
+		cLightSpot *mpFrameShadowLight;
+		cWorld *mpShadowWorld;
+		int mlLastShadowRenderFrame;
+		bool mbShadowResourcesReady;
+		bool mbFrameShadowReady;
+#endif
+
+#if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
+		iGpuProgram *mpForwardCubeProgram;
+		iGpuShader *mpForwardCubeVertexShader;
+		iGpuShader *mpForwardCubeFragmentShader;
+		cForwardProgramVars mForwardCubeVars;
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		iGpuProgram *mpForwardShadowCubeProgram;
+		iGpuShader *mpForwardShadowCubeVertexShader;
+		iGpuShader *mpForwardShadowCubeFragmentShader;
+		cForwardProgramVars mForwardShadowCubeVars;
+#endif
+		bool mbCubeReflectionReady;
+#endif
 
 		std::vector<iLight*> mvFrameLocalLights;
 		std::vector<cLightBox*> mvFrameBoxLights;

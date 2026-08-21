@@ -7,8 +7,10 @@ requiring a touchscreen.
 
 Vita uses a purpose-built forward renderer through vitaGL at 960x544. It is a
 new, resource-constrained port and has not been tested through the complete
-campaign. Some desktop effects are reduced or unavailable, including the
-deferred renderer's SSAO, reflections, and full shadow path.
+campaign. The current path selects at most four local lights per object, adds
+one bounded 256x256 spotlight shadow, and supports authored environment-cubemap
+reflections on solid materials. The deferred renderer's SSAO, planar/world
+reflections, and complete multi-light shadow path remain unavailable.
 
 ## Install the VPK and game data
 
@@ -17,35 +19,49 @@ Descent* installation; only Steam data has been tested.
 
 1. Install the release VPK with VitaShell.
 2. Legally extract and decrypt `libshacccg.suprx` from software you are
-   entitled to use, then install it at `ur0:/data/libshacccg.suprx`. It is not
-   included in the VPK or source release.
-3. Prepare the retail data on a computer with the repository's staging tool:
-
-   ```sh
-   python3 amnesia/src/BuildScripts/stage-vita-data.py validate \
-     "/path/to/SteamLibrary/steamapps/common/Amnesia The Dark Descent"
-
-   python3 amnesia/src/BuildScripts/stage-vita-data.py stage \
-     "/path/to/SteamLibrary/steamapps/common/Amnesia The Dark Descent" \
-     "/tmp/amnesia-vita/game"
-   ```
-
-4. Transfer the staged `game` directory with VitaShell so the final layout is:
+   entitled to use. Either install it at `ur0:/data/libshacccg.suprx`, or copy
+   it to `ux0:data/Amnesia/libshacccg.suprx`: on the next launch the game
+   validates it and atomically installs it at the standard `ur0:` location.
+   An existing lawful PIB installation at
+   `ur0:data/external/libshacccg.suprx` is also used directly. The module is
+   not included in the VPK or source release.
+3. Create `ux0:data/Amnesia/game/`, then use VitaShell USB or FTP to copy your
+   Steam installation in either of these forms:
 
    ```text
-   ux0:data/Amnesia/
-   ├── game/
-   │   ├── resources.cfg
-   │   ├── config/
-   │   │   └── main_init.cfg
-   │   └── ...
-   ├── Main/
-   └── local_resources/
+   ux0:data/Amnesia/game/resources.cfg
+   ux0:data/Amnesia/game/config/main_init.cfg
+   ...
    ```
 
-There must not be an extra Steam or game-name directory between `game/` and
-`resources.cfg`. The Vita game does not import archives directly. Extract each
-Custom Story on a computer and copy it to
+   Alternatively, copy the complete Steam folder without taking its contents
+   out first:
+
+   ```text
+   ux0:data/Amnesia/game/Amnesia The Dark Descent/resources.cfg
+   ux0:data/Amnesia/game/Amnesia The Dark Descent/config/main_init.cfg
+   ...
+   ```
+
+At startup the game checks the `game` directory and its immediate child
+directories, then uses exactly one complete retail root. If duplicate complete
+copies are present, it stops instead of guessing which installation to use.
+No file conversion or Python script is required.
+
+The final writable-data layout is:
+
+```text
+ux0:data/Amnesia/
+├── game/                       # retail root, or one folder containing it
+├── Main/                       # settings, profiles, and saves
+└── local_resources/
+```
+
+The repository's `stage-vita-data.py` remains available as an optional desktop
+validator for exact filename case, unsafe links, path collisions, and Vita path
+lengths. Its `stage` command only makes a validated canonical copy; it does not
+convert or patch the retail files. The Vita game does not import archives
+directly. Extract each Custom Story on a computer and copy it to
 `ux0:data/Amnesia/local_resources/custom_stories/<Story Name>/`.
 
 The complete layout, controls, PS TV behavior, staging checks, logs, and

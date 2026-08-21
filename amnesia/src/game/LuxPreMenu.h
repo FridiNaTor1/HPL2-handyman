@@ -128,6 +128,9 @@ private:
 	void LoadPreMenuSections();
 
 	void SetGammaValueToInput(float afGamma, bool abGenCallback=false);
+#if defined(HPL2_VITA)
+	void UpdateVitaGammaPreview(float afGamma);
+#endif
 
 	bool Gamma_ChangeValue(iWidget* apWidget, const cGuiMessageData& aData);
 	kGuiCallbackDeclarationEnd(Gamma_ChangeValue);
@@ -177,6 +180,10 @@ private:
 
 	cWidgetDummy* mpGGamma;
 	cWidgetImage* mpIGammaPreview;
+#if defined(HPL2_VITA)
+	cWidgetImage* mpIVitaGammaPreviewLeft;
+	cWidgetImage* mpIVitaGammaPreviewRight;
+#endif
 	cWidgetLabel* mpLGamma;
 	cWidgetSlider* mpSGamma;
 	float mfGammaMinValue;

@@ -20,14 +20,30 @@ and Sony's proprietary shader compiler never belong in the VPK.
 vitaGL requires an extracted and decrypted `libshacccg.suprx` from software
 that the player is entitled to use. Follow the vitaGL prerequisite guide linked
 from <https://github.com/Rinnegatamante/vitaGL#prerequisites>; do not download a
-copy from an unofficial redistributor. The resulting file must be exactly:
+copy from an unofficial redistributor. The standard installed location is:
 
 ```text
 ur0:/data/libshacccg.suprx
 ```
 
-This module is not included in either the VPK or the source release. A missing
-module is reported in `ux0:data/Amnesia/debug/hpl.log` and startup stops cleanly.
+For an easier first-time setup, the player may instead transfer their legal
+copy to this application-specific inbox:
+
+```text
+ux0:data/Amnesia/libshacccg.suprx
+```
+
+On launch, the game rejects directories, empty/implausibly short files, and
+files without an SCE module header. A valid inbox file is copied to a temporary
+file on `ur0:`, revalidated, and atomically renamed to the standard path, so an
+interrupted copy cannot leave a partial installed module. A valid existing
+standard module is never overwritten. vitaGL's existing PIB-compatible path,
+`ur0:data/external/libshacccg.suprx`, is also accepted and used in place without
+copying it.
+
+This module is not included in either the VPK or the source release. If none of
+the supported locations contains a valid user-supplied module, startup stops
+with an actionable error.
 
 ## Memory-card layout
 
@@ -35,6 +51,7 @@ All paths use Vita device-path spelling: there is no slash after `ux0:`.
 
 ```text
 ux0:data/Amnesia/
+├── libshacccg.suprx              # optional one-time install inbox
 ├── game/
 │   ├── resources.cfg
 │   ├── materials.cfg
@@ -50,17 +67,34 @@ ux0:data/Amnesia/
 └── debug/                       # logs and crash breadcrumbs
 ```
 
-`resources.cfg` and `config/main_init.cfg` must be directly below `game` as
-shown. Do not copy an extra Steam-library or `Amnesia` wrapper around them.
-The game reads built-in stories from `game/custom_stories` and user-sideloaded
-stories from `local_resources/custom_stories`; user resources augment or
-override their retail equivalents.
+`resources.cfg` and `config/main_init.cfg` may be directly below `game` as
+shown. The runtime also accepts exactly one complete Steam game folder directly
+beneath `game`, for example
+`game/Amnesia The Dark Descent/resources.cfg`. It fails closed if both forms or
+multiple complete wrappers are present. The game reads built-in stories from
+the selected retail root's `custom_stories` and user-sideloaded stories from
+`local_resources/custom_stories`; user resources augment or override their
+retail equivalents.
 
-The Vita port deliberately has no Android-style ZIP/TAR importer. Extract and
-validate data on a desktop, where failures and free-space problems can be
-reported safely, and transfer the resulting directory with VitaShell.
+The Vita port deliberately has no Android-style ZIP/TAR importer. Transfer the
+already-extracted Steam directory with VitaShell; desktop validation is
+available as an optional preflight check.
 
-## Preparing retail data
+## Copying retail data
+
+No staging or conversion step is required. Install
+`Amnesia-Vita-00.10.vpk`, create `ux0:data/Amnesia/game`, and use VitaShell USB
+or FTP to transfer either:
+
+- the contents of the Steam `Amnesia The Dark Descent` directory directly into
+  `game`; or
+- that complete directory itself into `game`.
+
+At launch the selected path is written to the log. Exactly one candidate must
+contain representative complete retail files. This permits a straight Steam
+folder transfer without making a second multi-gigabyte copy on the Vita.
+
+## Optional desktop validation
 
 The host staging tool accepts either the retail root itself or one immediate
 wrapper containing exactly one retail root. It checks representative files and
@@ -72,21 +106,12 @@ From the repository root:
 ```sh
 python3 amnesia/src/BuildScripts/stage-vita-data.py validate \
   "/path/to/SteamLibrary/steamapps/common/Amnesia The Dark Descent"
-
-python3 amnesia/src/BuildScripts/stage-vita-data.py stage \
-  "/path/to/SteamLibrary/steamapps/common/Amnesia The Dark Descent" \
-  "/tmp/amnesia-vita/game"
 ```
 
-The destination must not already exist. This is intentional: the tool never
-merges with or overwrites an old staging tree.
-
-1. Install `Amnesia-Vita-00.10.vpk` with VitaShell.
-2. Create `ux0:data/Amnesia/` if it does not yet exist.
-3. Transfer the staged host `game` directory to
-   `ux0:data/Amnesia/game` by USB or FTP.
-4. Confirm in VitaShell that
-   `ux0:data/Amnesia/game/resources.cfg` exists, then launch the game.
+The optional `stage` subcommand is still useful when a user wants a separate,
+prevalidated canonical copy. It only validates and copies; it does not patch,
+convert, rename, or otherwise modify retail file contents. Its destination must
+not already exist, so it never merges with or overwrites an old staging tree.
 
 The retail tree is case-sensitive at runtime even if the staging computer is
 not. Do not rename resources. Symlinks, junctions, case-only duplicates,
@@ -95,20 +120,25 @@ runtime buffer are rejected rather than copied.
 
 ## Graphics defaults
 
-The versioned Vita policy applies the requested `Medium` baseline once, then
-persists user changes without reapplying it. The Vita uses a purpose-built,
-single-pass forward renderer because vitaGL does not expose the multiple render
-targets required by HPL2's desktop deferred renderer. It presents at the
-native 960x544 resolution and selects at most the four strongest local lights
-for each object.
+The Vita uses one hardware-tuned policy, reapplied at every launch so copied
+desktop settings cannot enable incompatible paths. The Graphics tab exposes
+only Gamma. Resolution is fixed at 960x544, V-sync and the 60 FPS ceiling are
+enabled, and texture quality/filtering use the port's memory-aware values.
+These are compile-time/runtime policy choices rather than player presets.
+
+The purpose-built forward renderer selects at most the four strongest local
+lights per object. It supports authored environment-cubemap reflections on
+solid materials and one stable authored spotlight shadow at a bounded 256x256
+resolution. The shadow and reflection paths fall back cleanly when their
+resources cannot be created.
 
 The acceptance target is a stable 60 FPS, but the current release does not
-promise that every retail scene already reaches that target. Shadows, SSAO,
-reflections, refraction, parallax, edge smoothing, screen post effects, and
-occlusion-query halos are deliberately disabled in this first renderer.
-Translucency and water use conservative basic fallbacks. The opt-in Debug
-Preview variant adds an FPS counter to make remaining bottlenecks visible on
-real hardware.
+promise that every retail scene already reaches that target. Deferred SSAO,
+planar/world reflections, the complete multi-light/point-light desktop shadow
+path, refraction, parallax, edge smoothing, screen post effects, and
+occlusion-query halos remain unavailable. Translucency and water use
+conservative basic fallbacks. The opt-in Debug Preview variant adds an FPS
+counter to make remaining bottlenecks visible on real hardware.
 
 ## Default controls
 

@@ -140,6 +140,10 @@ cLuxMainMenu_Options::cLuxMainMenu_Options(cGuiSet *apGuiSet, cGuiSkin *apGuiSki
 	mbKeyConfigOpen = false;
 	mpChBVSync = NULL;
 	mpBToggleShowGfxOptions = NULL;
+#if defined(HPL2_VITA)
+	mpIVitaGammaPreviewLeft = NULL;
+	mpIVitaGammaPreviewRight = NULL;
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -438,8 +442,8 @@ void cLuxMainMenu_Options::AddGraphicsOptions(cWidgetTab* apTab)
 	AddAdvancedGfxOptions(mpDAdvancedGfxOptions);
 
 	// Basic/Advanced toggle button. Android exposes the complete graphics state
-	// through presets. Vita's first forward renderer deliberately omits the
-	// advanced passes, so neither platform has a second page to navigate to.
+	// through presets. Vita exposes only Gamma; every hardware-sensitive setting
+	// comes from the fixed Vita policy.
 #if !defined(__ANDROID__) && !defined(HPL2_VITA)
 	tWStringVec vToggleButtonStrings;
 	vToggleButtonStrings.push_back(kTranslate("OptionsMenu","AdvancedOptions"));
@@ -474,6 +478,10 @@ void cLuxMainMenu_Options::AddGraphicsOptions(cWidgetTab* apTab)
 
 	apTab->SetUserData(mpBToggleShowGfxOptions);
 	apTab->GetTabLabel()->SetUserData(mpCBResolution);
+#elif defined(HPL2_VITA)
+	mpSGamma->SetFocusNavigation(eUIArrow_Down, mpBOK);
+	apTab->SetUserData(mpSGamma);
+	apTab->GetTabLabel()->SetUserData(mpSGamma);
 #else
 	mpSGamma->SetFocusNavigation(eUIArrow_Down, mpBOK);
 	apTab->SetUserData(mpSGamma);
@@ -549,7 +557,19 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 
 	}
 
+#if defined(HPL2_VITA)
+	if(!LuxVitaExposeVSyncControl() &&
+		!LuxVitaExposeFrameLimitControl())
+	{
+		// Resolution, fullscreen, V-sync, and frame pacing are properties of
+		// the Vita hardware policy rather than useful player choices.
+		pGroup->SetVisible(false);
+		pGroup->SetEnabled(false);
+	}
+	vPos = cVector3f(15, 15, 0.1f);
+#else
 	vPos.y += pGroup->GetSize().y + 15;
+#endif
 
 	/////////////////////////////////
 	// Texture quality on desktop; complete graphics presets on Android.
@@ -581,11 +601,21 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 	for(int i=0;i<(int)vTexQualityStrings.size();++i)
 		mpCBTextureSizeLevel->AddItem(vTexQualityStrings[i]);
 
+#if defined(HPL2_VITA)
+	if(!LuxVitaExposeGraphicsQualityControls())
+	{
+		pLabel->SetVisible(false);
+		pLabel->SetEnabled(false);
+		mpCBTextureSizeLevel->SetVisible(false);
+		mpCBTextureSizeLevel->SetEnabled(false);
+	}
+#endif
+
 	/////////////////////////////////
 	// Gamma
 #if defined(__ANDROID__)
 	vPos.x += 210;
-#else
+#elif !defined(HPL2_VITA)
 	vPos.x += 140;
 #endif
 
@@ -595,6 +625,28 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 
 		cWidgetImage *pImg = mpGuiSet->CreateWidgetImage("menu_gamma.tga", vLabelPos, -1, eGuiMaterial_Alpha, false, pLabel);
 		SetUpInput(NULL, pImg, false, kTranslate("OptionsMenu","GammaInstructions"));
+#if defined(HPL2_VITA)
+		// The Vita has no display gamma ramp, so the normal GUI pass leaves the
+		// 6/255 and 2/255 reference patches unchanged. Cover just those patches
+		// with values transformed like the Vita forward shader. Coordinates are
+		// scaled from the original 220x139 retail image.
+		const cVector2f vPreviewScale(pImg->GetSize().x / 220.0f,
+			pImg->GetSize().y / 139.0f);
+		cGuiGfxElement *pWhitePreview = mpGui->CreateGfxFilledRect(
+			cColor(1.0f, 1.0f), eGuiMaterial_Alpha);
+		mpIVitaGammaPreviewLeft = mpGuiSet->CreateWidgetImage("",
+			cVector3f(22.0f * vPreviewScale.x, 29.0f * vPreviewScale.y, 0.01f),
+			cVector2f(73.0f * vPreviewScale.x, 73.0f * vPreviewScale.y),
+			eGuiMaterial_Alpha, false, pImg);
+		mpIVitaGammaPreviewLeft->SetImage(pWhitePreview);
+		mpIVitaGammaPreviewLeft->SetEnabled(false);
+		mpIVitaGammaPreviewRight = mpGuiSet->CreateWidgetImage("",
+			cVector3f(125.0f * vPreviewScale.x, 29.0f * vPreviewScale.y, 0.01f),
+			cVector2f(73.0f * vPreviewScale.x, 73.0f * vPreviewScale.y),
+			eGuiMaterial_Alpha, false, pImg);
+		mpIVitaGammaPreviewRight->SetImage(pWhitePreview);
+		mpIVitaGammaPreviewRight->SetEnabled(false);
+#endif
 		vLabelPos.y += pImg->GetSize().y + 5.0f;
 
 		mpSGamma = mpGuiSet->CreateWidgetSlider(eWidgetSliderOrientation_Horizontal,vLabelPos, cVector2f(pImg->GetSize().x, 20), 0, pLabel);
@@ -615,7 +667,11 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 		//pLInstr->SetDefaultFontSize(12);
 	}
 
-#if defined(__ANDROID__)
+#if defined(HPL2_VITA)
+	// Gamma is the only player-owned graphics value on Vita.
+	mpSGamma->SetFocusNavigation(eUIArrow_Up, mpBOK);
+	mpSGamma->SetFocusNavigation(eUIArrow_Down, mpBOK);
+#elif defined(__ANDROID__)
 	mpChBLimitFPS->SetFocusNavigation(eUIArrow_Down, mpCBTextureSizeLevel);
 #else
 	mpCBResolution->SetFocusNavigation(eUIArrow_Down, mpCBTextureSizeLevel);
@@ -638,14 +694,18 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 //	mpChBAdaptiveVSync->SetFocusNavigation(eUIArrow_Up, mpChBFullScreen);
 //	mpChBAdaptiveVSync->SetFocusNavigation(eUIArrow_Down, mpCBTextureSizeLevel);
 
-#if defined(__ANDROID__)
+#if defined(HPL2_VITA)
+	// No quality widget participates in Vita focus navigation.
+#elif defined(__ANDROID__)
 	mpCBTextureSizeLevel->SetFocusNavigation(eUIArrow_Up, mpChBLimitFPS);
 #else
 	mpCBTextureSizeLevel->SetFocusNavigation(eUIArrow_Up, mpCBResolution);
 #endif
+#if !defined(HPL2_VITA)
 	mpCBTextureSizeLevel->SetFocusNavigation(eUIArrow_Down, mpSGamma);
 
 	mpSGamma->SetFocusNavigation(eUIArrow_Up, mpCBTextureSizeLevel);
+#endif
 	
 }
 
@@ -1019,9 +1079,18 @@ void cLuxMainMenu_Options::SetAndroidGraphicsPresetWidgets(int alPreset)
 #endif
 
 #if defined(HPL2_VITA)
-void cLuxMainMenu_Options::SetVitaUnsupportedGraphicsWidgets()
+void cLuxMainMenu_Options::SetVitaFixedGraphicsWidgets()
 {
-	const cLuxVitaGraphicsSettings settings = LuxVitaMediumGraphicsSettings();
+	const cLuxVitaGraphicsSettings settings = LuxVitaFixedGraphicsSettings();
+	mpChBFullScreen->SetChecked(settings.mbFullscreen, false);
+	mpChBVSync->SetChecked(settings.mbVSync, false);
+	mpChBLimitFPS->SetChecked(settings.mbLimitFPS, false);
+	mpCBTextureSizeLevel->SetSelectedItem(
+		(mpCBTextureSizeLevel->GetItemNum() - 1) - settings.mlTextureQuality,
+		true, false);
+	mpCBTextureFilter->SetSelectedItem(settings.mlTextureFilter, true, false);
+	mpCBAnisotropy->SetSelectedItem(
+		GetIndexFromAnisotropy(settings.mfTextureAnisotropy), true, false);
 	mpCBParallaxQuality->SetSelectedItem(
 		settings.mbParallaxEnabled ? 1 : 0, true, false);
 	mpChBShadows->SetChecked(settings.mbShadowsActive, false);
@@ -1495,10 +1564,11 @@ void cLuxMainMenu_Options::SetInputValues(cResourceVarsObject& aObj)
 		SetSliderValue(mpSGamma, fGamma, false, mfGammaMin, mfGammaMax);
 		SetGammaLabelString(fGamma);
 #if defined(HPL2_VITA)
-		// The first Vita forward renderer has no source texture for the deferred
+		UpdateVitaGammaPreview(GetGamma());
+		// The Vita forward renderer has no source texture for the deferred
 		// post chain and deliberately omits the other advanced passes. Keep the
 		// hidden backing widgets honest even when loading an older profile.
-		SetVitaUnsupportedGraphicsWidgets();
+		SetVitaFixedGraphicsWidgets();
 #endif
 	}
 #endif
@@ -1661,8 +1731,26 @@ void cLuxMainMenu_Options::ApplyChanges()
 		// Make the preset authoritative even if a stale config or a cancelled
 		// earlier edit left the hidden backing widgets out of sync.
 		SetAndroidGraphicsPresetWidgets(static_cast<int>(androidPreset));
+#elif defined(HPL2_VITA)
+		const cLuxVitaGraphicsSettings vitaSettings =
+			LuxVitaFixedGraphicsSettings();
+		SetVitaFixedGraphicsWidgets();
 #endif
 
+#if defined(HPL2_VITA)
+		pCfgHdr->mvScreenSize = cVector2l(vitaSettings.mlScreenWidth,
+			vitaSettings.mlScreenHeight);
+		pCfgHdr->mlDisplay = vitaSettings.mlDisplay;
+		pCfgHdr->mbFullscreen = vitaSettings.mbFullscreen;
+		gpBase->mpMainConfig->SetInt("Screen", "Width",
+			vitaSettings.mlScreenWidth);
+		gpBase->mpMainConfig->SetInt("Screen", "Height",
+			vitaSettings.mlScreenHeight);
+		gpBase->mpMainConfig->SetInt("Screen", "Display",
+			vitaSettings.mlDisplay);
+		gpBase->mpMainConfig->SetBool("Screen", "FullScreen",
+			vitaSettings.mbFullscreen);
+#else
 		cVideoMode vidMode = mvScreenSizes[mpCBResolution->GetSelectedItem()];
 		const bool bRequestedFullscreen = mpChBFullScreen->IsChecked();
 		// "Fullscreen Desktop" is represented by 0x0. That sentinel has no
@@ -1680,17 +1768,31 @@ void cLuxMainMenu_Options::ApplyChanges()
 		{
 			gpBase->mpMainMenu->RequestDisplayModeChange(vidMode, bRequestedFullscreen);
 		}
+#endif
 #if defined(__ANDROID__)
 		pCfgHdr->mbVSync = false;
 		pCfgHdr->mbAdaptiveVSync = false;
 		gpBase->mpMainConfig->SetBool("Screen", "Vsync", false);
 		gpBase->mpMainConfig->SetBool("Screen", "AdaptiveVsync", false);
+#elif defined(HPL2_VITA)
+		pCfgHdr->mbVSync = vitaSettings.mbVSync;
+		pCfgHdr->mbAdaptiveVSync = vitaSettings.mbAdaptiveVSync;
+		gpBase->mpMainConfig->SetBool("Screen", "Vsync",
+			vitaSettings.mbVSync);
+		gpBase->mpMainConfig->SetBool("Screen", "AdaptiveVsync",
+			vitaSettings.mbAdaptiveVSync);
 #else
 		pCfgHdr->mbVSync = mpChBVSync->IsChecked();
 #endif
 //		pCfgHdr->mbAdaptiveVSync = mpChBAdaptiveVSync->IsChecked();
 		pGfx->GetLowLevel()->SetVsyncActive(pCfgHdr->mbVSync, pCfgHdr->mbAdaptiveVSync);
+#if defined(HPL2_VITA)
+		gpBase->mpEngine->SetLimitFPS(vitaSettings.mbLimitFPS);
+		gpBase->mpMainConfig->SetBool("Engine", "LimitFPS",
+			vitaSettings.mbLimitFPS);
+#else
 		gpBase->mpEngine->SetLimitFPS(mpChBLimitFPS->IsChecked());
+#endif
 		pGfx->GetLowLevel()->SetGammaCorrection(GetGamma());
 
 		// Parallax
@@ -1701,8 +1803,6 @@ void cLuxMainMenu_Options::ApplyChanges()
 		pCfgHdr->mbParallaxEnabled = androidSettings.mbParallaxEnabled;
 		pCfgHdr->mlParallaxQuality = androidSettings.mlParallaxQuality;
 #elif defined(HPL2_VITA)
-		const cLuxVitaGraphicsSettings vitaSettings =
-			LuxVitaMediumGraphicsSettings();
 		pCfgHdr->mbParallaxEnabled = vitaSettings.mbParallaxEnabled;
 		pCfgHdr->mlParallaxQuality = vitaSettings.mlParallaxQuality;
 #else
@@ -1713,11 +1813,18 @@ void cLuxMainMenu_Options::ApplyChanges()
 		// Texture
 #if defined(__ANDROID__)
 		pCfgHdr->mlTextureQuality = androidSettings.mlTextureQuality;
+#elif defined(HPL2_VITA)
+		pCfgHdr->mlTextureQuality = vitaSettings.mlTextureQuality;
 #else
 		pCfgHdr->mlTextureQuality = (mpCBTextureSizeLevel->GetItemNum()-1) - mpCBTextureSizeLevel->GetSelectedItem();
 #endif
+#if defined(HPL2_VITA)
+		pCfgHdr->mlTextureFilter = vitaSettings.mlTextureFilter;
+		pCfgHdr->mfTextureAnisotropy = vitaSettings.mfTextureAnisotropy;
+#else
 		pCfgHdr->mlTextureFilter = mpCBTextureFilter->GetSelectedItem();
 		pCfgHdr->mfTextureAnisotropy = GetAnisotropyFromIndex(mpCBAnisotropy->GetSelectedItem());
+#endif
 
 		pMatMgr->SetTextureAnisotropy(pCfgHdr->mfTextureAnisotropy);
 		pMatMgr->SetTextureFilter((eTextureFilter)pCfgHdr->mlTextureFilter);
@@ -1890,6 +1997,26 @@ void cLuxMainMenu_Options::SetGammaLabelString(float afX)
 {
 	SetSliderLabelString(mpLGamma, afX, mfGammaMin, mfGammaMax);
 }
+
+//-----------------------------------------------------------------------
+
+#if defined(HPL2_VITA)
+void cLuxMainMenu_Options::UpdateVitaGammaPreview(float afGamma)
+{
+	if(mpIVitaGammaPreviewLeft)
+	{
+		const float fLeft = LuxVitaGammaPreviewLuminance(6, afGamma);
+		mpIVitaGammaPreviewLeft->SetColorMul(
+			cColor(fLeft, fLeft, fLeft, 1.0f));
+	}
+	if(mpIVitaGammaPreviewRight)
+	{
+		const float fRight = LuxVitaGammaPreviewLuminance(2, afGamma);
+		mpIVitaGammaPreviewRight->SetColorMul(
+			cColor(fRight, fRight, fRight, 1.0f));
+	}
+}
+#endif
 
 //-----------------------------------------------------------------------
 
@@ -2445,6 +2572,9 @@ bool cLuxMainMenu_Options::GammaSlider_OnMove(iWidget* apWidget, const cGuiMessa
 	SetGammaLabelString(fGamma);
 
 	gpBase->mpEngine->GetGraphics()->GetLowLevel()->SetGammaCorrection(fGamma);
+#if defined(HPL2_VITA)
+	UpdateVitaGammaPreview(fGamma);
+#endif
 
 	return true;
 }
@@ -2498,8 +2628,8 @@ kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_Options, SoundSlider_OnMove);
 
 bool cLuxMainMenu_Options::PressToggleShowGfxOptions(iWidget* apWidget, const cGuiMessageData& aData)
 {
-#if defined(__ANDROID__)
-	// No Advanced Options button is created on Android.
+#if defined(__ANDROID__) || defined(HPL2_VITA)
+	// No Advanced Options button is created on Android or Vita.
 	return false;
 #else
 	bool bBasicVisible = mpDBasicGfxOptions->IsVisible();

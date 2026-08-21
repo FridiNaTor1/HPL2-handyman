@@ -30,6 +30,10 @@
 
 #include "impl/SDLCompat.h"
 
+#if defined(HPL2_VITA)
+#include "impl/VitaStartupPolicy.h"
+#endif
+
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <FL/fl_ask.H>
 #include "binreloc.h"
@@ -323,7 +327,10 @@ namespace hpl {
 	#if defined(HPL2_VITA)
 		tString cPlatform::GetDataDir()
 		{
-			return "ux0:data/Amnesia/game";
+			const cVitaRetailRootResolution resolution =
+				ResolveVitaRetailRoot("ux0:data/Amnesia/game");
+			return resolution.mStatus == eVitaRetailRootStatus_Found
+				? resolution.msPath : "";
 		}
 	#elif defined(__ANDROID__)
 	    tString cPlatform::GetDataDir()

@@ -29,7 +29,9 @@ builds pinned vitaShaRK v1.5 locally with
 
 The source and VPK deliberately exclude copyrighted Amnesia retail assets and
 Sony's proprietary libshacccg.suprx. Players must supply both from sources they
-are legally entitled to use; neither is part of the Corresponding Source.
+are legally entitled to use; neither is part of the Corresponding Source. The
+game can validate and atomically install a user-supplied module from
+ux0:data/Amnesia/libshacccg.suprx, but never downloads or embeds it.
 
 This software is supplied without warranty. If the adjacent source archive or
 SHA256SUMS is missing, do not redistribute the VPK as a public release.

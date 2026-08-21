@@ -66,7 +66,8 @@ private:
 	void SetAndroidGraphicsPresetWidgets(int alPreset);
 #endif
 #if defined(HPL2_VITA)
-	void SetVitaUnsupportedGraphicsWidgets();
+	void SetVitaFixedGraphicsWidgets();
+	void UpdateVitaGammaPreview(float afGamma);
 #endif
 
 	void SetInputValues(cResourceVarsObject& pObj);
@@ -191,6 +192,10 @@ private:
 
 	cWidgetLabel	*mpLGamma;
 	cWidgetSlider	*mpSGamma;
+#if defined(HPL2_VITA)
+	cWidgetImage *mpIVitaGammaPreviewLeft;
+	cWidgetImage *mpIVitaGammaPreviewRight;
+#endif
 
 	iWidget* mpLastFocusedWidget;
 	bool mbHideWindow;
