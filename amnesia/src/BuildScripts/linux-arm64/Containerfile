@@ -21,6 +21,7 @@ RUN dpkg --add-architecture arm64 \
         pkg-config \
         python3 \
         qemu-user-static \
+        xz-utils \
         binutils-aarch64-linux-gnu \
         gcc-aarch64-linux-gnu \
         g++-aarch64-linux-gnu \
