@@ -1,0 +1,26 @@
+Amnesia: The Dark Descent - experimental native GXM bring-up
+
+This development-only VPK contains GPL-3.0-or-later HPL2 port code and an
+embedded clear/GUI shader set derived from SDL's zlib-licensed Vita GXM
+renderer. Its float3 textured-mesh GXP pair comes from RetroArch commit
+c59b1833f7e31547a920f2dc7a50458f43894ebb under Sergi Granell's MIT license.
+It exercises the guarded HPL low-level adapter, source-pixel conversion,
+owned U16 static geometry, color-safe D24 clearing/depth testing, HPL-style
+quad batching, exact stencil clipping and blend pipelines. The applicable
+license texts are included in the VPK.
+
+The complete source for an exact build is the repository checkout from which
+this package was created:
+
+  https://github.com/FridiNaTor1/HPL2-handyman
+
+Build it with:
+
+  HPL2_VITA_BUILD_VARIANT=gxm-smoke \
+  VITA_BUILD_DIR=/path/to/build \
+  VITASDK=/path/to/vitasdk \
+    amnesia/src/BuildScripts/build-vita.sh
+
+This is a renderer bring-up test, not a playable Amnesia package. It contains
+no retail game data, vitaGL, vitaShaRK, or proprietary shader compiler module.
+Do not redistribute the VPK without preserving its exact corresponding source.

@@ -38,7 +38,6 @@
 #include "resources/SoundManager.h"
 
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
-#include "impl/VitaGLCompat.h"
 #include <malloc.h>
 #include <psp2/kernel/sysmem.h>
 
@@ -62,21 +61,14 @@ namespace
 		if(sceKernelGetFreeMemorySize(&freeMemory) == 0)
 		{
 			Log("Vita memory after first map: newlib free/total=%u/%u KiB "
-				"(used=%u KiB), system user=%u KiB, "
-				"CDRAM=%u KiB, phycont=%u KiB; vitaGL free/total "
-				"RAM=%u/%u KiB, VRAM=%u/%u KiB, phycont=%u/%u KiB.\n",
+				"(used=%u KiB), system user=%u KiB, CDRAM=%u KiB, "
+				"phycont=%u KiB.\n",
 				(unsigned int)(heapFree / 1024),
 				(unsigned int)(heapSize / 1024),
 				(unsigned int)(heapInfo.uordblks / 1024),
 				(unsigned int)(freeMemory.size_user / 1024),
 				(unsigned int)(freeMemory.size_cdram / 1024),
-				(unsigned int)(freeMemory.size_phycont / 1024),
-				(unsigned int)(vglMemFree(VGL_MEM_RAM) / 1024),
-				(unsigned int)(vglMemTotal(VGL_MEM_RAM) / 1024),
-				(unsigned int)(vglMemFree(VGL_MEM_VRAM) / 1024),
-				(unsigned int)(vglMemTotal(VGL_MEM_VRAM) / 1024),
-				(unsigned int)(vglMemFree(VGL_MEM_PHYCONT) / 1024),
-				(unsigned int)(vglMemTotal(VGL_MEM_PHYCONT) / 1024));
+				(unsigned int)(freeMemory.size_phycont / 1024));
 		}
 		else
 		{

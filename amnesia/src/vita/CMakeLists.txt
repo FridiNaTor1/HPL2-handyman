@@ -16,6 +16,19 @@ if(NOT HPL2_VITA_PACKAGE_FLAVOR STREQUAL "release" AND
         "HPL2_VITA_PACKAGE_FLAVOR must be either release or preview")
 endif()
 
+if(HPL2_VITA_PACKAGE_FLAVOR STREQUAL "preview")
+    set(HPL2_VITA_RUNTIME_SHADER_COMPILER_DEFAULT ON)
+else()
+    set(HPL2_VITA_RUNTIME_SHADER_COMPILER_DEFAULT OFF)
+endif()
+option(HPL2_VITA_RUNTIME_SHADER_COMPILER
+    "Build the optional vitaShaRK/libshacccg runtime shader recovery path"
+    ${HPL2_VITA_RUNTIME_SHADER_COMPILER_DEFAULT})
+if(HPL2_VITA_PACKAGE_FLAVOR STREQUAL "release" AND
+   HPL2_VITA_RUNTIME_SHADER_COMPILER)
+    message(FATAL_ERROR
+        "Release Vita packages are cache-only and cannot include the runtime shader compiler; use the preview flavor")
+endif()
 include(FetchContent)
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -52,106 +65,43 @@ if(NOT TARGET png_static)
     message(FATAL_ERROR "Pinned Vita libpng did not create png_static")
 endif()
 
-# vitaShaRK's packaged default enables SceShaccCgExt.  That extension archive
-# contains non-redistributable Sony compiler data and is not needed by
-# vitaGL's ordinary runtime shader compilation path.  Build the pinned
-# upstream source with its documented extension-free switch instead of ever
-# falling back to the VitaSDK archive.
-set(HPL2_VITASHARK_TAG "v.1.5")
-set(HPL2_VITASHARK_COMMIT
-    "5d99fe81a4a384c5e4e7a8cba2d851df8dbda5da")
-FetchContent_Declare(hpl2_vitashark_source
-    URL
-        "https://github.com/Rinnegatamante/vitaShaRK/archive/refs/tags/${HPL2_VITASHARK_TAG}.tar.gz"
-    URL_HASH
-        "SHA256=07fd6b72c3cd9a7ce85b73474d85a3b10d6ca5e0d5e0eccb1715b68de895376c"
-    SOURCE_SUBDIR hpl2-source-only)
-FetchContent_MakeAvailable(hpl2_vitashark_source)
-add_library(hpl2_vitashark STATIC
-    "${hpl2_vitashark_source_SOURCE_DIR}/source/vitashark.c")
-set_target_properties(hpl2_vitashark PROPERTIES
-    OUTPUT_NAME vitaShaRK-hpl2-noext
-    C_STANDARD 11
-    C_STANDARD_REQUIRED YES
-    C_EXTENSIONS YES)
-target_compile_definitions(hpl2_vitashark PRIVATE
-    DISABLE_SHACCCG_EXTENSIONS=1)
-target_compile_options(hpl2_vitashark PRIVATE
-    -O2
-    -ffast-math
-    -mtune=cortex-a9
-    -mfpu=neon
-    -ftree-vectorize)
-target_include_directories(hpl2_vitashark PUBLIC
-    "${hpl2_vitashark_source_SOURCE_DIR}/source")
+if(HPL2_VITA_RUNTIME_SHADER_COMPILER)
+    # Preview/recovery builds compile the pinned extension-free vitaShaRK
+    # source. Release packages consume the complete validated GXP bundle and
+    # never fetch, compile, or link this dependency.
+    set(HPL2_VITASHARK_TAG "v.1.5")
+    set(HPL2_VITASHARK_COMMIT
+        "5d99fe81a4a384c5e4e7a8cba2d851df8dbda5da")
+    FetchContent_Declare(hpl2_vitashark_source
+        URL
+            "https://github.com/Rinnegatamante/vitaShaRK/archive/refs/tags/${HPL2_VITASHARK_TAG}.tar.gz"
+        URL_HASH
+            "SHA256=07fd6b72c3cd9a7ce85b73474d85a3b10d6ca5e0d5e0eccb1715b68de895376c"
+        SOURCE_SUBDIR hpl2-source-only)
+    FetchContent_MakeAvailable(hpl2_vitashark_source)
+    add_library(hpl2_vitashark STATIC
+        "${hpl2_vitashark_source_SOURCE_DIR}/source/vitashark.c")
+    set_target_properties(hpl2_vitashark PROPERTIES
+        OUTPUT_NAME vitaShaRK-hpl2-noext
+        C_STANDARD 11
+        C_STANDARD_REQUIRED YES
+        C_EXTENSIONS YES)
+    target_compile_definitions(hpl2_vitashark PRIVATE
+        DISABLE_SHACCCG_EXTENSIONS=1)
+    target_compile_options(hpl2_vitashark PRIVATE
+        -O2
+        -ffast-math
+        -mtune=cortex-a9
+        -mfpu=neon
+        -ftree-vectorize)
+    target_include_directories(hpl2_vitashark PUBLIC
+        "${hpl2_vitashark_source_SOURCE_DIR}/source")
 
-# Consumed by HPL2/core without falling back to the VitaSDK libvitashark.a.
-set(HPL2_VITASHARK_LINK_TARGET hpl2_vitashark)
-set(HPL2_VITASHARK_INCLUDE_DIR
-    "${hpl2_vitashark_source_SOURCE_DIR}/source")
-
-# The VitaSDK package is built without HAVE_FFP_SHADER_SUPPORT, but HPL2's
-# Vita forward shaders use GLSL 1.20 matrix/fog built-ins.  Keep the SDK
-# immutable and build the exact packaged vitaGL revision locally with the
-# required compatibility bindings.  No optional speed hacks are enabled.
-set(HPL2_VITAGL_COMMIT
-    "3dddc43eff782a7ae7cc4b26498aba58fcf875c2")
-FetchContent_Declare(hpl2_vitagl_source
-    URL
-        "https://github.com/Rinnegatamante/vitaGL/archive/${HPL2_VITAGL_COMMIT}.tar.gz"
-    URL_HASH
-        "SHA256=1d580a3f20e6fb541309f4f84f0f5f8e528d355a63c431bc01b47317f325b883"
-    SOURCE_SUBDIR hpl2-source-only)
-FetchContent_MakeAvailable(hpl2_vitagl_source)
-set(HPL2_VITAGL_SOURCE_DIR "${hpl2_vitagl_source_SOURCE_DIR}")
-set(HPL2_VITASHARK_SOURCE_DIR "${hpl2_vitashark_source_SOURCE_DIR}")
-include("${CMAKE_CURRENT_LIST_DIR}/PatchVitaGLVita.cmake")
-unset(HPL2_VITAGL_SOURCE_DIR)
-unset(HPL2_VITASHARK_SOURCE_DIR)
-file(GLOB HPL2_VITAGL_SOURCES CONFIGURE_DEPENDS
-    "${hpl2_vitagl_source_SOURCE_DIR}/source/*.c"
-    "${hpl2_vitagl_source_SOURCE_DIR}/source/*.cpp"
-    "${hpl2_vitagl_source_SOURCE_DIR}/source/utils/*.c"
-    "${hpl2_vitagl_source_SOURCE_DIR}/source/utils/*.cpp"
-    "${hpl2_vitagl_source_SOURCE_DIR}/source/utils/preprocessor/*.c"
-    "${hpl2_vitagl_source_SOURCE_DIR}/source/utils/preprocessor/*.cpp")
-add_library(hpl2_vitagl_ffp STATIC ${HPL2_VITAGL_SOURCES})
-set_target_properties(hpl2_vitagl_ffp PROPERTIES
-    OUTPUT_NAME vitaGL-hpl2-ffp
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED YES
-    CXX_EXTENSIONS YES)
-target_compile_definitions(hpl2_vitagl_ffp PRIVATE
-    HAVE_FFP_SHADER_SUPPORT=1
-    # vitaGL's default pointer-backed uniform locations are negative, while
-    # standard OpenGL (and HPL2) reserves negative values for "not found".
-    # Use portable non-negative locations so every material/light uniform is
-    # actually uploaded by the engine.
-    STRICT_UNIFORMS_COMPLIANCE=1
-    $<$<BOOL:${HPL2_VITA_DEBUG_DIAGNOSTICS}>:HAVE_SHARK_LOG=1>
-    $<$<BOOL:${HPL2_VITA_DEBUG_DIAGNOSTICS}>:HPL2_VITA_DEBUG_DIAGNOSTICS=1>
-    # Amnesia owns its loading screen.  The vitaGL splash allocates a second
-    # immediate GXM context, adding avoidable startup memory and failing on
-    # runtimes such as Vita3K that currently expose one immediate context.
-    SKIP_SPLASHSCREEN=1
-    VGL_GIT_HASH=\"3dddc43\")
-target_compile_options(hpl2_vitagl_ffp PRIVATE
-    -O3
-    -ffast-math
-    -mtune=cortex-a9
-    -mfpu=neon
-    -mfp16-format=ieee
-    -Wno-stringop-overflow
-    $<$<COMPILE_LANGUAGE:C>:-Wno-incompatible-pointer-types>
-    $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
-target_include_directories(hpl2_vitagl_ffp
-    PUBLIC "${hpl2_vitagl_source_SOURCE_DIR}/source")
-target_include_directories(hpl2_vitagl_ffp BEFORE PRIVATE
-    "${HPL2_VITASHARK_INCLUDE_DIR}")
-
-# Consumed by HPL2/core without falling back to the system libvitaGL.a.
-set(HPL2_VITAGL_LINK_TARGET hpl2_vitagl_ffp)
-set(HPL2_VITAGL_INCLUDE_DIR "${hpl2_vitagl_source_SOURCE_DIR}/source")
+    # Consumed by HPL2/core without falling back to the VitaSDK archive.
+    set(HPL2_VITASHARK_LINK_TARGET hpl2_vitashark)
+    set(HPL2_VITASHARK_INCLUDE_DIR
+        "${hpl2_vitashark_source_SOURCE_DIR}/source")
+endif()
 
 # VitaSDK has no DevIL package. Build the same narrow PNG/JPEG-only DevIL
 # configuration used by the Android port.

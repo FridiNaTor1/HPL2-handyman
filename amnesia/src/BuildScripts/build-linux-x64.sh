@@ -106,7 +106,6 @@ mkdir -p -- "${build_dir}"
             PostEffectLogicalExtentPolicyTest
             AndroidLeanInputTest
             MapCacheCompressionTest
-            VitaGLSLCompatTest
             MobileLeanInputTest
             VulkanDeviceFeaturePolicyTest
             VulkanTextureCompressionTest

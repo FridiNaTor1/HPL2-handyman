@@ -242,6 +242,13 @@ if(VITA)
 	set(VITA_MKSFOEX_FLAGS
 		"-d ATTRIBUTE2=12 -d ATTRIBUTE=0x10008000")
 
+	# Reserve one aligned page between the executable and writable load
+	# segments. vita-elf-create appends its import/export metadata to the first
+	# segment; without deterministic headroom, harmless code-size changes can
+	# leave less than one page and make SELF conversion fail at the boundary.
+	target_link_options(Amnesia PRIVATE
+		"-Wl,--defsym,__sce_headroom=0x10000")
+
 	# This package contains code and bubble metadata only. Retail game data and
 	# libshacccg.suprx are intentionally never redistributed in the VPK.
 	# psp2rela's compact relocation pass truncates references into a load
@@ -253,19 +260,121 @@ if(VITA)
 		set(HPL2_VITA_VPK_NAME "Amnesia-Vita-Debug-Preview.vpk")
 		set(HPL2_VITA_SFO_NAME "Amnesia Vita Debug Preview")
 	elseif(HPL2_VITA_PACKAGE_FLAVOR STREQUAL "release")
-		set(HPL2_VITA_VPK_NAME "Amnesia-Vita-00.10.vpk")
+		set(HPL2_VITA_VPK_NAME "Amnesia-Vita-00.50.vpk")
 		set(HPL2_VITA_SFO_NAME "Amnesia: The Dark Descent")
 	else()
 		message(FATAL_ERROR
 			"HPL2_VITA_PACKAGE_FLAVOR must be either release or preview")
 	endif()
+
+	set(HPL2_VITA_REPOSITORY_SHADER_CACHE_DIR
+		"${CMAKE_CURRENT_SOURCE_DIR}/platform/vita/gxm-shader-cache-v1")
+	if(NOT DEFINED HPL2_VITA_CANONICAL_SHADER_CACHE_DIR)
+		if(HPL2_VITA_PACKAGE_FLAVOR STREQUAL "release")
+			set(HPL2_VITA_SHADER_CACHE_DEFAULT
+				"${HPL2_VITA_REPOSITORY_SHADER_CACHE_DIR}")
+		else()
+			# Preview builds may intentionally exercise the runtime compiler and
+			# writable-cache recovery path instead of consuming app0 programs.
+			set(HPL2_VITA_SHADER_CACHE_DEFAULT "")
+		endif()
+		set(HPL2_VITA_CANONICAL_SHADER_CACHE_DIR
+			"${HPL2_VITA_SHADER_CACHE_DEFAULT}" CACHE PATH
+			"Exact manifest-validated native-GXM cache to bundle in the VPK")
+	else()
+		set(HPL2_VITA_CANONICAL_SHADER_CACHE_DIR
+			"${HPL2_VITA_CANONICAL_SHADER_CACHE_DIR}" CACHE PATH
+			"Exact manifest-validated native-GXM cache to bundle in the VPK")
+	endif()
+	if(HPL2_VITA_PACKAGE_FLAVOR STREQUAL "release" AND
+		NOT HPL2_VITA_CANONICAL_SHADER_CACHE_DIR)
+		message(FATAL_ERROR
+			"Release Vita packages require the complete canonical native-GXM "
+			"shader cache; Preview may opt out explicitly")
+	endif()
+
+	set(HPL2_VITA_SHADER_CACHE_VPK_ARGS)
+	if(HPL2_VITA_CANONICAL_SHADER_CACHE_DIR)
+		find_package(Python3 COMPONENTS Interpreter REQUIRED)
+		get_filename_component(HPL2_VITA_CANONICAL_SHADER_CACHE_DIR_ABSOLUTE
+			"${HPL2_VITA_CANONICAL_SHADER_CACHE_DIR}" ABSOLUTE)
+		set(HPL2_VITA_SHADER_CACHE_VALIDATOR
+			"${CMAKE_CURRENT_SOURCE_DIR}/../BuildScripts/validate-vita-shader-cache.py")
+		set(HPL2_VITA_SHADER_SOURCE_CATALOG
+			"${CMAKE_CURRENT_SOURCE_DIR}/../../../HPL2/core/sources/impl/VitaGxmForwardShaderSources.cpp")
+		execute_process(
+			COMMAND "${Python3_EXECUTABLE}"
+				"${HPL2_VITA_SHADER_CACHE_VALIDATOR}"
+				--cache-dir "${HPL2_VITA_CANONICAL_SHADER_CACHE_DIR_ABSOLUTE}"
+				--shader-sources "${HPL2_VITA_SHADER_SOURCE_CATALOG}"
+				--list-files
+			RESULT_VARIABLE HPL2_VITA_SHADER_CACHE_CONFIGURE_RESULT
+			OUTPUT_VARIABLE HPL2_VITA_SHADER_CACHE_FILE_OUTPUT
+			ERROR_VARIABLE HPL2_VITA_SHADER_CACHE_CONFIGURE_ERROR
+			OUTPUT_STRIP_TRAILING_WHITESPACE)
+		if(NOT HPL2_VITA_SHADER_CACHE_CONFIGURE_RESULT EQUAL 0)
+			message(FATAL_ERROR
+				"Canonical Vita shader-cache validation failed:\n"
+				"${HPL2_VITA_SHADER_CACHE_CONFIGURE_ERROR}")
+		endif()
+		string(REPLACE "\r\n" "\n" HPL2_VITA_SHADER_CACHE_FILE_OUTPUT
+			"${HPL2_VITA_SHADER_CACHE_FILE_OUTPUT}")
+		string(REPLACE "\n" ";" HPL2_VITA_SHADER_CACHE_FILES
+			"${HPL2_VITA_SHADER_CACHE_FILE_OUTPUT}")
+		list(FILTER HPL2_VITA_SHADER_CACHE_FILES EXCLUDE REGEX "^$")
+		list(LENGTH HPL2_VITA_SHADER_CACHE_FILES
+			HPL2_VITA_SHADER_CACHE_FILE_COUNT)
+		if(NOT HPL2_VITA_SHADER_CACHE_FILE_COUNT EQUAL 22)
+			message(FATAL_ERROR
+				"Canonical Vita shader cache must contain exactly 22 entries")
+		endif()
+		set(HPL2_VITA_SHADER_CACHE_INPUTS)
+		foreach(HPL2_VITA_SHADER_CACHE_FILE IN LISTS
+			HPL2_VITA_SHADER_CACHE_FILES)
+			list(APPEND HPL2_VITA_SHADER_CACHE_INPUTS
+				"${HPL2_VITA_CANONICAL_SHADER_CACHE_DIR_ABSOLUTE}/${HPL2_VITA_SHADER_CACHE_FILE}")
+			list(APPEND HPL2_VITA_SHADER_CACHE_VPK_ARGS FILE
+				"${HPL2_VITA_CANONICAL_SHADER_CACHE_DIR_ABSOLUTE}/${HPL2_VITA_SHADER_CACHE_FILE}"
+				"gxm-shader-cache-v1/${HPL2_VITA_SHADER_CACHE_FILE}")
+		endforeach()
+		set(HPL2_VITA_SHADER_CACHE_MANIFEST
+			"${HPL2_VITA_CANONICAL_SHADER_CACHE_DIR_ABSOLUTE}/MANIFEST.sha256")
+		list(APPEND HPL2_VITA_SHADER_CACHE_VPK_ARGS FILE
+			"${HPL2_VITA_SHADER_CACHE_MANIFEST}"
+			"gxm-shader-cache-v1/MANIFEST.sha256")
+		set(HPL2_VITA_SHADER_CACHE_VALIDATION_STAMP
+			"${CMAKE_CURRENT_BINARY_DIR}/vita-gxm-shader-cache.validated")
+		add_custom_command(
+			OUTPUT "${HPL2_VITA_SHADER_CACHE_VALIDATION_STAMP}"
+			COMMAND "${Python3_EXECUTABLE}"
+				"${HPL2_VITA_SHADER_CACHE_VALIDATOR}"
+				--cache-dir "${HPL2_VITA_CANONICAL_SHADER_CACHE_DIR_ABSOLUTE}"
+				--shader-sources "${HPL2_VITA_SHADER_SOURCE_CATALOG}"
+			COMMAND "${CMAKE_COMMAND}" -E touch
+				"${HPL2_VITA_SHADER_CACHE_VALIDATION_STAMP}"
+			DEPENDS
+				"${HPL2_VITA_SHADER_CACHE_VALIDATOR}"
+				"${HPL2_VITA_SHADER_SOURCE_CATALOG}"
+				"${HPL2_VITA_SHADER_CACHE_MANIFEST}"
+				${HPL2_VITA_SHADER_CACHE_INPUTS}
+			COMMENT "Validating complete bundled native-GXM shader cache"
+			VERBATIM)
+		add_custom_target(HPL2VitaShaderCacheValidate
+			DEPENDS "${HPL2_VITA_SHADER_CACHE_VALIDATION_STAMP}")
+		# vita_create_vpk adds this un-packaged stamp to its output dependency
+		# list, making validation a direct prerequisite of the VPK command in
+		# addition to the explicit top-level target dependency below.
+		list(APPEND resources "${HPL2_VITA_SHADER_CACHE_VALIDATION_STAMP}")
+	endif()
 	vita_create_vpk(${HPL2_VITA_VPK_NAME} AMNE00001 eboot.bin
-		VERSION 00.10
+		VERSION 00.50
 		NAME "${HPL2_VITA_SFO_NAME}"
 		FILE platform/vita/sce_sys/icon0.png sce_sys/icon0.png
 		FILE platform/vita/SOURCE.txt SOURCE.txt
 		FILE platform/vita/THIRD_PARTY_NOTICES.txt THIRD_PARTY_NOTICES.txt
 		FILE platform/vita/BUILDING-VITA.md licenses/BUILDING-VITA.md
+		FILE platform/vita/GXM_SHADER_CACHE_PROVENANCE.md
+			licenses/GXM_SHADER_CACHE_PROVENANCE.md
 		FILE platform/vita/licenses/LGPL-2.0.txt licenses/LGPL-2.0.txt
 		FILE platform/vita/licenses/LGPL-2.1.txt licenses/LGPL-2.1.txt
 		FILE platform/vita/licenses/LGPL-3.0.txt licenses/LGPL-3.0.txt
@@ -291,8 +400,6 @@ if(VITA)
 			licenses/libtheora-1.2.0-LICENSE.txt
 		FILE platform/vita/licenses/libvorbis-1.3.7-COPYING.txt
 			licenses/libvorbis-1.3.7-COPYING.txt
-		FILE platform/vita/licenses/math-neon-MIT.txt
-			licenses/math-neon-MIT.txt
 		FILE platform/vita/licenses/newlib-COPYING.NEWLIB.txt
 			licenses/newlib-COPYING.NEWLIB.txt
 		FILE platform/vita/licenses/pthread-embedded-COPYING.txt
@@ -301,16 +408,6 @@ if(VITA)
 			licenses/pthread-embedded-COPYING.LIB.txt
 		FILE platform/vita/licenses/pthread-embedded-Vita-MIT.txt
 			licenses/pthread-embedded-Vita-MIT.txt
-		FILE platform/vita/licenses/vitaGL-ATITC-MIT.txt
-			licenses/vitaGL-ATITC-MIT.txt
-		FILE platform/vita/licenses/vitaGL-ETC1-Apache-notice.txt
-			licenses/vitaGL-ETC1-Apache-notice.txt
-		FILE platform/vita/licenses/vitaGL-detex-ISC.txt
-			licenses/vitaGL-detex-ISC.txt
-		FILE platform/vita/licenses/vitaGL-stb_dxt-license.txt
-			licenses/vitaGL-stb_dxt-license.txt
-		FILE platform/vita/licenses/vitaGL-xxHash-BSD-2-Clause.txt
-			licenses/vitaGL-xxHash-BSD-2-Clause.txt
 		FILE platform/vita/licenses/zlib-1.3.2-LICENSE.txt
 			licenses/zlib-1.3.2-LICENSE.txt
 		FILE ../../../LICENSE licenses/GPL-3.0.txt
@@ -323,7 +420,17 @@ if(VITA)
 		FILE ${VITASDK}/arm-vita-eabi/share/doc/libjpeg-turbo/LICENSE.md
 			licenses/libjpeg-turbo/LICENSE.md
 		FILE ${VITASDK}/arm-vita-eabi/share/doc/libjpeg-turbo/README.ijg
-			licenses/libjpeg-turbo/README.ijg)
+			licenses/libjpeg-turbo/README.ijg
+		${HPL2_VITA_SHADER_CACHE_VPK_ARGS})
+	if(TARGET HPL2VitaShaderCacheValidate)
+		if(CMAKE_VERSION VERSION_LESS "3.20.0")
+			add_dependencies(${HPL2_VITA_VPK_NAME}
+				HPL2VitaShaderCacheValidate)
+		else()
+			add_dependencies(${HPL2_VITA_VPK_NAME}-vpk
+				HPL2VitaShaderCacheValidate)
+		endif()
+	endif()
 endif()
 
 IF(APPLE)

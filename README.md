@@ -17,8 +17,8 @@ yet verified. Frictional Games' copyrighted retail assets are not included.
 - Native SDL2 Wayland support on Linux.
 - Linux support for x86-64 and 64-bit ARM.
 - Android and PS Vita/PS TV ports with platform-appropriate controls and
-  graphics settings. Android uses Vulkan; Vita uses a purpose-built forward
-  renderer through vitaGL.
+  graphics settings. Android uses Vulkan; Vita uses a purpose-built native
+  low-level GXM forward renderer.
 - Better ultrawide behavior, live display-mode changes, high-refresh support,
   and an optional ultrawide projection correction.
 - Performance and compatibility work including cached animation poses,
@@ -44,7 +44,7 @@ Your retail root is the directory containing both `resources.cfg` and
 | Windows | Run the complete package from the Steam retail root with `-cwd`, or copy it beside `resources.cfg`. |
 | Linux | Keep the executable and `lib64/` together; run from the Steam retail root with `-cwd`. |
 | Android | Install the APK and use **Import Game Data** with a ZIP/TAR archive of the Steam installation. |
-| PS Vita / PS TV | Install `Amnesia-Vita-00.10.vpk`; copy the Steam folder into `ux0:data/Amnesia/game/`. A legal shader module can be installed normally or placed in `ux0:data/Amnesia/` for safe automatic installation. |
+| PS Vita / PS TV | Install `Amnesia-Vita-00.50.vpk`; copy the Steam folder into `ux0:data/Amnesia/game/`. The self-contained Release VPK includes the complete validated native-GXM shader catalog. See the Vita guide. |
 
 Desktop example:
 

@@ -28,11 +28,7 @@
 
 #include "graphics/GPUProgram.h"
 
-#ifdef HPL2_VITA
-#include "impl/VitaGLCompat.h"
-#else
 #include <GL/glew.h>
-#endif
 
 namespace hpl {
 

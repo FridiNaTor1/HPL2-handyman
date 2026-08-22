@@ -1,13 +1,14 @@
 # Building and relinking the PS Vita port
 
-This document applies to Release `00.10` (`AMNE00001`) and its optional Debug
-Preview variant. It is intended to make the statically linked LGPL components
-replaceable, as well as to reproduce the GPL application.
+This document covers Release `00.50` (`AMNE00001`), the optional Debug
+Preview, and the developer-only GXM diagnostics. It also records the inputs
+needed to reproduce the GPL application and replace its statically linked LGPL
+components.
 
 ## Toolchain
 
-The verified build used the VitaSDK snapshot
-`sdk-20260814.588.1`, whose distribution archive has SHA-256:
+The verified build used VitaSDK snapshot `sdk-20260814.588.1`. Its distribution
+archive has SHA-256:
 
 ```text
 1e919ae684884ec3c81f9706c682c1f7977ff23044d15dbc272d593a034b3bfd
@@ -27,20 +28,37 @@ Obtain VitaSDK from its official project and verify the snapshot used for a
 release. Set `VITASDK` to the extracted SDK root; do not place the SDK or build
 directory inside the source archive.
 
-## Rebuild
+## Build the Release VPK
 
 From the Corresponding Source root:
 
 ```sh
 export VITASDK=/absolute/path/to/vitasdk
 export PATH="$VITASDK/bin:$PATH"
+
 amnesia/src/BuildScripts/build-vita.sh
 ```
 
-The default is a production package: `CMAKE_BUILD_TYPE=Release`,
-`HPL2_VITA_DEBUG_DIAGNOSTICS=OFF`, release LiveArea metadata, and
-`Amnesia-Vita-00.10.vpk`. The diagnostic preview is explicitly opt-in and
-should use a separate build directory:
+Release is the default. The wrapper configures an optimized build with
+developer diagnostics disabled, selects the native GXM renderer, validates the
+complete bundled shader catalog, and produces:
+
+```text
+build/vita/amnesia/game/Amnesia-Vita-00.50.vpk
+```
+
+The release configuration fails if any of the 22 required GXP stages is
+missing, extra, stale, corrupt, or does not match its current source identity.
+The validated catalog is a direct prerequisite of the VPK target.
+
+When a complete `third-party/` directory is present in the Corresponding
+Source archive, the wrapper uses it for an offline build. A development
+checkout instead downloads the exact CMake-pinned sources on its first
+configure.
+
+## Developer build variants
+
+Use a separate directory for the Debug Preview:
 
 ```sh
 HPL2_VITA_BUILD_VARIANT=preview \
@@ -48,66 +66,73 @@ VITA_BUILD_DIR="$PWD/build/vita-preview" \
   amnesia/src/BuildScripts/build-vita.sh
 ```
 
-That variant configures `RelWithDebInfo`, enables the FPS/input diagnostics,
-and produces `Amnesia-Vita-Debug-Preview.vpk`.
+This produces `Amnesia-Vita-Debug-Preview.vpk` with `RelWithDebInfo` and the
+FPS/input diagnostics. Do not publish it as the normal Release package.
 
-Vita Release builds enable the bounded forward-renderer features
-`HPL2_VITA_FORWARD_SPOT_SHADOWS` and
-`HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS` by default. Maintainers may disable
-either CMake option in a separate profiling build when comparing GPU cost on
-real hardware. They are kept off automatically for non-Vita builds.
+The standalone GXM smoke package tests display/depth surfaces,
+synchronization, shader patching, owned textures, static and dynamic meshes,
+blend modes, stencil clipping, depth testing, and presentation without retail
+game data:
 
-The build downloads six archives pinned by URL and SHA-256 in CMake:
+```sh
+HPL2_VITA_BUILD_VARIANT=gxm-smoke \
+VITA_BUILD_DIR="$PWD/build/vita-gxm-smoke" \
+  amnesia/src/BuildScripts/build-vita.sh
+```
 
-- libpng `1.6.58`, built locally against the active VitaSDK/newlib ABI;
-- vitaGL commit `3dddc43eff782a7ae7cc4b26498aba58fcf875c2`;
-- vitaShaRK v.1.5, commit `5d99fe81a4a384c5e4e7a8cba2d851df8dbda5da`;
+It produces `Amnesia-Vita-GXM-Smoke.vpk` and uses only embedded precompiled GXP
+programs. Set `HPL2_VITA_GXM_SMOKE_FRAME_LIMIT=600` for an unattended run.
+
+The diagnostic package is not a playable Amnesia build or a substitute for
+testing the Release on physical hardware.
+
+## Renderer profiling options
+
+Release enables `HPL2_VITA_FORWARD_SPOT_SHADOWS` and
+`HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS`. Maintainers can disable either option
+in a separate profiling build to measure its cost on physical hardware. The
+normal path also uses a scene-color target, quarter-resolution bloom, and one
+final gamma pass.
+
+The bounded forward renderer selects at most four stable local lights per
+object and supports one spotlight shadow, one static projected 2D gobo for that
+light, analytic common falloff curves, and authored cubemap reflections.
+Animated and cube gobos, arbitrary custom falloff maps, SSAO, planar
+reflections, multi-light and point-light shadows, refraction/water distortion,
+and parallax are outside the current Vita path.
+
+## Reproducible sources and relinking
+
+The normal Release build uses four archives pinned by URL and SHA-256 in CMake:
+
+- libpng `1.6.58`, built against the active VitaSDK/newlib ABI;
 - DevIL `1.8.0`;
 - the legacy source bundle containing Newton `2.31`;
 - AngelScript `2.35.1` commit `5ac1ca8f6168bd18967c49e1036a76ecf200addc`.
 
-Copies of those exact sources are also included under `third-party/` in the
-source release. `build-vita.sh` detects the complete vendored set and directs
-FetchContent to it, so rebuilding does not depend on mutable upstream branches
-or network availability. The local Vita patches and all build options are
-ordinary files in this source tree. In particular, vitaShaRK is built with
-`DISABLE_SHACCCG_EXTENSIONS=1`; the VPK must not link
-`libSceShaccCgExt.a` or contain its proprietary embedded payload.
+The matching source release includes those exact inputs under `third-party/`,
+along with the VitaSDK package recipes and source revisions represented by the
+final link. `THIRD_PARTY_NOTICES.txt` and `BUILD-MANIFEST.txt` record component
+licenses, source locations, checksums, compiler/runtime terms, and the exact
+SDK revision.
 
-The same directory preserves the source and VitaSDK package recipes for every
-SDK static library represented in the final link, including SDL2, OpenAL Soft,
-Ogg/Vorbis/Theora, JPEG, zlib, math-neon, pthread-embedded, newlib, and the Vita
-import headers. The exact locally built libpng source is preserved alongside
-the other FetchContent trees. GCC's runtime exception and the exact compiler/
-SDK revision are recorded in the package notices and `BUILD-MANIFEST.txt`.
+DevIL, OpenAL Soft, and pthread-embedded are statically linked LGPL components
+in Release. To relink with a modified component:
 
-## Replacing an LGPL library
+1. Replace its matching source under `third-party/`, or install a modified SDK
+   library under a separate VitaSDK prefix.
+2. Preserve its public ABI, or update the application to the new ABI.
+3. Reconfigure from an empty `VITA_BUILD_DIR` and run `build-vita.sh`.
+4. Install the VPK produced by the generated VitaSDK packaging targets.
 
-VitaGL, vitaShaRK, DevIL, OpenAL Soft, and pthread-embedded are statically
-linked LGPL libraries.
-To use a modified version:
+All application code needed for this relink is supplied under the terms
+recorded in the source tree. No proprietary object is a build input.
 
-1. Replace the matching source under `third-party/` or install the modified
-   VitaSDK library under a separate SDK prefix.
-2. Preserve the library's public ABI, or update the application source to the
-   new ABI.
-3. For vitaGL, retain `HAVE_FFP_SHADER_SUPPORT=1` unless the forward shaders are
-   changed to avoid those compatibility uniforms. For vitaShaRK, retain
-   `DISABLE_SHACCCG_EXTENSIONS=1` unless a legally redistributable replacement
-   for that extension is supplied and audited.
-4. Reconfigure from an empty `VITA_BUILD_DIR`, then run `build-vita.sh`.
-5. Use VitaSDK's `vita-elf-create`, `vita-make-fself`, `vita-mksfoex`, and
-   `vita-pack-vpk` outputs generated by CMake to install the relinked VPK.
+## Create a matching release set
 
-All non-library application code needed for this relink is included under the
-same GPL-compatible terms as the corresponding files. No reverse engineering
-or proprietary object is required.
-
-## Creating the matching release set
-
-Maintainers create the source archive only after the source and final VPK are
-frozen. The helper refuses to overwrite an existing release and verifies that
-the repository did not change while it was packaging:
+Freeze the source, final VPK, and unstripped ELF before packaging. The helper
+refuses to overwrite an existing release directory and verifies that the
+repository does not change while it runs:
 
 ```sh
 python3 amnesia/src/BuildScripts/package-vita-source.py \
@@ -116,23 +141,25 @@ python3 amnesia/src/BuildScripts/package-vita-source.py \
   --sdk-source-root /path/to/exact-sdk-library-sources \
   --sdk-recipes-root /path/to/vitasdk-packages-at-recorded-commit \
   --source-artifacts-dir /path/to/verified-upstream-archives \
-  --vpk /path/to/Amnesia-Vita-00.10.vpk \
+  --vpk /path/to/Amnesia-Vita-00.50.vpk \
   --elf /path/to/unstripped/Amnesia \
   --output-dir /path/to/empty-release-directory
 ```
 
-The output is the VPK, exact source archive, compressed matching unstripped ELF,
-`BUILD-MANIFEST.txt`, and `SHA256SUMS`. The helper rejects retail data,
-`libshacccg.suprx`, the removed shader-extension source payload, `.git`
-directories, and build outputs.
+The output contains the VPK, Corresponding Source archive, compressed matching
+ELF, `BUILD-MANIFEST.txt`, and `SHA256SUMS`. The helper rejects retail data,
+unapproved precompiled shaders, `.git` directories, and build outputs.
 
-## Runtime-only prerequisites
+## Bundled shader catalog
 
-`libshacccg.suprx` is a proprietary runtime module, not a build input and not
-part of this source release. The player must extract/decrypt it from software
-they are entitled to use. It may be installed at
-`ur0:/data/libshacccg.suprx`, placed at
-`ux0:data/Amnesia/libshacccg.suprx` for the game's validated atomic installer,
-or supplied by an existing lawful PIB setup at vitaShaRK's external fallback.
-See `README-data-layout.md`. Retail Amnesia data is likewise excluded and can be
-copied directly from its Steam directory without running a staging tool.
+Release packages the exact cache at `app0:/gxm-shader-cache-v1`. At runtime it
+checks a matching writable entry under
+`ux0:data/Amnesia/gxm-shader-cache-v1` first and the bundled entry second. Every
+entry is checked against its program, stage, source, profile, size, hash, GXP
+signature, and GXM program contract.
+
+Normal Release play uses only these packaged GXP programs. Startup and fallback
+from a deliberately corrupted writable entry have both been runtime-tested.
+Failure of both cache locations stops with a package-integrity error. Retail
+Amnesia data is excluded from every build and source package and may be copied
+directly from the Steam directory without a staging tool.

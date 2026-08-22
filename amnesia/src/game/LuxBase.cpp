@@ -307,9 +307,9 @@ namespace
 		apConfig->SetFloat("Graphics", "DynamicResolutionTargetFPS",
 			settings.mfDynamicResolutionTargetFPS);
 
-		// VitaGL is a GLSL 1.20-class backend and has no MRT path. The
-		// diagnostic/forward renderers must never compile SM3/SM4-only material
-		// variants or enable synchronous visibility queries.
+		// The native GXM forward renderer is single-target and owns its shader
+		// catalog. It must never compile SM3/SM4-only desktop material variants or
+		// enable synchronous visibility queries.
 		apConfig->SetBool("Graphics", "ForceShaderModel3And4Off", true);
 	}
 }
@@ -1386,9 +1386,9 @@ bool cLuxBase::CheckFeatureSupport()
 		}
 
 #if defined(HPL2_VITA)
-		// VitaGL exposes one color output. The Vita main renderer is explicitly
-		// forward/single-target, so applying the desktop deferred-renderer MRT
-		// requirement here would reject a valid device before reaching the menu.
+		// The native Vita forward renderer uses one color output. Applying the
+		// desktop deferred-renderer MRT requirement here would reject a valid
+		// device before reaching the menu.
 		// Keep the capability exception isolated to this platform; the desktop and
 		// Android deferred backends retain their original validation below.
 		Log(" Vita graphics capabilities: single-target renderer; deferred MRT "

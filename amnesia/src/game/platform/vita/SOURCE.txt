@@ -1,4 +1,4 @@
-Amnesia: The Dark Descent - PS Vita 00.10
+Amnesia: The Dark Descent - PS Vita 00.50
 Corresponding Source and relinking information
 
 This VPK is free software. The engine/game code is licensed under the GNU
@@ -7,7 +7,7 @@ later version. See licenses/GPL-3.0.txt and THIRD_PARTY_NOTICES.txt.
 
 The exact Corresponding Source is distributed beside this VPK as:
 
-  Amnesia-Vita-00.10-source.tar.xz
+  Amnesia-Vita-00.50-source.tar.xz
 
 Keep that archive and SHA256SUMS with the VPK. The archive contains the exact
 source snapshot used for the release, pinned dependency sources and
@@ -21,17 +21,26 @@ Rebuild entry point:
   VITASDK=/path/to/vitasdk \
     amnesia/src/BuildScripts/build-vita.sh
 
-The build uses the VitaSDK snapshot identified in BUILD-MANIFEST.txt and builds
-the pinned vitaGL revision locally with `HAVE_FFP_SHADER_SUPPORT=1`. It also
-builds pinned vitaShaRK v1.5 locally with
-`DISABLE_SHACCCG_EXTENSIONS=1`. It never links the VitaSDK's stock
-`libvitaGL.a`, `libvitashark.a`, or `libSceShaccCgExt.a`.
+The normal build uses the VitaSDK snapshot identified in BUILD-MANIFEST.txt and
+selects HPL2's native low-level GXM renderer. Release does not fetch, build, or
+link vitaShaRK, SceShaccCg, vitaGL, or math-neon. It never links the VitaSDK's
+stock `libvitaGL.a`, `libvitashark.a`, `libmathneon.a`,
+`libSceShaccCg_stub.a`, or `libSceShaccCgExt.a`.
+
+No Vita build mode fetches or links vitaGL. Its attribution is retained because
+the production renderer's textual Cg compatibility prefix was adapted from
+vitaGL commit 3dddc43eff782a7ae7cc4b26498aba58fcf875c2.
 
 The source and VPK deliberately exclude copyrighted Amnesia retail assets and
-Sony's proprietary libshacccg.suprx. Players must supply both from sources they
-are legally entitled to use; neither is part of the Corresponding Source. The
-game can validate and atomically install a user-supplied module from
-ux0:data/Amnesia/libshacccg.suprx, but never downloads or embeds it.
+Sony's proprietary libshacccg.suprx. The Release VPK and Corresponding Source
+instead carry the exact manifest-validated 22-stage GXP cache generated for
+the pinned native catalog, so normal users supply only their legally owned game
+data. Release compiles out the runtime compiler and its module-discovery path;
+a failure of both writable and bundled entries stops cleanly. A cache-free
+Debug Preview can still compile Cg through a locally built extension-free
+vitaShaRK and the base SceShaccCg interface using an optional lawful
+developer-provided module. Preview can validate and atomically install such a
+module from ux0:data/Amnesia/libshacccg.suprx, but never downloads or embeds it.
 
 This software is supplied without warranty. If the adjacent source archive or
 SHA256SUMS is missing, do not redistribute the VPK as a public release.

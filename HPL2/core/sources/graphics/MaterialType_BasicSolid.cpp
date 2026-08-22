@@ -456,9 +456,9 @@ namespace hpl {
 		#if defined(HPL2_VITA)
 		// Vita's main renderer owns its single-target forward programs.  Do not
 		// lazily compile the desktop solid-material variants here: their diffuse
-		// fragment shader writes three or four G-buffer outputs, while vitaGL
-		// exposes exactly one.  The renderer reads the material textures and
-		// variables directly, and also performs alpha cutout/dissolve coverage.
+		// fragment shader writes three or four G-buffer outputs, while the native
+		// Vita forward path uses one color target. The renderer reads the textures
+		// and variables directly, and also performs alpha cutout/dissolve coverage.
 		(void)apMaterial;
 		(void)aRenderMode;
 		(void)alSkeleton;

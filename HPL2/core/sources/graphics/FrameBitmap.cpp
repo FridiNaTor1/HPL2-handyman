@@ -62,6 +62,7 @@ namespace hpl {
 		mlMinHole = 6;
 		mlHandle = alHandle;
 		mbIsFull = false;
+		mbIsUpdated = false;
 		mbIsLocked = false;
 		mlPicCount =0;
 		mlAdditionsSinceReorganization =0;
@@ -305,7 +306,7 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	void cFrameBitmap::UpdateBeforeDraw()
+	bool cFrameBitmap::UpdateBeforeDraw()
 	{
 		if(mbNeedNeedReorganisation)
 		{
@@ -313,7 +314,8 @@ namespace hpl {
 			mbNeedNeedReorganisation = false;
 		}
 
-		FlushToTexture();
+		if(mbIsUpdated && !FlushToTexture()) return false;
+		return true;
 	}
 
 	//-----------------------------------------------------------------------
@@ -470,7 +472,8 @@ namespace hpl {
 	{
 		if(mbIsUpdated)
 		{
-			mpFrameTexture->GetTexture()->CreateFromBitmap(mpBitmap);
+			if(!mpFrameTexture->GetTexture()->CreateFromBitmap(mpBitmap))
+				return false;
 			mpFrameTexture->GetTexture()->SetWrapS(eTextureWrap_ClampToEdge);
 			mpFrameTexture->GetTexture()->SetWrapT(eTextureWrap_ClampToEdge);
 

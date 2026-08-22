@@ -280,16 +280,6 @@ namespace hpl {
 				++lNumOfColorBuffers;
 			}
 		}
-#ifdef HPL2_VITA
-		if(lNumOfColorBuffers > 1)
-		{
-			Error("Frame buffer '%s' requests %d color targets, but vitaGL has no MRT; "
-				"the diagnostic Vita renderer supports one target.\n",
-				msName.c_str(), lNumOfColorBuffers);
-			glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
-			return false;
-		}
-#else
 		//If no color buffers, turn of read and draw buffers.
 		if(lNumOfColorBuffers ==0)
 		{
@@ -307,7 +297,6 @@ namespace hpl {
 		{
 			glDrawBuffers(lNumOfColorBuffers, &vColorBuffers[0]);
 		}
-#endif
 		
 		/////////////////////////////////////////
 		//Check for errors in fram buffer
@@ -428,16 +417,10 @@ namespace hpl {
 		//3D Texture
 		else if(texType == eTextureType_3D)
 		{
-#ifdef HPL2_VITA
-			Error("3D framebuffer textures are not supported by the Vita diagnostic renderer.\n");
-			glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
-			return;
-#else
 			glFramebufferTexture3DEXT(	GL_FRAMEBUFFER_EXT, alAttachmentType + alAttachmentIdx, 
 										GLTarget, 
 										pTextureSDL->GetTextureHandle(),alMipmapLevel,
 										alExtra);
-#endif
 		}
 		glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
 

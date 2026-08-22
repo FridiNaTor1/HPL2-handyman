@@ -61,6 +61,13 @@ namespace hpl {
 
 		iTexture *GetSpotFalloffMap();
 		void SetSpotFalloffMap(iTexture* apTexture);
+#if defined(HPL2_VITA)
+		void SetVitaSpotFalloffMapName(const tString& asMapName);
+		eVitaForwardFalloffMode GetVitaSpotFalloffMode() const
+		{
+			return mVitaSpotFalloffMode;
+		}
+#endif
 
 		bool CollidesWithBV(cBoundingVolume *apBV);
 		bool CollidesWithFrustum(cFrustum *apFrustum);
@@ -77,6 +84,9 @@ namespace hpl {
 		cFrustum *mpFrustum;
 
 		iTexture *mpSpotFalloffMap;
+#if defined(HPL2_VITA)
+		eVitaForwardFalloffMode mVitaSpotFalloffMode;
+#endif
 
 		float mfFOV;
 		float mfAspect;

@@ -183,8 +183,8 @@ cLuxMainMenu::cLuxMainMenu() : iLuxUpdateable("LuxDebugHandler")
 	for(int i=0; i<2;++i)
 	{
 #if defined(HPL2_VITA)
-		// vitaGL has no rectangle textures. The Vita pause menu keeps a sharp
-		// 2D capture instead of compiling the rectangle-sampler blur chain.
+		// The native Vita path keeps a sharp 2D capture instead of compiling the
+		// desktop rectangle-sampler blur chain.
 		mpBlurProgram[i] = NULL;
 #else
 		cParserVarContainer programVars;
@@ -204,6 +204,9 @@ cLuxMainMenu::cLuxMainMenu() : iLuxUpdateable("LuxDebugHandler")
 	mpScreenGfx = NULL;
 	mpScreenBlurTexture = NULL;
 	mpScreenBlurGfx = NULL;
+#if defined(HPL2_VITA)
+	mbBackgroundCapturePending = false;
+#endif
 
 	mpBgCamera = NULL;
 	mpBgWorld = NULL;
@@ -294,6 +297,9 @@ void cLuxMainMenu::OnStart()
 
 void cLuxMainMenu::Reset()
 {
+#if defined(HPL2_VITA)
+	mbBackgroundCapturePending = false;
+#endif
 	//TODO: Destroy world and camera too!
 	if(mpBgWorld)
 		mpScene->DestroyWorld(mpBgWorld);
@@ -399,6 +405,9 @@ void cLuxMainMenu::OnEnterContainer(const tString& asOldContainer)
 
 void cLuxMainMenu::OnLeaveContainer(const tString& asNewContainer)
 {
+#if defined(HPL2_VITA)
+	mbBackgroundCapturePending = false;
+#endif
 	//Unlock input if not in window
 	if (gpBase->mpDebugHandler->GetDebugWindowActive()==false)
 	{
@@ -569,6 +578,9 @@ void cLuxMainMenu::ApplyPendingDisplayModeChange()
 
 void cLuxMainMenu::OnDraw(float afFrameTime)
 {
+#if defined(HPL2_VITA)
+	CapturePendingBackground();
+#endif
 	/////////////////////////////////
 	//Screen background
 #if defined(HPL2_VITA)
@@ -1450,8 +1462,12 @@ void cLuxMainMenu::CreateBackground()
 	// A map is loaded, use a screen shot as background.
 	if(gpBase->mpMapHandler->MapIsLoaded())
 	{
+#if defined(HPL2_VITA)
+		mbBackgroundCapturePending = true;
+#else
 		CreateScreenTextures();
 		RenderBlurTexture();
+#endif
 	}
 	////////////////////////////
 	// No map is loaded, create scene.
@@ -1499,6 +1515,24 @@ void cLuxMainMenu::CreateBackground()
 		if(mpBgWorld) mpViewport->SetWorld(mpBgWorld);
 		mpViewport->SetCamera(mpBgCamera);
 	}
+}
+
+void cLuxMainMenu::OnPostBufferSwap()
+{
+#if defined(HPL2_VITA)
+	CapturePendingBackground();
+#endif
+}
+
+void cLuxMainMenu::CapturePendingBackground()
+{
+#if defined(HPL2_VITA)
+	if(!mbBackgroundCapturePending ||
+		!gpBase->mpMapHandler->MapIsLoaded()) return;
+	mbBackgroundCapturePending = false;
+	CreateScreenTextures();
+	RenderBlurTexture();
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -1570,20 +1604,10 @@ void cLuxMainMenu::RenderBlurTexture()
 	iLowLevelGraphics *pLowGfx = mpGraphics->GetLowLevel();
 
 #if defined(HPL2_VITA)
-	// Render a deterministic paused frame before copying. The next swap-chain
-	// draw buffer is not guaranteed to contain the last presented frame.
-	if(mpScreenTexture)
-	{
-		// The menu viewport is already active during OnEnterContainer. Exclude it
-		// from this one scene render so the capture contains only the paused game.
-		const bool bMenuWasVisible = mpViewport->IsVisible();
-		mpViewport->SetVisible(false);
-		gpBase->mpHelpFuncs->RenderBackgroundScreen(true);
-		mpViewport->SetVisible(bMenuWasVisible);
-		pLowGfx->CopyFrameBufferToTexure(mpScreenTexture,0,pLowGfx->GetScreenSizeInt(),0);
-	}
-	pLowGfx->FlushRendering();
-	pLowGfx->WaitAndFinishRendering();
+	if(mpScreenTexture &&
+		!pLowGfx->CopyPresentedFrameBufferToTexture(mpScreenTexture, 0,
+			pLowGfx->GetScreenSizeInt(), 0))
+		Warning("Could not copy the Vita pause background; using black.\n");
 	return;
 #endif
 

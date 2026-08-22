@@ -122,8 +122,8 @@ namespace hpl {
 	{
 		if(mpFrameBitmap)
 		{
-			mpFrameBitmap->UpdateBeforeDraw();
-			if(mbNeedUvUpdate)
+			const bool bAtlasCurrent = mpFrameBitmap->UpdateBeforeDraw();
+			if(bAtlasCurrent && mbNeedUvUpdate)
 			{
 				UpdateUvs();
 				mbNeedUvUpdate = false;

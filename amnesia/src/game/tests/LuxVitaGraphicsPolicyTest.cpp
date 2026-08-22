@@ -21,13 +21,19 @@ namespace
 
 int main()
 {
-	if(!Expect(LuxVitaVisualDefaultsVersion() == 4 &&
+	if(!Expect(LuxVitaTextureQualityOverride() == 1,
+		"the production Vita texture-quality default must remain half-resolution"))
+	{
+		return 1;
+	}
+	if(!Expect(LuxVitaVisualDefaultsVersion() == 5 &&
 		LuxVitaShouldApplyVisualDefaults(0) &&
 		LuxVitaShouldApplyVisualDefaults(-1) &&
 		LuxVitaShouldApplyVisualDefaults(1) &&
 		LuxVitaShouldApplyVisualDefaults(2) &&
 		LuxVitaShouldApplyVisualDefaults(3) &&
-		!LuxVitaShouldApplyVisualDefaults(4),
+		LuxVitaShouldApplyVisualDefaults(4) &&
+		!LuxVitaShouldApplyVisualDefaults(5),
 		"Vita fixed-policy profiles must carry the current version")) return 1;
 	if(!Expect(std::string(LuxVitaGraphicsPolicyName()) == "Fixed",
 		"the Vita visual policy must not advertise a user preset")) return 1;
@@ -66,7 +72,7 @@ int main()
 		!settings.mbPostEffectImageTrail && !settings.mbPostEffectSepia &&
 		!settings.mbPostEffectRadialBlur && !settings.mbPostEffectInsanity &&
 		settings.mfPostEffectImageTrailAmountScale == 0.5f,
-		"direct-to-display Vita rendering must disable the deferred post chain"))
+		"renderer-owned Vita bloom must keep the deferred post chain disabled"))
 	{
 		return 1;
 	}

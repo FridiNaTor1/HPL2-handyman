@@ -437,12 +437,14 @@ namespace hpl {
 
 		//////////////
 		// Create programs
+		mpDepthOnlyProgram = NULL;
+#ifndef HPL2_VITA
 		cParserVarContainer vars;
-		
 		mpDepthOnlyProgram = mpProgramManager->CreateProgramFromShaders("DepthOnly",
 											"deferred_base_vtx.glsl",
 											"deferred_depthonly_frag.glsl",
 											&vars,false);
+#endif
 
 		
 		////////////

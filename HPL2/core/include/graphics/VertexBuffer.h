@@ -39,8 +39,8 @@ namespace hpl {
 			eVertexBufferType aType, 
 			eVertexBufferDrawType aDrawType,eVertexBufferUsageType aUsageType,
 			int alReserveVtxSize,int alReserveIdxSize) :
-			mType(aType), mVertexFlags(0),
 			mpLowLevelGraphics(apLowLevelGraphics),
+			mType(aType), mVertexFlags(0),
 			mDrawType(aDrawType), mUsageType(aUsageType), 
 			mlReservedVtxSize(alReserveVtxSize), mlReservedIdxSize(alReserveIdxSize),
 			mlElementNum(-1) {}

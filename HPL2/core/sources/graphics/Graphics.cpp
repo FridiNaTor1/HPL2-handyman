@@ -186,14 +186,13 @@ namespace hpl {
 			mvRenderers.resize(eRenderer_LastEnum, NULL);
 
 #ifdef HPL2_VITA
-			Log(" PS Vita renderer: single-target forward path (vitaGL has no "
-				"deferred MRT/glDrawBuffers).\n");
+			Log(" PS Vita renderer: native GXM forward path.\n");
 			mvRenderers[eRenderer_Main] = hplNew(cRendererVitaForward, (this, apResources));
 #else
 			mvRenderers[eRenderer_Main] = hplNew(cRendererDeferred, (this, apResources));
-#endif
 			mvRenderers[eRenderer_WireFrame] = hplNew(cRendererWireFrame, (this, apResources));
 			mvRenderers[eRenderer_Simple] = hplNew(cRendererSimple, (this, apResources));
+#endif
 
 			for(size_t i=0; i<mvRenderers.size(); ++i)
 			{
@@ -246,8 +245,7 @@ namespace hpl {
 		for(size_t i=0; i< mvRenderers.size(); ++i)
 		{
 			iRenderer *pRenderer = mvRenderers[i];
-
-			pRenderer->Update(afTimeStep);
+			if(pRenderer) pRenderer->Update(afTimeStep);
 		}
 	}
 

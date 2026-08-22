@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Create a Vita package's matching source/relink release set.
+"""Create a Vita package's matching corresponding-source/relink release set.
 
-The generated archive is deliberately source-only: it rejects proprietary
-shader modules, Sony extension-source payloads, retail game data, and build
-directories.  It snapshots tracked plus untracked repository source, the six
-FetchContent trees used by the Vita build, and the exact VitaSDK-library source
-trees/recipes supplied on the command line.
+The generated archive rejects proprietary shader modules, Sony
+extension-source payloads, retail game data, build directories, and unrelated
+prebuilt files. It includes the exact manifest-validated GXP cache shipped in
+the VPK, repository source, the four FetchContent trees used by the normal
+native-GXM Vita build, and the exact VitaSDK-library source trees/recipes
+supplied on the command line. Vita packages build neither vitaGL nor
+math-neon; rendering goes directly through the native GXM backend.
 """
 
 from __future__ import annotations
@@ -17,13 +19,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from typing import Iterable
 
 
-DEFAULT_RELEASE_STEM = "Amnesia-Vita-00.10"
-DEFAULT_RELEASE_LABEL = "Amnesia Vita 00.10"
+DEFAULT_RELEASE_STEM = "Amnesia-Vita-00.50"
+DEFAULT_RELEASE_LABEL = "Amnesia Vita 00.50"
 
 # The Vita target compiles this extracted, gitignored tree directly.  A second
 # copy also exists in the legacy dependency source bundle, but that is not a
@@ -31,11 +34,18 @@ DEFAULT_RELEASE_LABEL = "Amnesia Vita 00.10"
 # Keep it at its repository-relative path in Corresponding Source so the
 # recorded relink recipe uses the same inputs as the packaged executable.
 OALWRAPPER_REPOSITORY_PATH = Path("HPL2/dependencies/OALWrapper")
+CANONICAL_SHADER_CACHE_REPOSITORY_PATH = Path(
+    "amnesia/src/game/platform/vita/gxm-shader-cache-v1"
+)
+SHADER_CACHE_VALIDATOR_REPOSITORY_PATH = Path(
+    "amnesia/src/BuildScripts/validate-vita-shader-cache.py"
+)
+SHADER_SOURCE_CATALOG_REPOSITORY_PATH = Path(
+    "HPL2/core/sources/impl/VitaGxmForwardShaderSources.cpp"
+)
 
 FETCH_TREES = {
     "hpl2_vita_png-src": "libpng-1.6.58",
-    "hpl2_vitagl_source-src": "vitaGL-3dddc43",
-    "hpl2_vitashark_source-src": "vitaShaRK-v1.5",
     "hpl2_vita_devil_source-src": "DevIL-1.8.0",
     "hpl2_legacy_dependencies-src": "hpl2-legacy-dependencies",
     "hpl2_modern_angelscript-src": "AngelScript-2.35.1",
@@ -49,8 +59,6 @@ SDK_SOURCE_TREES = {
     "libtheora-1.2.0": "libtheora-1.2.0",
     "libjpeg-turbo-3.2.0": "libjpeg-turbo-3.2.0",
     "zlib-1.3.2": "zlib-1.3.2",
-    "math-neon-0faab814782c071ff4015527f1ca955ab1ccc470":
-        "math-neon-0faab814782c071ff4015527f1ca955ab1ccc470",
     "pthread-embedded": "pthread-embedded-11d2e572",
     "newlib": "newlib-892f530",
     "vita-headers": "vita-headers-4f9b5d7",
@@ -70,10 +78,8 @@ ALLOWED_SOURCE_ARTIFACTS = {
     "libpng-1.6.58.tar.xz",
     "libtheora-1.2.0.tar.gz",
     "libvorbis-1.3.7.tar.gz",
-    "math-neon-0faab814.tar.gz",
     "openal-soft-1.19.1-vita-1.patch",
     "openal-soft-1.19.1.tar.gz",
-    "vitaShaRK-v.1.5.tar.gz",
     "zlib-1.3.2.tar.xz",
 }
 
@@ -97,8 +103,9 @@ EXCLUDED_REPOSITORY_PATHS = {
 }
 PREBUILT_REPOSITORY_SUFFIXES = (
     ".7z", ".a", ".apk", ".bin", ".bz2", ".dll", ".dylib", ".elf",
-    ".exe", ".gz", ".jar", ".lib", ".o", ".obj", ".rar", ".so",
-    ".sprx", ".suprx", ".tar", ".tgz", ".vpk", ".xz", ".zip",
+    ".exe", ".gxp", ".gz", ".h2gxp", ".jar", ".lib", ".o", ".obj",
+    ".rar", ".so", ".spv", ".sprx", ".suprx", ".tar", ".tgz", ".vpk",
+    ".xz", ".zip",
 )
 EXCLUDED_SOURCE_TREE_BASENAMES = {
     # Vita-unused binaries shipped in otherwise useful upstream source trees.
@@ -152,7 +159,12 @@ def repository_files(repo: Path) -> list[Path]:
         if rel_name in EXCLUDED_REPOSITORY_PATHS:
             continue
         lowered_name = rel.name.casefold()
-        if lowered_name.endswith(PREBUILT_REPOSITORY_SUFFIXES):
+        is_canonical_shader_cache_entry = (
+            rel.parent == CANONICAL_SHADER_CACHE_REPOSITORY_PATH and
+            rel.suffix.casefold() == ".h2gxp"
+        )
+        if (lowered_name.endswith(PREBUILT_REPOSITORY_SUFFIXES) and
+                not is_canonical_shader_cache_entry):
             raise RuntimeError(
                 f"unexpected prebuilt/archive file in repository snapshot: {rel}")
         if "__pycache__" in rel.parts or rel.suffix in {".pyc", ".pyo"}:
@@ -189,7 +201,17 @@ def copy_tree(source: Path, destination: Path) -> None:
 
 
 def ignore_sdk_recipes(_directory: str, names: list[str]) -> set[str]:
-    excluded = {".git", "SceShaccCgExt", "taihen"}
+    # Keep the pinned recipe snapshot limited to dependencies that can
+    # participate in the native-GXM build/relink path.  In particular, do not
+    # carry the retired vitaGL renderer or its math-neon dependency into a
+    # release that neither builds nor links them.
+    excluded = {
+        ".git",
+        "SceShaccCgExt",
+        "taihen",
+        "vitaGL",
+        "libmathneon",
+    }
     return {name for name in names if name in excluded}
 
 
@@ -228,6 +250,12 @@ def validate_source_entry(path: Path, relative_path: Path) -> None:
     lowered = relative_path.name.casefold()
     if lowered in BANNED_PATH_NAMES or "sceshacccgext" in lowered:
         raise RuntimeError(f"prohibited source payload: {relative_path}")
+    if (relative_path.suffix.casefold() == ".h2gxp" and
+            relative_path.parent != CANONICAL_SHADER_CACHE_REPOSITORY_PATH):
+        raise RuntimeError(
+            f"shader-cache entry is outside the canonical directory: "
+            f"{relative_path}"
+        )
     if path.is_symlink():
         return
 
@@ -254,6 +282,32 @@ def validate_release_tree(root: Path) -> list[str]:
         validate_source_entry(path, rel)
         manifest.append(f"{hash_entry(path)}  {rel.as_posix()}")
     return manifest
+
+
+def validate_repository_shader_cache(root: Path) -> None:
+    validator = root / SHADER_CACHE_VALIDATOR_REPOSITORY_PATH
+    cache = root / CANONICAL_SHADER_CACHE_REPOSITORY_PATH
+    sources = root / SHADER_SOURCE_CATALOG_REPOSITORY_PATH
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(validator),
+            "--cache-dir",
+            str(cache),
+            "--shader-sources",
+            str(sources),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        diagnostic = completed.stderr.strip() or completed.stdout.strip()
+        raise RuntimeError(
+            "canonical Vita shader cache failed strict validation: "
+            f"{diagnostic}"
+        )
 
 
 def required_repository_tree_snapshot(repo: Path) -> list[str]:
@@ -390,7 +444,8 @@ def write_manifest(
         "Git status captured for this source snapshot:",
         status.rstrip(),
         "",
-        "The source archive excludes Amnesia retail data, libshacccg.suprx,",
+        "The source archive includes the exact validated GXP cache shipped in",
+        "the VPK, but excludes Amnesia retail data, libshacccg.suprx,",
         "SceShaccCgExt source/archive content, .git directories, and build outputs.",
         "It also excludes the Vita-unused legacy HPL2/dependencies.zip and",
         "amnesia/src/launcher/glut32.lib prebuilt desktop dependency files.",
@@ -452,6 +507,7 @@ def main() -> int:
         raise RuntimeError(f"refusing to overwrite release output: {final_elf_xz}")
 
     required_tree_before = required_repository_tree_snapshot(repo)
+    validate_repository_shader_cache(repo)
     repo_files_before = repository_files(repo)
     repo_snapshot_before = repository_snapshot(repo, repo_files_before)
     epoch = int(run(["git", "show", "-s", "--format=%ct", "HEAD"], repo).strip())
@@ -500,6 +556,7 @@ def main() -> int:
                 if source.is_file():
                     shutil.copy2(source, artifacts_dest / name)
 
+        validate_repository_shader_cache(release_root)
         source_lines = validate_release_tree(release_root)
         (metadata / "SOURCE-FILES.sha256").write_text(
             "\n".join(source_lines) + "\n", encoding="utf-8")

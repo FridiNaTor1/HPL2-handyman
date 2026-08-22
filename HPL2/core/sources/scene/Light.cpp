@@ -95,10 +95,10 @@ namespace hpl {
 		///////////////////////////////
 		//Data init
 		#if defined(HPL2_VITA)
-		// The Vita forward renderer evaluates light attenuation analytically and
-		// never samples the legacy 1D falloff texture.  Avoid asking vitaGL to
-		// emulate an otherwise unsupported texture target.
+		// Preserve the authored ramp as a compact mode rather than allocating the
+		// legacy 1D texture that native GXM never samples.
 		mpFalloffMap = NULL;
+		mVitaFalloffMode = eVitaForwardFalloffMode_Core;
 		#else
 		mpFalloffMap = mpTextureManager->Create1D("core_falloff_linear",false);
 		if(mpFalloffMap)
@@ -441,6 +441,16 @@ namespace hpl {
 		
 	}
 
+#if defined(HPL2_VITA)
+	void iLight::SetVitaFalloffMapName(const tString& asMapName)
+	{
+		mVitaFalloffMode = VitaForwardClassifyFalloffMap(asMapName.c_str());
+		if(!VitaForwardFalloffMapIsKnown(asMapName.c_str()))
+			Warning("Vita forward: unknown radial falloff map '%s'; using the "
+				"core texture-free curve.\n", asMapName.c_str());
+	}
+#endif
+
 	//-----------------------------------------------------------------------
 
 	void iLight::SetGoboTexture(iTexture *apTexture)
@@ -532,8 +542,10 @@ namespace hpl {
 
 					mDiffuseColor.a = cString::ToFloat(pMainElem->Attribute("Specular"),mDiffuseColor.a);
 					
-					#if !defined(HPL2_VITA)
 					tString sFalloffImage = cString::ToString(pMainElem->Attribute("FalloffImage"),"");
+					#if defined(HPL2_VITA)
+					SetVitaFalloffMapName(sFalloffImage);
+					#else
 					iTexture *pTexture = mpTextureManager->Create1D(sFalloffImage,false);
 					if(pTexture) SetFalloffMap(pTexture);
 					#endif

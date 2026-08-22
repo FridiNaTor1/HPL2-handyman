@@ -71,6 +71,9 @@ OPTION(HPL2_ENABLE_PARALLEL_SKINNING
 OPTION(HPL2_VITA_DEBUG_DIAGNOSTICS
     "Enable Vita debug log capture and diagnostic input shortcuts"
     OFF)
+OPTION(HPL2_VITA_RUNTIME_SHADER_COMPILER
+    "Build the optional Vita runtime Cg compiler recovery path"
+    OFF)
 SET(HPL2_VITA_FORWARD_SPOT_SHADOWS_DEFAULT OFF)
 IF(VITA)
     SET(HPL2_VITA_FORWARD_SPOT_SHADOWS_DEFAULT ON)
@@ -93,7 +96,6 @@ SET(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS_ENABLED OFF)
 IF(VITA AND HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
     SET(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS_ENABLED ON)
 ENDIF()
-
 if(WIN32 OR ANDROID OR VITA)
     set(HPL2_BUILD_LEGACY_DEPENDENCIES_DEFAULT ON)
 else()
@@ -224,6 +226,7 @@ SET(HPL2_DEFINES
     PUBLIC $<$<BOOL:${HPL2_ENABLE_UPDATE_TIMING}>:HPL2_ENABLE_UPDATE_TIMING>
     PUBLIC $<$<BOOL:${VITA}>:HPL2_VITA=1>
     PUBLIC $<$<BOOL:${HPL2_VITA_DEBUG_DIAGNOSTICS}>:HPL2_VITA_DEBUG_DIAGNOSTICS=1>
+    PUBLIC $<$<BOOL:${HPL2_VITA_RUNTIME_SHADER_COMPILER}>:HPL2_VITA_RUNTIME_SHADER_COMPILER=1>
     PUBLIC $<$<BOOL:${HPL2_VITA_FORWARD_SPOT_SHADOWS_ENABLED}>:HPL2_VITA_FORWARD_SPOT_SHADOWS=1>
     PUBLIC $<$<BOOL:${HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS_ENABLED}>:HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS=1>
     PUBLIC $<$<BOOL:${ANDROID}>:HPL2_VULKAN_ONLY>
@@ -241,12 +244,6 @@ set(HPL2_INCLUDES
     PUBLIC ${HPL2_SDL2_INCLUDE_DIRS}
     PUBLIC ../dependencies/include
 )
-IF(VITA AND HPL2_VITAGL_INCLUDE_DIR)
-    # Prefer the header from the pinned project-local vitaGL build over the
-    # independently packaged SDK header.
-    LIST(PREPEND HPL2_INCLUDES PUBLIC "${HPL2_VITAGL_INCLUDE_DIR}")
-ENDIF()
-
 IF(LINUX)
     add_library(binreloc STATIC ../dependencies/sources/binreloc/binreloc.c)
     set_target_properties(binreloc PROPERTIES COMPILE_DEFINITIONS "ENABLE_BINRELOC")
@@ -364,6 +361,26 @@ IF(ANDROID)
     )
 ENDIF()
 
+IF(VITA)
+    # Vita uses GXM directly. Keep SDL for platform lifecycle, input and
+    # resources, but exclude the desktop OpenGL renderer graph.
+    LIST(REMOVE_ITEM impl_sources
+        sources/impl/FrameBufferGL.cpp
+        sources/impl/GLSLFragmentProgram.cpp
+        sources/impl/GLSLProgram.cpp
+        sources/impl/GLSLShader.cpp
+        sources/impl/GLSLVertexProgram.cpp
+        sources/impl/LowLevelGraphicsSDL.cpp
+        sources/impl/OcclusionQueryOGL.cpp
+        sources/impl/SDLFragmentProgram.cpp
+        sources/impl/SDLTexture.cpp
+        sources/impl/SDLVertexProgram.cpp
+        sources/impl/VertexBufferOGL_Array.cpp
+        sources/impl/VertexBufferOGL_VBO.cpp
+        sources/impl/VertexBufferOpenGL.cpp
+    )
+ENDIF()
+
 IF(HPL2_ENABLE_VULKAN)
     FIND_PACKAGE(Vulkan 1.3 REQUIRED)
     IF(WIN32 OR ANDROID OR HPL2_TARGET_AARCH64)
@@ -432,9 +449,23 @@ ELSEIF(ANDROID)
     )
 ELSEIF(VITA)
     LIST(APPEND impl_sources
+		sources/impl/DepthStencilBufferVitaGxm.cpp
+		sources/impl/FrameBufferVitaGxm.cpp
+		sources/impl/GpuProgramVitaGxm.cpp
+		sources/impl/GpuShaderVitaGxm.cpp
+        sources/impl/LowLevelGraphicsVitaGxm.cpp
         sources/impl/PlatformUnix.cpp
         sources/impl/PlatformSDL.cpp
+		sources/impl/TextureVitaGxm.cpp
+        sources/impl/VertexBufferVitaGxm.cpp
+        sources/impl/VitaGxmContext.cpp
+		sources/impl/VitaGxmForwardShaderSources.cpp
     )
+    IF(HPL2_VITA_RUNTIME_SHADER_COMPILER)
+        LIST(APPEND impl_sources
+            sources/impl/VitaShaderCompilerModule.cpp
+        )
+    ENDIF()
 ELSEIF(WIN32)
     LIST(APPEND impl_sources
         sources/impl/PlatformWin32.cpp
@@ -766,19 +797,7 @@ target_link_libraries(HPL2
 )
 
 IF(VITA)
-    IF(NOT HPL2_VITAGL_LINK_TARGET)
-        MESSAGE(FATAL_ERROR
-            "Vita builds require the pinned FFP-enabled hpl2_vitagl_ffp target")
-    ENDIF()
-    IF(NOT HPL2_VITASHARK_LINK_TARGET)
-        MESSAGE(FATAL_ERROR
-            "Vita builds require the pinned extension-free hpl2_vitashark target")
-    ENDIF()
     TARGET_LINK_LIBRARIES(HPL2
-        ${HPL2_VITAGL_LINK_TARGET}
-        ${HPL2_VITASHARK_LINK_TARGET}
-        mathneon
-        SceShaccCg_stub
         SceKernelDmacMgr_stub
         SceGxm_stub
         SceDisplay_stub
@@ -787,6 +806,16 @@ IF(VITA)
         SceAppUtil_stub
         SceCommonDialog_stub
     )
+    IF(HPL2_VITA_RUNTIME_SHADER_COMPILER)
+        IF(NOT HPL2_VITASHARK_LINK_TARGET)
+            MESSAGE(FATAL_ERROR
+                "The Vita runtime shader compiler requires the pinned extension-free hpl2_vitashark target")
+        ENDIF()
+        TARGET_LINK_LIBRARIES(HPL2
+            ${HPL2_VITASHARK_LINK_TARGET}
+            SceShaccCg_stub
+        )
+    ENDIF()
 ENDIF()
 
 IF(HPL2_ENABLE_VULKAN)
@@ -879,16 +908,225 @@ AddStandaloneTestTarget(AndroidLeanInputTest
 AddStandaloneTestTarget(MapCacheCompressionTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/MapCacheCompressionTest.cpp
 )
-AddStandaloneTestTarget(VitaGLSLCompatTest
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGLSLCompatTest.cpp
-)
-add_test(NAME VitaGLSLCompatTest COMMAND VitaGLSLCompatTest)
 AddStandaloneTestTarget(VitaForwardShadowPolicyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaForwardShadowPolicyTest.cpp
 )
-target_compile_definitions(VitaForwardShadowPolicyTest PRIVATE
-    HPL2_VITA_FORWARD_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/graphics/RendererVitaForward.cpp")
 add_test(NAME VitaForwardShadowPolicyTest COMMAND VitaForwardShadowPolicyTest)
+AddStandaloneTestTarget(VitaForwardGoboPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaForwardGoboPolicyTest.cpp
+)
+target_compile_definitions(VitaForwardGoboPolicyTest PRIVATE
+    HPL2_LIGHT_SPOT_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/scene/LightSpot.cpp")
+set_target_properties(VitaForwardGoboPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaForwardGoboPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaForwardGoboPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaForwardGoboPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaForwardGoboPolicyTest COMMAND VitaForwardGoboPolicyTest)
+AddStandaloneTestTarget(VitaForwardLightSlotPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaForwardLightSlotPolicyTest.cpp
+)
+set_target_properties(VitaForwardLightSlotPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaForwardLightSlotPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaForwardLightSlotPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaForwardLightSlotPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaForwardLightSlotPolicyTest
+    COMMAND VitaForwardLightSlotPolicyTest)
+AddStandaloneTestTarget(VitaForwardFalloffPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaForwardFalloffPolicyTest.cpp
+)
+target_compile_definitions(VitaForwardFalloffPolicyTest PRIVATE
+    HPL2_LIGHT_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/scene/Light.cpp"
+    HPL2_LIGHT_SPOT_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/scene/LightSpot.cpp"
+    HPL2_ENGINE_FILE_LOADING_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/resources/EngineFileLoading.cpp"
+    HPL2_VITA_FORWARD_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/graphics/RendererVitaForward.cpp")
+set_target_properties(VitaForwardFalloffPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaForwardFalloffPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaForwardFalloffPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaForwardFalloffPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaForwardFalloffPolicyTest
+    COMMAND VitaForwardFalloffPolicyTest)
+AddStandaloneTestTarget(VitaForwardPostPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaForwardPostPolicyTest.cpp
+)
+target_compile_definitions(VitaForwardPostPolicyTest PRIVATE
+    HPL2_VITA_FORWARD_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/graphics/RendererVitaForward.cpp")
+set_target_properties(VitaForwardPostPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaForwardPostPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaForwardPostPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaForwardPostPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaForwardPostPolicyTest COMMAND VitaForwardPostPolicyTest)
+AddStandaloneTestTarget(VitaGxmPipelineKeyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmPipelineKeyTest.cpp
+)
+add_test(NAME VitaGxmPipelineKeyTest COMMAND VitaGxmPipelineKeyTest)
+AddStandaloneTestTarget(VitaGxmResourcePolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmResourcePolicyTest.cpp
+)
+add_test(NAME VitaGxmResourcePolicyTest COMMAND VitaGxmResourcePolicyTest)
+AddStandaloneTestTarget(VitaGxmTexturePolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmTexturePolicyTest.cpp
+)
+add_test(NAME VitaGxmTexturePolicyTest COMMAND VitaGxmTexturePolicyTest)
+AddStandaloneTestTarget(VitaGxmTextureAnimationPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmTextureAnimationPolicyTest.cpp
+)
+target_compile_definitions(VitaGxmTextureAnimationPolicyTest PRIVATE
+    HPL2_VITA_GXM_TEXTURE_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/TextureVitaGxm.cpp")
+set_target_properties(VitaGxmTextureAnimationPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaGxmTextureAnimationPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaGxmTextureAnimationPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaGxmTextureAnimationPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaGxmTextureAnimationPolicyTest
+    COMMAND VitaGxmTextureAnimationPolicyTest)
+
+AddStandaloneTestTarget(VitaGxmCompressedTexturePolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmCompressedTexturePolicyTest.cpp
+)
+add_test(NAME VitaGxmCompressedTexturePolicyTest
+    COMMAND VitaGxmCompressedTexturePolicyTest)
+AddStandaloneTestTarget(VitaGxmMipSelectionPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmMipSelectionPolicyTest.cpp
+)
+add_test(NAME VitaGxmMipSelectionPolicyTest
+    COMMAND VitaGxmMipSelectionPolicyTest)
+AddStandaloneTestTarget(VitaGxmClipPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmClipPolicyTest.cpp
+)
+add_test(NAME VitaGxmClipPolicyTest COMMAND VitaGxmClipPolicyTest)
+AddStandaloneTestTarget(VitaGxmVertexLayoutPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmVertexLayoutPolicyTest.cpp
+)
+target_compile_definitions(VitaGxmVertexLayoutPolicyTest PRIVATE
+    HPL2_VITA_VERTEX_BUFFER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/VertexBufferVitaGxm.cpp")
+add_test(NAME VitaGxmVertexLayoutPolicyTest
+    COMMAND VitaGxmVertexLayoutPolicyTest)
+AddStandaloneTestTarget(VitaGxmPrimitivePolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmPrimitivePolicyTest.cpp
+)
+add_test(NAME VitaGxmPrimitivePolicyTest
+    COMMAND VitaGxmPrimitivePolicyTest)
+AddStandaloneTestTarget(VitaGxmForwardProgramPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmForwardProgramPolicyTest.cpp
+)
+target_compile_definitions(VitaGxmForwardProgramPolicyTest PRIVATE
+    HPL2_VITA_FORWARD_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/graphics/RendererVitaForward.cpp")
+set_target_properties(VitaGxmForwardProgramPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaGxmForwardProgramPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaGxmForwardProgramPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaGxmForwardProgramPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaGxmForwardProgramPolicyTest
+    COMMAND VitaGxmForwardProgramPolicyTest)
+AddStandaloneTestTarget(VitaGxmForwardShaderSourcesTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmForwardShaderSourcesTest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/VitaGxmForwardShaderSources.cpp
+)
+set_target_properties(VitaGxmForwardShaderSourcesTest PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaGxmForwardShaderSourcesTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaGxmForwardShaderSourcesTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaGxmForwardShaderSourcesTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaGxmForwardShaderSourcesTest
+    COMMAND VitaGxmForwardShaderSourcesTest)
+AddStandaloneTestTarget(VitaGxmShaderCompilePolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmShaderCompilePolicyTest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/VitaGxmForwardShaderSources.cpp
+)
+set_target_properties(VitaGxmShaderCompilePolicyTest PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaGxmShaderCompilePolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaGxmShaderCompilePolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaGxmShaderCompilePolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaGxmShaderCompilePolicyTest
+    COMMAND VitaGxmShaderCompilePolicyTest)
+AddStandaloneTestTarget(VitaGxmShaderCachePolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmShaderCachePolicyTest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/VitaGxmForwardShaderSources.cpp
+)
+set_target_properties(VitaGxmShaderCachePolicyTest PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaGxmShaderCachePolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaGxmShaderCachePolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaGxmShaderCachePolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaGxmShaderCachePolicyTest
+    COMMAND VitaGxmShaderCachePolicyTest)
 IF(UNIX AND NOT VITA AND NOT ANDROID)
     AddStandaloneTestTarget(VitaStartupPolicyTest
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaStartupPolicyTest.cpp

@@ -213,13 +213,9 @@ namespace hpl {
 		}
 		else if(mType == eTextureType_3D)
 		{
-#ifdef HPL2_VITA
-			Warning("Ignoring a 3D texture update on Vita; vitaGL has no 3D texture API.\n");
-#else
 			glTexSubImage3D(GLTarget,alLevel,avOffset.x,avOffset.y,avOffset.z, 
 							avSize.x,avSize.y,avSize.z,
 							GLFormat,GL_UNSIGNED_BYTE,apData);
-#endif
 		}
 
 		glDisable(GLTarget);
@@ -762,24 +758,8 @@ namespace hpl {
 				pResizeData = hplNewArray(unsigned char, lResizeDataSize);
 
 				
-#ifdef HPL2_VITA
-				// GLU is not available in VitaSDK.  A nearest-neighbour shrink is
-				// sufficient for the one-time texture-quality downscale during load.
-				for(int y = 0; y < vNewSize.y; ++y)
-				{
-					const int srcY = y * mvSize.y / vNewSize.y;
-					for(int x = 0; x < vNewSize.x; ++x)
-					{
-						const int srcX = x * mvSize.x / vNewSize.x;
-						memcpy(pResizeData + (y * vNewSize.x + x) * lChannels,
-							apBitmapImage->mpData + (srcY * mvSize.x + srcX) * lChannels,
-							lChannels);
-					}
-				}
-#else
 				gluScaleImage(	GLFormat,mvSize.x, mvSize.y, GL_UNSIGNED_BYTE, apBitmapImage->mpData,
 								vNewSize.x, vNewSize.y,GL_UNSIGNED_BYTE,pResizeData);
-#endif
 
 				mvSize = vNewSize;
 			}
@@ -885,13 +865,6 @@ namespace hpl {
 		}
 		else if(PixelFormatIsCompressed(aPixelFormat)==false)
 		{
-#ifdef HPL2_VITA
-			if(mType == eTextureType_1D || mType == eTextureType_2D ||
-				mType == eTextureType_CubeMap)
-				glGenerateMipmapEXT(aGLTarget);
-			else
-				mbUseMipMaps = false;
-#else
 			if(mType == eTextureType_1D)
 			{
 				gluBuild1DMipmaps(	aGLTarget,GLInternalFormat,avSize.x,
@@ -906,7 +879,6 @@ namespace hpl {
 									GLFormat, GL_UNSIGNED_BYTE, 
 									apData);
 			}
-#endif
 			
 
 			//Calculate memory taken by mipmaps
@@ -938,16 +910,6 @@ namespace hpl {
 		GLenum GLFormat = PixelFormatToGLFormat(aPixelFormat);
 		GLenum GLInternalFormat = PixelFormatToGLInternalFormat(aPixelFormat);
 
-#ifdef HPL2_VITA
-		if(mType == eTextureType_3D)
-		{
-			Error("Texture '%s' requires a 3D texture, which vitaGL does not expose.\n",
-				msName.c_str());
-			return false;
-		}
-#endif
-		
-
 		//Clear gl errors.
 		while(glGetError()!=GL_NO_ERROR);
 
@@ -962,15 +924,10 @@ namespace hpl {
 
 			if(mType == eTextureType_1D)
 			{
-#ifdef HPL2_VITA
-				Error("Compressed 1D textures are not supported by vitaGL.\n");
-				return false;
-#else
 				glCompressedTexImage1DARB(	GLTarget, alLevel, 
 					GLCompressionFormat, 
 					avSize.x,
 					0, alDataSize, apData);
-#endif
 			}
 			else if(mType == eTextureType_2D || mType == eTextureType_CubeMap)
 			{
@@ -983,12 +940,10 @@ namespace hpl {
 			}
 			else if(mType == eTextureType_3D)
 			{
-#ifndef HPL2_VITA
 				glCompressedTexImage3DARB(	GLTarget, alLevel, 
 					GLCompressionFormat, 
 					avSize.x, avSize.y,avSize.z,
 					0, alDataSize, apData);
-#endif
 			}
 		}
 		/////////////////////////////////////////
@@ -1014,21 +969,11 @@ namespace hpl {
 			}
 			else if(mType == eTextureType_3D)
 			{
-#ifndef HPL2_VITA
 				glTexImage3D(	GLTarget, alLevel, 
 					GLInternalFormat, avSize.x, avSize.y,avSize.z,
 					0, GLFormat, glType, apData);
-#endif
 			}
 		}
-
-#ifdef HPL2_VITA
-		// vitaGL's texture allocators can leave the texture slot without backing
-		// storage when every GPU-visible pool is exhausted without setting a GL
-		// error. Do not report a usable HPL texture in that state.
-		if(vglGetTexDataPointer(GLTarget) == NULL)
-			return false;
-#endif
 
 		//Check if something went wrong
 		if(glGetError()!=GL_NO_ERROR) return false;

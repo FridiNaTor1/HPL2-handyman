@@ -10,6 +10,7 @@ executable=$1
 package_dir=$2
 mingw_root=${MINGW_ROOT:-/usr/x86_64-w64-mingw32/sys-root/mingw}
 objdump=${MINGW_OBJDUMP:-x86_64-w64-mingw32-objdump}
+strip=${MINGW_STRIP:-x86_64-w64-mingw32-strip}
 
 if [[ ! -f ${executable} ]]; then
     printf 'Windows executable not found: %s\n' "${executable}" >&2
@@ -30,6 +31,7 @@ cmake -E copy_if_different "${executable}" "${package_dir}/Amnesia.exe"
 declare -A visited=()
 declare -a queue=("${package_dir}/Amnesia.exe")
 declare -a bundled=()
+declare -a package_pe_files=("${package_dir}/Amnesia.exe")
 
 is_windows_system_dll()
 {
@@ -74,8 +76,29 @@ while (( ${#queue[@]} > 0 )); do
         destination="${package_dir}/$(basename -- "${dll_path}")"
         cmake -E copy_if_different "${dll_path}" "${destination}"
         bundled+=("$(basename -- "${destination}")")
+        package_pe_files+=("${destination}")
         queue+=("${destination}")
     done < <("${objdump}" -p "${current}" | sed -n 's/^[[:space:]]*DLL Name: //p')
+done
+
+if ! command -v "${strip}" >/dev/null 2>&1; then
+    printf 'MinGW strip tool was not found: %s\n' "${strip}" >&2
+    exit 1
+fi
+
+# Validate the complete closure before changing any package binary. The build
+# tree and MinGW sysroot retain their symbols; only release-package copies are
+# stripped.
+for pe_file in "${package_pe_files[@]}"; do
+    if ! file "${pe_file}" | grep -q 'PE32+.*x86-64'; then
+        printf 'Refusing to package a non-x64 Windows runtime: %s\n' \
+            "${pe_file}" >&2
+        file "${pe_file}" >&2
+        exit 1
+    fi
+done
+for pe_file in "${package_pe_files[@]}"; do
+    "${strip}" --strip-unneeded "${pe_file}"
 done
 
 {

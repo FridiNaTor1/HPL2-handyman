@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(Lux)
 
+# Register the standalone engine/game policy tests from this top-level build.
+# Platform wrappers set BUILD_TESTING=OFF before including this project, so
+# Vita and Android release packages do not gain host-only test targets.
+include(CTest)
+
 if(WIN32)
     add_compile_definitions(WIN32 _WINDOWS NOMINMAX)
     set(HPL2_BUILD_LAUNCHER_DEFAULT OFF)

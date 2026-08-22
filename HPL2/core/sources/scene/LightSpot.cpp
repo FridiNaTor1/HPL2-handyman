@@ -32,6 +32,9 @@
 #include "engine/Engine.h"
 
 #include "system/String.h"
+#if defined(HPL2_VITA)
+#include "system/LowLevelSystem.h"
+#endif
 
 namespace hpl {
 	
@@ -76,9 +79,10 @@ namespace hpl {
 		m_mtxProjection = cMatrixf::Identity;
 
 		#if defined(HPL2_VITA)
-		// RendererVitaForward uses analytic cone attenuation; its shader does not
-		// consume the desktop renderer's 1D spotlight falloff texture.
+		// Retain the authored spotlight ramp as a compact mode without creating a
+		// 1D texture on native GXM.
 		mpSpotFalloffMap = NULL;
+		mVitaSpotFalloffMode = eVitaForwardFalloffMode_Core;
 		#else
 		mpSpotFalloffMap = mpTextureManager->Create1D("core_falloff_linear",false);
 		if(mpSpotFalloffMap)
@@ -228,6 +232,17 @@ namespace hpl {
 		}
 	}
 
+#if defined(HPL2_VITA)
+	void cLightSpot::SetVitaSpotFalloffMapName(const tString& asMapName)
+	{
+		mVitaSpotFalloffMode =
+			VitaForwardClassifyFalloffMap(asMapName.c_str());
+		if(!VitaForwardFalloffMapIsKnown(asMapName.c_str()))
+			Warning("Vita forward: unknown spotlight falloff map '%s'; using "
+				"the core texture-free curve.\n", asMapName.c_str());
+	}
+#endif
+
 	//-----------------------------------------------------------------------
 
 
@@ -274,8 +289,6 @@ namespace hpl {
         if(animMode != eTextureAnimMode_None)
 		{
 			pTex = mpTextureManager->CreateAnim(sTexture,true,eTextureType_2D);
-			pTex->SetAnimMode(animMode);
-			pTex->SetFrameTime(fFrameTime);
 		}
 		else
 		{
@@ -285,6 +298,11 @@ namespace hpl {
 		
 		if(pTex)
 		{
+			if(animMode != eTextureAnimMode_None)
+			{
+				pTex->SetAnimMode(animMode);
+				pTex->SetFrameTime(fFrameTime);
+			}
 			SetGoboTexture(pTex);
 		}
 

@@ -82,7 +82,11 @@ namespace hpl {
 
 		void SetNeedReorganisation();
 
-		void UpdateBeforeDraw();
+		/** Uploads pending atlas pixels before a subimage updates its UVs.
+		 * False keeps the previous UV mapping paired with the previous GPU atlas
+		 * when a backend cannot commit the new immutable snapshot yet.
+		 */
+		bool UpdateBeforeDraw();
 		
 		void Reorganize();
 		bool FlushToTexture();

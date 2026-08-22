@@ -24,7 +24,32 @@
 #include "system/String.h"
 #include "graphics/LowLevelGraphics.h"
 
+#include <limits>
+
 namespace hpl {
+
+	namespace {
+
+		bool SelectDevilSubImage(unsigned int alImageId, bool abCubeMap, int alImage, int alMipMap)
+		{
+			ilBindImage(alImageId);
+
+			// DDS cubemap sides live in DevIL's face chain, not its image chain.
+			// Rebinding for every selection is required because the Active calls walk
+			// from the currently selected sub-image.
+			if(abCubeMap)
+			{
+				if(ilActiveFace((ILuint)alImage) == IL_FALSE) return false;
+			}
+			else
+			{
+				if(ilActiveImage((ILuint)alImage) == IL_FALSE) return false;
+			}
+
+			return ilActiveMipmap((ILuint)alMipMap) != IL_FALSE;
+		}
+
+	}
 
 	//////////////////////////////////////////////////////////////////////////
 	// CONSTRUCTORS
@@ -71,15 +96,56 @@ namespace hpl {
 			return NULL;
 		}
 
-		cBitmap *pBitmap = hplNew(cBitmap, () );
-
 		////////////////////////////////////////
 		//Get main image properties
-		int lNumOfImages = ilGetInteger(IL_NUM_IMAGES) + 1; //Returns number of images - 1, so need to add 1
-		int lNumOfMipMaps = ilGetInteger(IL_NUM_MIPMAPS) + 1; //We count first image as mimap too, so add 1
+		const int lNumOfExtraImages = ilGetInteger(IL_NUM_IMAGES);
+		const int lNumOfExtraMipMaps = ilGetInteger(IL_NUM_MIPMAPS);
 		int lCubeFlags = ilGetInteger(IL_IMAGE_CUBEFLAGS);
+		const bool bIsCubeMap = lCubeFlags != 0;
+		if(lNumOfExtraImages < 0 || lNumOfExtraMipMaps < 0 ||
+			lNumOfExtraImages == std::numeric_limits<int>::max() ||
+			lNumOfExtraMipMaps == std::numeric_limits<int>::max())
+		{
+			Error("Could not load DDS '%s': invalid image or mipmap count.\n",
+				cString::To8Char(asFile).c_str());
+			ilDeleteImages(1,&lImageId);
+			return NULL;
+		}
 
-		if(lCubeFlags != 0) lNumOfImages = 6;
+		int lNumOfImages = lNumOfExtraImages + 1; // DevIL excludes the base image.
+		const int lNumOfMipMaps = lNumOfExtraMipMaps + 1; // The base level is mipmap zero.
+
+		if(bIsCubeMap)
+		{
+			// Like images and mipmaps, IL_NUM_FACES excludes the base face.
+			const int lNumOfExtraFaces = ilGetInteger(IL_NUM_FACES);
+			if(lNumOfExtraFaces < 0 || lNumOfExtraFaces == std::numeric_limits<int>::max())
+			{
+				Error("Could not load DDS '%s': invalid cubemap face count.\n",
+					cString::To8Char(asFile).c_str());
+				ilDeleteImages(1,&lImageId);
+				return NULL;
+			}
+
+			lNumOfImages = lNumOfExtraFaces + 1;
+			if(lNumOfImages != 6)
+			{
+				Error("Could not load DDS '%s': cubemap has %d faces instead of 6.\n",
+					cString::To8Char(asFile).c_str(), lNumOfImages);
+				ilDeleteImages(1,&lImageId);
+				return NULL;
+			}
+		}
+
+		if(lNumOfImages <= 0 || lNumOfMipMaps <= 0)
+		{
+			Error("Could not load DDS '%s': invalid image or mipmap count.\n",
+				cString::To8Char(asFile).c_str());
+			ilDeleteImages(1,&lImageId);
+			return NULL;
+		}
+
+		cBitmap *pBitmap = hplNew(cBitmap, () );
 
 		//No need to setup if only one image and mipmap, data is already setup for that.
 		if(lNumOfImages > 1 || lNumOfMipMaps > 1)
@@ -92,6 +158,14 @@ namespace hpl {
 		vSize.x = ilGetInteger(IL_IMAGE_WIDTH);
 		vSize.y = ilGetInteger(IL_IMAGE_HEIGHT);
 		vSize.z = ilGetInteger(IL_IMAGE_DEPTH);
+		if(vSize.x <= 0 || vSize.y <= 0 || vSize.z <= 0)
+		{
+			Error("Could not load DDS '%s': invalid image dimensions %dx%dx%d.\n",
+				cString::To8Char(asFile).c_str(), vSize.x, vSize.y, vSize.z);
+			hplDelete(pBitmap);
+			ilDeleteImages(1,&lImageId);
+			return NULL;
+		}
 		pBitmap->SetSize(vSize);
 
 		//Det properties on the pixel data
@@ -112,6 +186,15 @@ namespace hpl {
 			(aFlags & eBitmapLoadFlag_ForceNoCompression)==0 )
 		{
 			ePixelFormat compressedPixelFormat = GetPixelFormatFromILDXT(lDXTFormat);
+			if(compressedPixelFormat == ePixelFormat_Unknown)
+			{
+				Error("Could not load DDS '%s': unsupported DXTC format %d.\n",
+					cString::To8Char(asFile).c_str(), lDXTFormat);
+				hplDelete(pBitmap);
+				ilDeleteImages(1,&lImageId);
+				return NULL;
+			}
+
 			pBitmap->SetBytesPerPixel(lBytesPerPixel);
 			pBitmap->SetIsCompressed(true);
 			pBitmap->SetPixelFormat(compressedPixelFormat);
@@ -119,20 +202,42 @@ namespace hpl {
 			for(int image=0; image< lNumOfImages; ++image)
 			for(int mip=0; mip< lNumOfMipMaps; ++mip)
 			{
-				if(lNumOfImages > 1 || lNumOfMipMaps > 1)
+				if(SelectDevilSubImage(lImageId, bIsCubeMap, image, mip) == false)
 				{
-					ilBindImage(lImageId); // For some reason this is needed....
-					if(lNumOfImages > 1)	ilActiveImage(image);
-					if(lNumOfMipMaps > 1)	ilActiveMipmap(mip);
+					Error("Could not load DDS '%s': could not select image %d, mipmap %d.\n",
+						cString::To8Char(asFile).c_str(), image, mip);
+					hplDelete(pBitmap);
+					ilDeleteImages(1,&lImageId);
+					return NULL;
 				}
 
 				cBitmapData *pImage = pBitmap->GetData(image,mip);
 
-				int lSize = ilGetDXTCData(NULL, 0, lDXTFormat);
-				pImage->mlSize = lSize;
-				pImage->mpData = hplNewArray(unsigned char,lSize);
+				const ILuint lSize = ilGetDXTCData(NULL, 0, lDXTFormat);
+				if(lSize == 0 || lSize > (ILuint)std::numeric_limits<int>::max())
+				{
+					Error("Could not load DDS '%s': invalid DXTC data size for image %d, mipmap %d.\n",
+						cString::To8Char(asFile).c_str(), image, mip);
+					hplDelete(pBitmap);
+					ilDeleteImages(1,&lImageId);
+					return NULL;
+				}
 
-				ilGetDXTCData(pImage->mpData, lSize, lDXTFormat);
+				unsigned char *pData = hplNewArray(unsigned char,lSize);
+				const ILuint lCopiedSize = ilGetDXTCData(pData, lSize, lDXTFormat);
+				if(lCopiedSize != lSize)
+				{
+					Error("Could not load DDS '%s': DXTC data for image %d, mipmap %d was short (%u of %u bytes).\n",
+						cString::To8Char(asFile).c_str(), image, mip,
+						(unsigned int)lCopiedSize, (unsigned int)lSize);
+					hplDeleteArray(pData);
+					hplDelete(pBitmap);
+					ilDeleteImages(1,&lImageId);
+					return NULL;
+				}
+
+				pImage->mlSize = (int)lSize;
+				pImage->mpData = pData;
 
 				//int format = ilGetInteger( IL_DXTC_DATA_FORMAT );
 				//Log("  %d bounds: %dx%d size: %d\n",mip,ilGetInteger(IL_IMAGE_WIDTH),ilGetInteger(IL_IMAGE_HEIGHT),lSize);
@@ -150,16 +255,27 @@ namespace hpl {
 			for(int image=0; image< lNumOfImages; ++image)
 			for(int mip=0; mip< lNumOfMipMaps; ++mip)
 			{
-				if(lNumOfImages > 1 || lNumOfMipMaps > 1)
+				if(SelectDevilSubImage(lImageId, bIsCubeMap, image, mip) == false)
 				{
-					ilBindImage(lImageId); // For some reason this is needed....
-					if(lNumOfImages > 1)	ilActiveImage(image);
-					if(lNumOfMipMaps > 1)	ilActiveMipmap(mip);
+					Error("Could not load DDS '%s': could not select image %d, mipmap %d.\n",
+						cString::To8Char(asFile).c_str(), image, mip);
+					hplDelete(pBitmap);
+					ilDeleteImages(1,&lImageId);
+					return NULL;
 				}
 
 				cBitmapData *pImage = pBitmap->GetData(image,mip);
 				int lSize = ilGetInteger(IL_IMAGE_SIZE_OF_DATA);
-				pImage->SetData(ilGetData(), lSize);
+				const unsigned char *pData = ilGetData();
+				if(lSize <= 0 || pData == NULL)
+				{
+					Error("Could not load DDS '%s': invalid pixel data for image %d, mipmap %d.\n",
+						cString::To8Char(asFile).c_str(), image, mip);
+					hplDelete(pBitmap);
+					ilDeleteImages(1,&lImageId);
+					return NULL;
+				}
+				pImage->SetData(pData, lSize);
 			}
 		}
 	
@@ -182,7 +298,8 @@ namespace hpl {
 	{
 		switch(alDxtFormat)
 		{
-		case IL_DXT1:	return ePixelFormat_DXT1;
+		case IL_DXT1:
+		case IL_DXT1A:	return ePixelFormat_DXT1;
 		case IL_DXT3:	return ePixelFormat_DXT3;
 		case IL_DXT5:	return ePixelFormat_DXT5;
 		}

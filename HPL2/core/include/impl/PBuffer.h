@@ -20,11 +20,7 @@
 #ifndef HPL_P_BUFFER_H
 #define HPL_P_BUFFER_H
 
-#ifdef HPL2_VITA
-#include "impl/VitaGLCompat.h"
-#else
 #include <GL/glew.h>
-#endif
 #ifdef WIN32
 #include <GL/wglew.h>
 #endif

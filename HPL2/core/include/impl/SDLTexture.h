@@ -23,9 +23,7 @@
 #include "graphics/Texture.h"
 #include "impl/LowLevelGraphicsSDL.h"
 
-#ifdef HPL2_VITA
-#include "impl/VitaGLCompat.h"
-#elif defined(__APPLE__)&&defined(__MACH__)
+#if defined(__APPLE__)&&defined(__MACH__)
 #include <GL/glew.h>
 #include <OpenGL/glu.h>
 #else

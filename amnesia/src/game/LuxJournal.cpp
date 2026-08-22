@@ -339,6 +339,13 @@ cLuxJournal::cLuxJournal() : iLuxUpdateable("LuxJournal")
 
 	mpFontDefault = NULL;
 	mpFontMenu = NULL;
+	mpScreenTexture = NULL;
+	mpScreenGfx = NULL;
+	mpScreenBgTexture = NULL;
+	mpScreenBgGfx = NULL;
+#if defined(HPL2_VITA)
+	mbBackgroundCapturePending = false;
+#endif
 
 #if defined(__ANDROID__)
 	mpTouchCloseButton = NULL;
@@ -411,6 +418,9 @@ void cLuxJournal::Reset()
 
 	mbForceInstantExit = false;
 	mbOpenedFromInventory = false;
+#if defined(HPL2_VITA)
+	mbBackgroundCapturePending = false;
+#endif
 
 	mlLastReadTextEntry = -1;
 	mlLastReadTextType = -1;
@@ -593,6 +603,9 @@ void cLuxJournal::OnEnterContainer(const tString& asOldContainer)
 
 void cLuxJournal::OnLeaveContainer(const tString& asNewContainer)
 {
+#if defined(HPL2_VITA)
+	mbBackgroundCapturePending = false;
+#endif
 	///////////////////////////
 	//Pause voices and turn down volume on world sounds
 	if(mbOpenedFromInventory == false)
@@ -621,6 +634,9 @@ void cLuxJournal::OnLeaveContainer(const tString& asNewContainer)
 
 void cLuxJournal::OnDraw(float afFrameTime)
 {
+#if defined(HPL2_VITA)
+	CapturePendingBackground();
+#endif
 	////////////////////////
 	//Draw background
 #if defined(HPL2_VITA)
@@ -2042,8 +2058,29 @@ void cLuxJournal::CreateOpenNoteGui()
 
 void cLuxJournal::CreateBackground()
 {
+#if defined(HPL2_VITA)
+	mbBackgroundCapturePending = true;
+#else
 	CreateScreenTextures();
 	RenderBackgroundImage();
+#endif
+}
+
+void cLuxJournal::OnPostBufferSwap()
+{
+#if defined(HPL2_VITA)
+	CapturePendingBackground();
+#endif
+}
+
+void cLuxJournal::CapturePendingBackground()
+{
+#if defined(HPL2_VITA)
+	if(!mbBackgroundCapturePending || !mbActive) return;
+	mbBackgroundCapturePending = false;
+	CreateScreenTextures();
+	RenderBackgroundImage();
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -2090,13 +2127,10 @@ void cLuxJournal::RenderBackgroundImage()
 	iLowLevelGraphics *pLowGfx = mpGraphics->GetLowLevel();
 
 #if defined(HPL2_VITA)
-	// Capture the world without HUD, then restore the regular background render.
-	gpBase->mpHelpFuncs->RenderBackgroundScreen(false);
-	if(mpScreenTexture)
-		pLowGfx->CopyFrameBufferToTexure(mpScreenTexture,0,pLowGfx->GetScreenSizeInt(),0);
-	gpBase->mpHelpFuncs->RenderBackgroundScreen(true);
-	pLowGfx->FlushRendering();
-	pLowGfx->WaitAndFinishRendering();
+	if(mpScreenTexture &&
+		!pLowGfx->CopyPresentedFrameBufferToTexture(mpScreenTexture, 0,
+			pLowGfx->GetScreenSizeInt(), 0))
+		Warning("Could not copy the Vita journal background; using black.\n");
 	return;
 #endif
 

@@ -23,12 +23,14 @@
 
 #include "impl/tinyXML/tinyxml.h"
 
+#include <dirent.h>
+
 #if defined(_WIN32)
 #include <direct.h>
 #include <io.h>
 #include <sys/stat.h>
+#include <windows.h>
 #else
-#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -906,14 +908,28 @@ namespace
 
 	bool RemoveTree(const std::string& asPath)
 	{
+#if defined(_WIN32)
+		const DWORD attributes = GetFileAttributesA(asPath.c_str());
+		if(attributes == INVALID_FILE_ATTRIBUTES)
+		{
+			const DWORD error = GetLastError();
+			return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+		}
+		// Never recurse through a junction or symbolic-link reparse point. Remove
+		// the link itself and leave its target outside the staging tree untouched.
+		if((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+		{
+			return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ?
+				RemoveDirectoryA(asPath.c_str()) != 0 :
+				DeleteFileA(asPath.c_str()) != 0;
+		}
+		if((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+			return DeleteFileA(asPath.c_str()) != 0;
+#else
 		cNativeStat statData;
 		if(!LStatPath(asPath, statData)) return errno == ENOENT;
 		if(!IsDirectoryMode(statData)) return std::remove(asPath.c_str()) == 0;
-#if defined(_WIN32)
-		// Windows is not a supported import target yet. Staging is empty on all
-		// failure paths reached before extraction there.
-		return _rmdir(asPath.c_str()) == 0;
-#else
+#endif
 		DIR* directory = opendir(asPath.c_str());
 		if(directory == NULL) return false;
 		bool ok = true;
@@ -926,6 +942,9 @@ namespace
 			if(!RemoveTree(JoinPath(asPath, name))) ok = false;
 		}
 		closedir(directory);
+#if defined(_WIN32)
+		return RemoveDirectoryA(asPath.c_str()) != 0 && ok;
+#else
 		return rmdir(asPath.c_str()) == 0 && ok;
 #endif
 	}
@@ -951,7 +970,6 @@ namespace
 
 	void CleanupStaleStagingFolders(const std::string& asInstallRoot)
 	{
-#if !defined(_WIN32)
 		DIR* directory = opendir(asInstallRoot.c_str());
 		if(directory == NULL) return;
 		const std::time_t now = std::time(NULL);
@@ -962,6 +980,13 @@ namespace
 			const std::string name(entry->d_name);
 			if(name.compare(0, 16, ".amnesia-import-") != 0) continue;
 			const std::string path = JoinPath(asInstallRoot, name);
+#if defined(_WIN32)
+			const DWORD attributes = GetFileAttributesA(path.c_str());
+			if(attributes == INVALID_FILE_ATTRIBUTES ||
+				(attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+				(attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+				continue;
+#endif
 			cNativeStat statData;
 			if(!LStatPath(path, statData) || !IsDirectoryMode(statData) ||
 				!HasStagingMarker(path)) continue;
@@ -972,9 +997,6 @@ namespace
 				RemoveTree(path);
 		}
 		closedir(directory);
-#else
-		(void)asInstallRoot;
-#endif
 	}
 
 	FILE* OpenOutputFile(const std::string& asPath, std::string& asError)
@@ -1470,7 +1492,16 @@ namespace
 		const std::string& asDestination, bool& abExists)
 	{
 		abExists = false;
-#if defined(__linux__)
+#if defined(_WIN32)
+		// Staging and destination share a parent, so this is a same-volume atomic
+		// rename. Omitting MOVEFILE_REPLACE_EXISTING preserves no-replace behavior.
+		if(MoveFileExA(asSource.c_str(), asDestination.c_str(),
+			MOVEFILE_WRITE_THROUGH) != 0) return true;
+		const DWORD error = GetLastError();
+		abExists = error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS ||
+			GetFileAttributesA(asDestination.c_str()) != INVALID_FILE_ATTRIBUTES;
+		return false;
+#elif defined(__linux__)
 #if defined(SYS_renameat2)
 #ifndef RENAME_NOREPLACE
 #define RENAME_NOREPLACE (1 << 0)
@@ -1488,7 +1519,7 @@ namespace
 		return false;
 #endif
 #else
-		// The importer is not exposed on these platforms. Fail closed rather
+		// The importer is not exposed on other platforms. Fail closed rather
 		// than using a check-then-rename sequence that could overwrite a raced
 		// destination.
 		(void)asSource;

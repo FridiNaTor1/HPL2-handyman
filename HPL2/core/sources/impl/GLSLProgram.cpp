@@ -61,11 +61,7 @@ namespace hpl{
 			cGLSLShader* pGLSLShader = static_cast<cGLSLShader*>(mpShader[i]);
 			if(pGLSLShader)
 			{
-#ifndef HPL2_VITA
-				// vitaGL has no detach entry point; deleting the program releases
-				// its shader references as required by its compatibility API.
 				glDetachShader(mlHandle,pGLSLShader->GetHandle());
-#endif
 			}
 		}
 		glDeleteProgram(mlHandle);
@@ -96,21 +92,6 @@ namespace hpl{
 
 		///////////////////////////////////////
 		//Link
-#ifdef HPL2_VITA
-		// The Vita forward shaders use explicit attributes.  Bind them before
-		// glLinkProgram so vitaGL and the vertex-buffer backends share a stable
-		// layout even when the shader compiler optimizes unused inputs away.
-		glBindAttribLocation(mlHandle, eHplVitaVertexAttribute_Position,
-			"aPosition");
-		glBindAttribLocation(mlHandle, eHplVitaVertexAttribute_Normal,
-			"aNormal");
-		glBindAttribLocation(mlHandle, eHplVitaVertexAttribute_Color,
-			"aColor");
-		glBindAttribLocation(mlHandle, eHplVitaVertexAttribute_Texture0,
-			"aTexCoord0");
-		glBindAttribLocation(mlHandle, eHplVitaVertexAttribute_Tangent,
-			"aTangent");
-#endif
 		glLinkProgram(mlHandle);
 
 		///////////////////////////////////////

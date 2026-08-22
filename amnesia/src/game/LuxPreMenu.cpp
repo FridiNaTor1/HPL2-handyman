@@ -83,8 +83,8 @@ cGuiGfxElement* cLuxPreMenuSection::CreateBackground(cGui* apGui, cTextureManage
 	else
 	{
 #ifdef HPL2_VITA
-		// vitaGL does not support rectangle textures. A real 2D texture also
-		// makes the GUI generate the normalized texture coordinates it needs.
+		// The native Vita backend uses 2D textures and normalized coordinates for
+		// GUI backgrounds instead of desktop rectangle textures.
 		iTexture* pTex = apTexMgr->Create2D(msBackgroundFile, false, eTextureType_2D);
 #else
 		iTexture* pTex = apTexMgr->Create2D(msBackgroundFile, false, eTextureType_Rect);

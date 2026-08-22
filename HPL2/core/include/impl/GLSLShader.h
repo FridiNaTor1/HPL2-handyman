@@ -21,11 +21,7 @@
 #define HPL_GLSL_SHADER_H
 
 //#include <windows.h>
-#ifdef HPL2_VITA
-#include "impl/VitaGLCompat.h"
-#else
 #include <GL/glew.h>
-#endif
 
 #include "system/SystemTypes.h"
 #include "math/MathTypes.h"

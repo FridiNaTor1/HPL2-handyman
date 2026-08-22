@@ -50,19 +50,6 @@
 
 #include "graphics/Bitmap.h"
 
-#if defined(HPL2_VITA)
-#include "impl/VitaStartupPolicy.h"
-#include <psp2/io/fcntl.h>
-#include <psp2/io/stat.h>
-#endif
-
-#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
-#include <malloc.h>
-#include <psp2/kernel/sysmem.h>
-
-extern "C" unsigned int _get_vita_heap_size(void);
-#endif
-
 #ifdef __APPLE__
 #include <OpenGL/OpenGL.h>
 #endif
@@ -82,226 +69,6 @@ extern "C" unsigned int _get_vita_heap_size(void);
 #endif
 
 namespace hpl {
-
-#if defined(HPL2_VITA)
-	enum eVitaShaderCompilerPreparation
-	{
-		eVitaShaderCompilerPreparation_Canonical,
-		eVitaShaderCompilerPreparation_PibExternal,
-		eVitaShaderCompilerPreparation_Installed,
-		eVitaShaderCompilerPreparation_Missing,
-		eVitaShaderCompilerPreparation_InspectionFailed,
-		eVitaShaderCompilerPreparation_InvalidCanonical,
-		eVitaShaderCompilerPreparation_InvalidInbox,
-		eVitaShaderCompilerPreparation_InstallFailed
-	};
-
-	static const char *gsVitaShaderCompilerCanonical =
-		"ur0:/data/libshacccg.suprx";
-	static const char *gsVitaShaderCompilerPibExternal =
-		"ur0:data/external/libshacccg.suprx";
-	static const char *gsVitaShaderCompilerInbox =
-		"ux0:data/Amnesia/libshacccg.suprx";
-	static const char *gsVitaShaderCompilerTemporary =
-		"ur0:/data/.amnesia-libshacccg.tmp";
-
-	static eVitaShaderCompilerFileStatus InspectVitaShaderCompilerFile(
-		const char *apPath, long long *apSize = NULL)
-	{
-		SceIoStat info = {};
-		const int statResult = sceIoGetstat(apPath, &info);
-		if(statResult < 0)
-			return IsVitaIoNotFoundResult(statResult)
-				? eVitaShaderCompilerFileStatus_Missing
-				: eVitaShaderCompilerFileStatus_Unreadable;
-		if(SCE_S_ISREG(info.st_mode) == 0 ||
-			!IsPlausibleVitaShaderCompilerSize((long long)info.st_size))
-			return eVitaShaderCompilerFileStatus_Invalid;
-
-		SceUID source = sceIoOpen(apPath, SCE_O_RDONLY, 0);
-		if(source < 0) return eVitaShaderCompilerFileStatus_Invalid;
-		unsigned char magic[4] = {};
-		const SceSSize readSize = sceIoRead(source, magic, sizeof(magic));
-		const int closeResult = sceIoClose(source);
-		if(readSize != (SceSSize)sizeof(magic) || closeResult < 0 ||
-			!HasVitaSelfMagic(magic, sizeof(magic)))
-			return eVitaShaderCompilerFileStatus_Invalid;
-
-		if(apSize != NULL) *apSize = (long long)info.st_size;
-		return eVitaShaderCompilerFileStatus_Valid;
-	}
-
-	/*
-	 * Copy only into an absent canonical path. The temporary lives on ur0 too,
-	 * so the final rename is atomic and a power loss cannot expose a partial
-	 * compiler module under vitaShaRK's standard filename.
-	 */
-	static bool InstallVitaShaderCompilerAtomically(const char *apSource)
-	{
-		long long expectedSize = 0;
-		if(InspectVitaShaderCompilerFile(apSource, &expectedSize) !=
-			eVitaShaderCompilerFileStatus_Valid)
-			return false;
-		if(InspectVitaShaderCompilerFile(gsVitaShaderCompilerCanonical) !=
-			eVitaShaderCompilerFileStatus_Missing)
-			return false;
-
-		// Ignore "already exists" for the parent, but never reuse a stale temp.
-		sceIoMkdir("ur0:/data", 0777);
-		sceIoRemove(gsVitaShaderCompilerTemporary);
-
-		SceUID source = sceIoOpen(apSource, SCE_O_RDONLY, 0);
-		if(source < 0) return false;
-		SceUID destination = sceIoOpen(gsVitaShaderCompilerTemporary,
-			SCE_O_WRONLY | SCE_O_CREAT | SCE_O_EXCL, 0666);
-		if(destination < 0)
-		{
-			sceIoClose(source);
-			return false;
-		}
-
-		const SceSize bufferSize = 32 * 1024;
-		unsigned char *buffer = (unsigned char*)malloc(bufferSize);
-		long long copiedSize = 0;
-		bool copySucceeded = buffer != NULL;
-		while(copySucceeded)
-		{
-			const SceSSize readSize = sceIoRead(source, buffer, bufferSize);
-			if(readSize < 0)
-			{
-				copySucceeded = false;
-				break;
-			}
-			if(readSize == 0) break;
-
-			SceSSize written = 0;
-			while(written < readSize)
-			{
-				const SceSSize writeSize = sceIoWrite(destination,
-					buffer + written, (SceSize)(readSize - written));
-				if(writeSize <= 0)
-				{
-					copySucceeded = false;
-					break;
-				}
-				written += writeSize;
-			}
-			copiedSize += written;
-		}
-		free(buffer);
-
-		if(copySucceeded && copiedSize == expectedSize &&
-			sceIoSyncByFd(destination, 0) < 0)
-			copySucceeded = false;
-		if(sceIoClose(source) < 0) copySucceeded = false;
-		if(sceIoClose(destination) < 0) copySucceeded = false;
-
-		long long temporarySize = 0;
-		if(!copySucceeded ||
-			InspectVitaShaderCompilerFile(gsVitaShaderCompilerTemporary,
-				&temporarySize) != eVitaShaderCompilerFileStatus_Valid ||
-			temporarySize != expectedSize ||
-			InspectVitaShaderCompilerFile(gsVitaShaderCompilerCanonical) !=
-				eVitaShaderCompilerFileStatus_Missing ||
-			sceIoRename(gsVitaShaderCompilerTemporary,
-				gsVitaShaderCompilerCanonical) < 0)
-		{
-			sceIoRemove(gsVitaShaderCompilerTemporary);
-			return false;
-		}
-
-		sceIoSync("ur0:", 0);
-		return InspectVitaShaderCompilerFile(gsVitaShaderCompilerCanonical) ==
-			eVitaShaderCompilerFileStatus_Valid;
-	}
-
-	static eVitaShaderCompilerPreparation PrepareVitaShaderCompiler()
-	{
-		const eVitaShaderCompilerFileStatus canonical =
-			InspectVitaShaderCompilerFile(gsVitaShaderCompilerCanonical);
-		const eVitaShaderCompilerFileStatus pibExternal =
-			InspectVitaShaderCompilerFile(gsVitaShaderCompilerPibExternal);
-		const eVitaShaderCompilerFileStatus inbox =
-			InspectVitaShaderCompilerFile(gsVitaShaderCompilerInbox);
-		switch(ChooseVitaShaderCompilerAction(canonical, pibExternal, inbox))
-		{
-		case eVitaShaderCompilerAction_UseCanonical:
-			return eVitaShaderCompilerPreparation_Canonical;
-		case eVitaShaderCompilerAction_UsePibExternal:
-			return eVitaShaderCompilerPreparation_PibExternal;
-		case eVitaShaderCompilerAction_InstallInbox:
-			return InstallVitaShaderCompilerAtomically(
-				gsVitaShaderCompilerInbox)
-				? eVitaShaderCompilerPreparation_Installed
-				: eVitaShaderCompilerPreparation_InstallFailed;
-		case eVitaShaderCompilerAction_InvalidCanonical:
-			return eVitaShaderCompilerPreparation_InvalidCanonical;
-		case eVitaShaderCompilerAction_InvalidInbox:
-			return eVitaShaderCompilerPreparation_InvalidInbox;
-		case eVitaShaderCompilerAction_InspectionFailed:
-			return eVitaShaderCompilerPreparation_InspectionFailed;
-		case eVitaShaderCompilerAction_Missing:
-		default:
-			return eVitaShaderCompilerPreparation_Missing;
-		}
-	}
-#endif
-
-#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
-	static bool gbVitaInitMemoryTelemetryLogged = false;
-
-	static void LogVitaSystemMemorySnapshot(const char *apPhase)
-	{
-		SceKernelFreeMemorySizeInfo freeMemory;
-		freeMemory.size = sizeof(freeMemory);
-		if(sceKernelGetFreeMemorySize(&freeMemory) == 0)
-		{
-			Log(" Vita memory %s vitaGL: system user=%u KiB, CDRAM=%u KiB, "
-				"phycont=%u KiB.\n", apPhase,
-				(unsigned int)(freeMemory.size_user / 1024),
-				(unsigned int)(freeMemory.size_cdram / 1024),
-				(unsigned int)(freeMemory.size_phycont / 1024));
-		}
-		else
-		{
-			Warning("Could not query Vita system memory %s vitaGL.\n", apPhase);
-		}
-
-		const struct mallinfo heapInfo = mallinfo();
-		Log(" Vita memory %s vitaGL: newlib heap=%u KiB, arena=%u KiB, "
-			"used=%u KiB, free=%u KiB, releasable=%u KiB.\n", apPhase,
-			(unsigned int)(_get_vita_heap_size() / 1024),
-			(unsigned int)(heapInfo.arena / 1024),
-			(unsigned int)(heapInfo.uordblks / 1024),
-			(unsigned int)(heapInfo.fordblks / 1024),
-			(unsigned int)(heapInfo.keepcost / 1024));
-	}
-
-	static void LogVitaGLMemoryPools()
-	{
-		struct cVitaGLMemoryPool
-		{
-			vglMemType mType;
-			const char *mpName;
-		};
-		static const cVitaGLMemoryPool vPools[] =
-		{
-			{ VGL_MEM_VRAM, "VRAM/CDRAM" },
-			{ VGL_MEM_RAM, "RAM/user" },
-			{ VGL_MEM_PHYCONT, "phycont" },
-			{ VGL_MEM_BUDGET, "budget/CDLG" },
-			{ VGL_MEM_EXTERNAL, "external/newlib" }
-		};
-
-		for(size_t i = 0; i < sizeof(vPools) / sizeof(vPools[0]); ++i)
-		{
-			Log(" Vita memory after vitaGL: pool %s free=%u KiB, total=%u KiB.\n",
-				vPools[i].mpName,
-				(unsigned int)(vglMemFree(vPools[i].mType) / 1024),
-				(unsigned int)(vglMemTotal(vPools[i].mType) / 1024));
-		}
-	}
-#endif
 
 	#ifdef HPL_OGL_THREADSAFE
 		iMutex *gpLowlevelGfxMutex=NULL;
@@ -391,13 +158,6 @@ namespace hpl {
 #endif
 		//TTF_Quit();
 #if SDL_VERSION_ATLEAST(2, 0, 0)
-#ifdef HPL2_VITA
-		// vitaGL r1430 does not expose a shutdown/deinitialization entry point.
-		// Wait for outstanding GPU work before SDL tears down its event window;
-		// the process exit then releases vitaGL's GXM allocations.
-		if(mbInitHasBeenRun)
-			glFinish();
-#endif
 		if(mpScreen != NULL)
 		{
 			SDL_DestroyWindow(mpScreen);
@@ -425,14 +185,6 @@ namespace hpl {
 		int alMultisampling, eGpuProgramFormat aGpuProgramFormat,const tString& asWindowCaption,
 		const cVector2l &avWindowPos)
 	{
-#ifdef HPL2_VITA
-		// Vita's display is fixed.  vitaGL owns the GXM swapchain directly; SDL
-		// remains responsible for lifecycle, controller and touch events.
-		alWidth = 960;
-		alHeight = 544;
-		abFullscreen = 1;
-		alMultisampling = 0;
-#endif
 		mvScreenSize.x = alWidth;
 		mvScreenSize.y = alHeight;
 		mvWindowedSize = cVector2l(alWidth > 0 ? alWidth : 800,
@@ -447,7 +199,6 @@ namespace hpl {
 		if(mGpuProgramFormat == eGpuProgramFormat_LastEnum) mGpuProgramFormat = eGpuProgramFormat_GLSL;
 
 		//Set some GL Attributes
-#ifndef HPL2_VITA
 		SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER,1);
 
 		SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
@@ -473,121 +224,8 @@ namespace hpl {
 				}
 			}
 		}
-#endif
 
-#ifdef HPL2_VITA
-		Log(" Setting PS Vita video mode: 960 x 544, direct vitaGL/GXM\n");
-		// vitaGL/vitaShaRK cannot safely compile either custom or fixed-function
-		// shaders without the user-provided runtime compiler module. Accept
-		// vitaShaRK's canonical path, its existing PIB fallback, or atomically
-		// install a legal user-supplied copy from Amnesia's ux0 inbox before GXM
-		// starts. No compiler module is embedded in this executable or VPK.
-		const eVitaShaderCompilerPreparation shaderCompiler =
-			PrepareVitaShaderCompiler();
-		if(shaderCompiler == eVitaShaderCompilerPreparation_Missing)
-		{
-			FatalError("The PS Vita runtime shader compiler module is missing. "
-				"Legally obtain libshacccg.suprx and place it at "
-				"ux0:data/Amnesia/libshacccg.suprx for automatic installation, "
-				"or install it at ur0:/data/libshacccg.suprx. The module is not "
-				"included in this VPK.\n");
-			return false;
-		}
-		if(shaderCompiler == eVitaShaderCompilerPreparation_InspectionFailed)
-		{
-			FatalError("A PS Vita shader-compiler location could not be inspected. "
-				"No file was changed. Check storage access and permissions for "
-				"ur0:/data and ux0:data/Amnesia, then launch the game again.\n");
-			return false;
-		}
-		if(shaderCompiler == eVitaShaderCompilerPreparation_InvalidCanonical)
-		{
-			FatalError("The existing ur0:/data/libshacccg.suprx is not a plausible "
-				"SCE module. It was preserved rather than overwritten. Remove or "
-				"replace it with your legal copy, then launch the game again.\n");
-			return false;
-		}
-		if(shaderCompiler == eVitaShaderCompilerPreparation_InvalidInbox)
-		{
-			FatalError("ux0:data/Amnesia/libshacccg.suprx is not a plausible SCE "
-				"module. Replace it with your legal extracted copy; the game will "
-				"not install this invalid file.\n");
-			return false;
-		}
-		if(shaderCompiler == eVitaShaderCompilerPreparation_InstallFailed)
-		{
-			FatalError("Could not safely install the user-supplied shader compiler "
-				"from ux0:data/Amnesia/libshacccg.suprx. Check free space and "
-				"ur0:/data permissions, or install it there manually.\n");
-			return false;
-		}
-		if(shaderCompiler == eVitaShaderCompilerPreparation_Installed)
-			Log(" Installed the user-supplied Vita shader compiler atomically at "
-				"ur0:/data/libshacccg.suprx.\n");
-		else if(shaderCompiler == eVitaShaderCompilerPreparation_PibExternal)
-			Log(" Using the existing PIB shader compiler at "
-				"ur0:data/external/libshacccg.suprx.\n");
-		else
-			Log(" Using the user-supplied Vita shader compiler at "
-				"ur0:/data/libshacccg.suprx.\n");
-		mpScreen = SDL_CreateWindow(asWindowCaption.c_str(), SDL_WINDOWPOS_UNDEFINED,
-			SDL_WINDOWPOS_UNDEFINED, 960, 544, SDL_WINDOW_SHOWN);
-		if(mpScreen == NULL)
-		{
-			FatalError("Unable to create the Vita SDL event window: %s\n", SDL_GetError());
-			return false;
-		}
-		// GUI/program-zero drawing still needs vitaGL's fixed-function support.
-		// Keep a bounded 4 MiB legacy pool. Newlib has already reserved its fixed
-		// heap before main, so retain only 12 MiB of the remaining user memory
-		// outside vitaGL. r1430 returns whether it had to reduce the requested
-		// resolution, not whether initialization succeeded.
-#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
-		const bool bLogVitaInitMemory = !gbVitaInitMemoryTelemetryLogged;
-		if(bLogVitaInitMemory)
-		{
-			LogVitaSystemMemorySnapshot("before");
-			Log(" Vita memory policy: retaining 12288 KiB of user RAM outside "
-				"vitaGL.\n");
-		}
-#endif
-		const GLboolean bResolutionFallback = vglInitExtended(
-			4 * 1024 * 1024, 960, 544, 12 * 1024 * 1024,
-			SCE_GXM_MULTISAMPLE_NONE);
-#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
-		if(bLogVitaInitMemory)
-		{
-			LogVitaSystemMemorySnapshot("after");
-			LogVitaGLMemoryPools();
-			gbVitaInitMemoryTelemetryLogged = true;
-		}
-#endif
-		if(bResolutionFallback == GL_TRUE)
-		{
-			Warning("vitaGL reduced the requested 960 x 544 display resolution.\n");
-		}
-		else
-		{
-			Log(" vitaGL initialized at the requested 960 x 544 resolution.\n");
-		}
-		// init_gxm has already attempted to start vitaShaRK. Query that result
-		// without retrying shark_init, then fail before custom or fixed-function
-		// shader compilation can touch a missing compiler result.
-		if(hpl2VglIsRuntimeShaderCompilerReady() == GL_FALSE)
-		{
-			SDL_DestroyWindow(mpScreen);
-			mpScreen = NULL;
-			FatalError("Unable to initialize the user-supplied Vita runtime shader "
-				"compiler. Re-extract libshacccg.suprx from software you are "
-				"entitled to use, then replace the installed copy. It is not "
-				"included in this VPK.\n");
-			return false;
-		}
-		Log(" Vita runtime shader compiler ready.\n");
-		mbFullscreen = true;
-		mvScreenSize = cVector2l(960, 544);
-		mvWindowedSize = mvScreenSize;
-#elif SDL_VERSION_ATLEAST(2, 0, 0)
+#if SDL_VERSION_ATLEAST(2, 0, 0)
 		const cSDLWindowStartupMode startupMode = ResolveSDLWindowStartupMode(
 			alWidth, alHeight, alDisplay, abFullscreen != 0);
 		mlDisplay = startupMode.mlDisplay;
@@ -773,9 +411,6 @@ namespace hpl {
 		}
 #endif //WIN32
 
-#ifdef HPL2_VITA
-		Log(" Init GL entry points...OK (direct vitaGL)\n");
-#else
 		Log(" Init Glew...");
 		const GLenum lGlewResult = glewInit();
 		const char *pGlewError = (const char*)glewGetErrorString(lGlewResult);
@@ -795,7 +430,6 @@ namespace hpl {
 		{
 			Error(" Couldn't init glew: %s\n", pGlewError != NULL ? pGlewError : "unknown error");
 		}
-#endif
 
 		///Setup up windows specifc context:
 #if defined(WIN32) && !SDL_VERSION_ATLEAST(2,0,0)
@@ -823,9 +457,7 @@ namespace hpl {
 		Log(" Setting up OpenGL\n");
 		SetupGL();
 
-#ifdef HPL2_VITA
-		vglSwapBuffers(GL_FALSE);
-#elif SDL_VERSION_ATLEAST(2, 0, 0)
+#if SDL_VERSION_ATLEAST(2, 0, 0)
         SDL_GL_SwapWindow(mpScreen);
 #else
 		//Set the clear color
@@ -997,50 +629,6 @@ namespace hpl {
 	{
 		;
 
-#ifdef HPL2_VITA
-		// Report only the subset exercised by the diagnostic single-target
-		// renderer.  In particular, do not let high-level code infer MRT support.
-		switch(aType)
-		{
-		case eGraphicCaps_VertexBufferObject:
-		case eGraphicCaps_TwoSideStencil:
-		case eGraphicCaps_AnisotropicFiltering:
-		case eGraphicCaps_TextureCompression:
-		case eGraphicCaps_TextureCompression_DXTC:
-		case eGraphicCaps_AutoGenerateMipMaps:
-		case eGraphicCaps_RenderToTexture:
-		case eGraphicCaps_PackedDepthStencil:
-		case eGraphicCaps_PolygonOffset:
-		case eGraphicCaps_ShaderModel_2:
-			return 1;
-		case eGraphicCaps_MaxTextureImageUnits:
-			// vitaGL/GXM expose 16 fragment texture units, while HPL2 tracks
-			// eight. Advertise the engine ceiling so bounded forward-renderer
-			// passes can reserve units above the four base material maps.
-			return kMaxTextureUnits;
-		case eGraphicCaps_MaxAnisotropicFiltering:
-			return 4;
-		case eGraphicCaps_MaxTextureCoordUnits:
-			// The pinned non-high-FFP vitaGL build has client coordinate
-			// arrays only for units 0 and 1.
-			return 2;
-		case eGraphicCaps_MaxUserClipPlanes:
-			return 6;
-		case eGraphicCaps_MaxDrawBuffers:
-		case eGraphicCaps_MaxColorRenderTargets:
-			return 1;
-		case eGraphicCaps_TextureTargetRectangle:
-		case eGraphicCaps_Multisampling:
-		case eGraphicCaps_TextureFloat:
-		case eGraphicCaps_ShaderModel_3:
-		case eGraphicCaps_ShaderModel_4:
-		case eGraphicCaps_OGL_ATIFragmentShader:
-		case eGraphicCaps_RenderTargetTextureYOriginTop:
-		case eGraphicCaps_NonBlockingOcclusionQueries:
-		default:
-			return 0;
-		}
-#else
 		switch(aType)
 		{
 		case eGraphicCaps_TextureTargetRectangle:	return 1;//GLEW_ARB_texture_rectangle?1:0;
@@ -1136,7 +724,6 @@ namespace hpl {
 		case eGraphicCaps_NonBlockingOcclusionQueries:	return 1;
 		}
 		return 0;
-#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -1227,10 +814,7 @@ namespace hpl {
 	void cLowLevelGraphicsSDL::SetVsyncActive(bool abX, bool abAdaptive)
 	{
         ;
-#ifdef HPL2_VITA
-		(void)abAdaptive;
-		vglWaitVblankStart(abX ? GL_TRUE : GL_FALSE);
-#elif SDL_VERSION_ATLEAST(2, 0, 0)
+#if SDL_VERSION_ATLEAST(2, 0, 0)
         SDL_GL_SetSwapInterval(abX ? (abAdaptive ? -1 : 1) : 0);
 #elif defined(WIN32)
 		if(WGLEW_EXT_swap_control)
@@ -1276,11 +860,7 @@ namespace hpl {
 		;
 
 		mfGammaCorrection = afX;
-#ifdef HPL2_VITA
-		// SDL's Vita backend has no hardware gamma ramp.  The Vita forward
-		// renderer consumes the stored value as a live shader uniform instead.
-		return;
-#elif SDL_VERSION_ATLEAST(2, 0, 0)
+#if SDL_VERSION_ATLEAST(2, 0, 0)
 		if(mbGammaControlSupported && SDL_SetWindowBrightness(mpScreen, mfGammaCorrection) < 0)
 		{
 			mbGammaControlSupported = false;
@@ -1321,14 +901,7 @@ namespace hpl {
 	bool cLowLevelGraphicsSDL::SetDisplayMode(const cVideoMode& aVideoMode,
 		bool abFullscreen)
 	{
-#ifdef HPL2_VITA
-		(void)aVideoMode;
-		(void)abFullscreen;
-		mvScreenSize = cVector2l(960, 544);
-		mbFullscreen = true;
-		glViewport(0, 0, 960, 544);
-		return true;
-#elif SDL_VERSION_ATLEAST(2, 0, 0)
+#if SDL_VERSION_ATLEAST(2, 0, 0)
 		if(mpScreen == NULL || mGLContext == NULL) return false;
 
 		int lOldWindowWidth = 0, lOldWindowHeight = 0;
@@ -1471,23 +1044,7 @@ namespace hpl {
 	{
 		;
 
-#if defined(HPL2_VITA)
-		// vitaGL has no GL_TEXTURE_RECTANGLE target. Static rectangle requests in
-		// HPL2 are GUI images (loading screens, note pages, story previews, and
-		// fades), so represent them as real 2D textures. Keeping render-target
-		// requests untouched keeps unsupported post/deferred paths visible to
-		// their explicit Vita guards instead of silently changing shader semantics.
-		const bool bConvertedVitaRect =
-			aType == eTextureType_Rect && aUsage == eTextureUsage_Normal;
-		if(bConvertedVitaRect)
-			aType = eTextureType_2D;
-#endif
-
 		cSDLTexture *pTexture = hplNew( cSDLTexture, (asName,aType, aUsage, this) );
-#if defined(HPL2_VITA)
-		if(bConvertedVitaRect)
-			pTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
-#endif
 
 		return pTexture;
 	}
@@ -1720,21 +1277,12 @@ namespace hpl {
 	void cLowLevelGraphicsSDL::SetFrameBufferDrawTargets(int *apTargets, int alNumOfTargets)
 	{
 		;
-
-#ifdef HPL2_VITA
-		(void)apTargets;
-		if(alNumOfTargets > 1)
-			Error("Vita diagnostic renderer rejected %d framebuffer draw targets; vitaGL has no MRT.\n",
-				alNumOfTargets);
-		return;
-#else
 		std::vector<GLenum> vAttachmentVec;
 		for(int i=0; i<alNumOfTargets; ++i)
 		{
 			vAttachmentVec.push_back(GL_COLOR_ATTACHMENT0_EXT + apTargets[i]);
 		}
 		glDrawBuffers(alNumOfTargets, &vAttachmentVec[0]);
-#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -1762,9 +1310,7 @@ namespace hpl {
 	void cLowLevelGraphicsSDL::SwapBuffers()
 	{
 		;
-#ifdef HPL2_VITA
-		vglSwapBuffers(GL_FALSE);
-#elif SDL_VERSION_ATLEAST(2, 0, 0)
+#if SDL_VERSION_ATLEAST(2, 0, 0)
         SDL_GL_SwapWindow(mpScreen);
 #else
 		SDL_GL_SwapBuffers();
@@ -2904,13 +2450,6 @@ namespace hpl {
 	{
 		;
 
-#ifdef HPL2_VITA
-		// The pinned vitaGL fixed-function path exposes client texture
-		// coordinate sets 0 and 1.  A third client set aliases storage beyond
-		// its FFP arrays, so leave unsupported batch units inactive.
-		if(alUnit >= 2) return;
-#endif
-
 		glClientActiveTextureARB(GL_TEXTURE0_ARB+alUnit);
 
 		if(abActive==false){
@@ -2996,12 +2535,8 @@ namespace hpl {
 		glTexCoordPointer(3,GL_FLOAT,sizeof(float)*mlBatchStride, &mpVertexArray[7]);
 		glClientActiveTextureARB(GL_TEXTURE1_ARB);
 		glTexCoordPointer(3,GL_FLOAT,sizeof(float)*mlBatchStride, &mpVertexArray[7]);
-#ifndef HPL2_VITA
 		glClientActiveTextureARB(GL_TEXTURE2_ARB);
 		glTexCoordPointer(3,GL_FLOAT,sizeof(float)*mlBatchStride, &mpVertexArray[7]);
-#else
-		glClientActiveTextureARB(GL_TEXTURE0_ARB);
-#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -3038,7 +2573,6 @@ namespace hpl {
 			glDisableClientState(GL_TEXTURE_COORD_ARRAY );
 		}
 
-#ifndef HPL2_VITA
 		if(aFlags & eVtxBatchFlag_Texture2){ 
 			glClientActiveTextureARB(GL_TEXTURE2_ARB);
 			glEnableClientState(GL_TEXTURE_COORD_ARRAY );
@@ -3047,9 +2581,6 @@ namespace hpl {
 			glClientActiveTextureARB(GL_TEXTURE2_ARB);
 			glDisableClientState(GL_TEXTURE_COORD_ARRAY );
 		}
-#else
-		glClientActiveTextureARB(GL_TEXTURE0_ARB);
-#endif
 
 
 	}

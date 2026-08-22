@@ -1,0 +1,79 @@
+Amnesia native-GXM runtime-Cg draw harness
+
+This developer-only package is built from HPL2-handyman under
+GPL-3.0-or-later:
+
+https://github.com/FridiNaTor1/HPL2-handyman
+
+It initializes cLowLevelGraphicsVitaGxm, first creates a fragment shader named
+_test_array_support_frag.glsl, and requires a small desktop GLSL array shader
+to be rejected by the compile admission gate before any valid compilation.
+It then obtains every textual forward vertex/fragment permutation from the
+engine catalog. All eleven source pairs are identity-checked, loaded into native
+GXM shaders, and linked as native GXM programs before drawing begins. The
+production GXP cache is deliberately disabled in this compiler-regression
+package, so all pairs compile at runtime through the user's legally obtained
+libshacccg.suprx and the extension-free VitaShaRK build. A second unattended
+build mode enables the exact production cache path for cold/warm and
+no-compiler-module startup checks; its terminal marker records shader_cache=1.
+After catalog creation it explicitly finalizes the compiler session just like
+production startup. The harness validates all 33 reflected
+sampler bindings against the renderer policy, including the non-dense
+uShadowMap/TEXUNIT4 and uCubeMap/TEXUNIT5 contracts, the cube-alpha mask shared
+with the mutually-exclusive auxiliary map on TEXUNIT3, and the bounded static
+spotlight uGoboMap/TEXUNIT7 contract. The catalog intentionally has no
+shadow+cube+gobo permutation: reflective solids preserve the existing combined
+shadow/cubemap path and omit the gobo in this first slice.
+Temporary permutations are destroyed in dependency order; VitaForwardSolid is
+retained to upload an engine-format texture and 72-byte forward meshes and call
+iVertexBuffer::Draw for exactly 240 frames before exiting automatically.
+
+The unattended run also exercises the joined production resource paths. It
+compiles a Hardware/Dynamic legacy quad containing only Position, Color0 and
+TexCoord0, canonicalizes its four source indices, mutates its CPU position and
+color data every frame, calls UpdateData and submits the renamed triangle-list
+data. Independent 64x64 and 32x32 linear RGBA8 render-target textures, D16
+attachments and native framebuffers are compiled before the run. Every normal
+logical frame starts on the display, switches to the 64x64 target for
+clear/draw, restores the display and samples the completed render target through
+VitaForwardSolid. The first display frame also copies a bounded 32x32 rectangle
+into a separate linear RGBA8 texture. Before those 240 normal frames, a passive
+multi-target probe draws through display -> offscreen A -> offscreen B ->
+display, samples A while rendering B, samples B on the resumed display, and
+asserts exactly four total scenes (two display and two offscreen) before one
+synchronized presentation. Three further bounded one-time probes copy a 16x16
+rectangle while the offscreen scene remains active, synchronize that active
+scene, and present while the offscreen framebuffer remains bound.
+The probe verifies that both the immediate and next-phase low-level framebuffer
+cache are NULL after presentation. Exact normal-frame draw, copy and present
+counts, exact probe counts, and the native backend failure counter are checked
+before synchronized teardown.
+
+Each run first truncates and removes
+ux0:data/amnesia-gxm-runtime-cg-result.txt so a crash cannot expose a stale
+success. Every orderly terminal failure rewrites it with a single RESULT FAIL
+line and the stage, code, and counts. The exact successful marker is:
+
+RESULT PASS code=0 frames=240 draws=480 offscreen_draws=240 display_draws=240 presents=240 total_frames=242 total_draws=485 total_presents=242 offscreen_copies=1 display_copies=1 probe_draws=1 probe_presents=1 active_scene_waits=1 multi_target_draws=4 multi_target_presents=1 multi_target_scenes=4 multi_target_display_scenes=2 multi_target_offscreen_scenes=2 shader_cache=0 binding_cache_null_checks=2 unsupported_shader_rejections=1 forward_variants_checked=11 forward_shaders_loaded=22 forward_programs_linked=11 forward_sampler_bindings_checked=33
+
+The file is flushed through sceIoSyncByFd and the ux0 device before the process
+exits, allowing an unattended host to verify the guest result without
+controller input.
+
+The package contains no libshacccg.suprx, embedded compiled/captured forward
+GXP, vitaGL, controller automation, or retail Amnesia game data. The native
+context retains only its existing redistributable clear, GUI, and bring-up
+helper GXP programs. The default package compiles every forward pair from the
+textual catalog at runtime; the cache-enabled package may instead load the
+production cache populated by an earlier cold run. The compiler module is
+located and, when explicitly supplied in ux0:data/Amnesia/libshacccg.suprx,
+installed by the same bounded VitaShaderCompilerModule path used by the
+production port.
+
+Configure and build this standalone directory with the VitaSDK toolchain. Its
+own CMakeLists pins and builds VitaShaRK v.1.5 with proprietary compiler
+extensions disabled. The default AMGC00001 package forces compiler coverage.
+Configure with HPL2_RUNTIME_CG_ENABLE_SHADER_CACHE=ON to build the distinct
+AMGC00002 "Amnesia GXM Cache" package. Run that package once with libshacccg
+available to populate the cache, then run it again (optionally without the
+module) to prove warm-cache startup and automatic exit.

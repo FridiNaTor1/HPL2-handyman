@@ -32,7 +32,9 @@
 
 #include "impl/KeyboardSDL.h"
 #include "impl/MouseSDL.h"
-#ifndef HPL2_VULKAN_ONLY
+#if defined(HPL2_VITA)
+	#include "impl/LowLevelGraphicsVitaGxm.h"
+#elif !defined(HPL2_VULKAN_ONLY)
 	#include "impl/LowLevelGraphicsSDL.h"
 #endif
 #ifdef HPL2_ENABLE_VULKAN
@@ -131,7 +133,10 @@ namespace hpl {
 		
 		//////////////////////////
 		// Graphics
-	#if defined(HPL2_VULKAN_ONLY)
+	#if defined(HPL2_VITA)
+		(void)aApi;
+		mpLowLevelGraphics = hplNew( cLowLevelGraphicsVitaGxm,() );
+	#elif defined(HPL2_VULKAN_ONLY)
 		mpLowLevelGraphics = hplNew( cLowLevelGraphicsVulkan,() );
 	#elif defined(HPL2_ENABLE_VULKAN)
 		if(aApi == eHplAPI_Vulkan)

@@ -30,13 +30,6 @@ namespace hpl {
 	extern unsigned int GetGLArrayFromVertexElement(eVertexBufferElement aType);
 	extern unsigned int GetGLTypeFromVertexFormat(eVertexBufferElementFormat aFormat);
 
-#ifdef HPL2_VITA
-	extern int GetVitaGLAttributeFromVertexElement(eVertexBufferElement aType);
-	extern bool IsVitaGLCustomProgramActive();
-	extern void PrepareVitaGLCustomVertexAttributes();
-	extern void DisableVitaGLCustomVertexAttributes();
-#endif
-
 	extern unsigned int GetDrawModeFromDrawType(eVertexBufferDrawType aDrawType);
 
 	//---------------------------------------------------------
@@ -61,8 +54,7 @@ namespace hpl {
 
 		int mlElementNum;
 
-		// OpenGL buffer names are unsigned. vitaGL represents them with a
-		// 32-bit GPU pointer, whose high bit is normally set on Vita.
+		// OpenGL buffer names are unsigned.
 		unsigned int mlGLHandle;
 
 		int mlProgramVarIndex;

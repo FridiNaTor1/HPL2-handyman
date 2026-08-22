@@ -35,16 +35,17 @@ namespace hpl {
 			: iResourceBase(asName,asFullPath,0),
 				mUsage(aUsage),
 				mType(aType),
-				mpLowLevelGraphics(apLowLevelGraphics),
-				mbUseMipMaps(false), 
-				mbIsCompressed(false),
 				mlMemorySize(0),
-				mPixelFormat(ePixelFormat_Unknown),
 				mWrapS(eTextureWrap_Repeat), mWrapT(eTextureWrap_Repeat),mWrapR(eTextureWrap_Repeat),
-				mfFrameTime(1), mAnimMode(eTextureAnimMode_Loop), mlSizeDownScaleLevel(0), mvMinDownScaleSize(16,16,16),
-				mfAnisotropyDegree(1.0f),mFilter(eTextureFilter_Bilinear),
+				mFilter(eTextureFilter_Bilinear), mfAnisotropyDegree(1.0f),
 				mCompareMode(eTextureCompareMode_None),
-				mCompareFunc(eTextureCompareFunc_LessOrEqual)
+				mCompareFunc(eTextureCompareFunc_LessOrEqual),
+				mbUseMipMaps(false),
+				mbIsCompressed(false),
+				mPixelFormat(ePixelFormat_Unknown),
+				mpLowLevelGraphics(apLowLevelGraphics),
+				mfFrameTime(1), mAnimMode(eTextureAnimMode_Loop),
+				mlSizeDownScaleLevel(0), mvMinDownScaleSize(16,16,16)
 		{}
 
 		virtual ~iTexture(){}
@@ -76,7 +77,7 @@ namespace hpl {
 		virtual void SetFilter(eTextureFilter aFilter)=0;
 		virtual void SetAnisotropyDegree(float afX)=0;
 		eTextureFilter GetFilter(){ return mFilter;}
-		float GetAnisotropyDegree(float afX){ return mfAnisotropyDegree;}
+		float GetAnisotropyDegree(float){ return mfAnisotropyDegree;}
 		
 		virtual void SetWrapS(eTextureWrap aMode)=0;
 		virtual void SetWrapT(eTextureWrap aMode)=0;

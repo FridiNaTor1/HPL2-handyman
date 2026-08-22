@@ -23,6 +23,9 @@
 #include "scene/Entity3D.h"
 #include "graphics/GraphicsTypes.h"
 #include "graphics/Renderable.h"
+#if defined(HPL2_VITA)
+#include "graphics/VitaForwardFalloffPolicy.h"
+#endif
 
 class TiXmlElement;
 
@@ -95,6 +98,13 @@ namespace hpl {
 
 		iTexture *GetFalloffMap();
 		void SetFalloffMap(iTexture* apTexture);
+#if defined(HPL2_VITA)
+		void SetVitaFalloffMapName(const tString& asMapName);
+		eVitaForwardFalloffMode GetVitaFalloffMode() const
+		{
+			return mVitaFalloffMode;
+		}
+#endif
 		
 		void SetGoboTexture(iTexture *apTexture);
 		iTexture* GetGoboTexture();
@@ -234,6 +244,9 @@ namespace hpl {
 		cWorld *mpWorld;
 
 		iTexture *mpFalloffMap;
+#if defined(HPL2_VITA)
+		eVitaForwardFalloffMode mVitaFalloffMode;
+#endif
 		
 		iTexture *mpGoboTexture;
 

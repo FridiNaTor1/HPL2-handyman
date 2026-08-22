@@ -13,6 +13,12 @@
 #define HPL_RENDERER_VITA_FORWARD_H
 
 #include "graphics/Renderer.h"
+#include "graphics/VitaForwardFalloffPolicy.h"
+#include "graphics/VitaForwardGoboPolicy.h"
+#include "graphics/VitaForwardLightSlotPolicy.h"
+#include "graphics/VitaForwardPostPolicy.h"
+
+#include <map>
 
 namespace hpl {
 
@@ -25,16 +31,18 @@ namespace hpl {
 	class iGpuShader;
 	class iLight;
 	class iRenderable;
+	class iVertexBuffer;
 
 	/**
-	 * Single-target forward renderer for the PS Vita.
+	 * Bounded native-GXM forward renderer for the PS Vita.
 	 *
-	 * vitaGL does not expose the multiple draw buffers required by the HPL2
-	 * deferred renderer.  Rendering each G-buffer attachment as a separate pass
-	 * would multiply geometry and bandwidth costs on an already constrained GPU,
-	 * so this path shades each solid object once with its four strongest local
-	 * point/spot lights.  Intersecting box lights are folded into a per-object
-	 * ambient term in their authored priority order.
+	 * The Vita's bounded memory and tile-based GPU make HPL2's full deferred
+	 * renderer impractical. Rendering each G-buffer attachment as a separate pass
+	 * would multiply geometry and bandwidth costs, so this native-GXM path shades
+	 * each solid object once with up to four stable strongest local point/spot
+	 * lights.
+	 * Intersecting box lights are folded into a per-object ambient term in their
+	 * authored priority order.
 	 */
 	class cRendererVitaForward : public iRenderer
 	{
@@ -66,6 +74,7 @@ namespace hpl {
 			int mlFogColor;
 			int mlFogFalloff;
 			int mlInverseGamma;
+			int mlLightFalloffModes;
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 			int mlShadowActive;
 			int mlShadowLightIndex;
@@ -97,6 +106,37 @@ namespace hpl {
 			int mlInverseGamma;
 		};
 
+		struct cSkyBoxProgramVars
+		{
+			cSkyBoxProgramVars();
+
+			int mlColor;
+			int mlInverseGamma;
+		};
+
+		struct cBloomThresholdProgramVars
+		{
+			cBloomThresholdProgramVars();
+
+			int mlSourceTexel;
+			int mlThreshold;
+		};
+
+		struct cBloomBlurProgramVars
+		{
+			cBloomBlurProgramVars();
+
+			int mlTexelStep;
+		};
+
+		struct cSceneCompositeProgramVars
+		{
+			cSceneCompositeProgramVars();
+
+			int mlBloomIntensity;
+			int mlInverseGamma;
+		};
+
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 		struct cShadowProgramVars
 		{
@@ -118,19 +158,42 @@ namespace hpl {
 			int mlStableOrder;
 		};
 
+		struct cLightSlotCacheEntry
+		{
+			cLightSlotCacheEntry()
+				: mlLastTouchedFrame(-1), mlObjectUniqueId(-1),
+				  mlObjectRenderType(-1), mpObjectVertexBuffer(NULL),
+				  mbObjectSignatureSet(false)
+			{
+			}
+
+			cVitaForwardLightSlotPolicy mPolicy;
+			int mlLastTouchedFrame;
+			int mlObjectUniqueId;
+			int mlObjectRenderType;
+			const void *mpObjectVertexBuffer;
+			bool mbObjectSignatureSet;
+		};
+
+		typedef std::map<iRenderable*, cLightSlotCacheEntry>
+			tLightSlotCache;
+		typedef cVitaForwardLightSlotPolicy::cCandidate
+			cLightSlotCandidate;
+
 		void CopyToFrameBuffer();
 		void SetupRenderList();
 		void RenderObjects();
 
 		bool CreatePrograms();
 		iGpuProgram *CreateInlineProgram(const tString& asName,
-			const char *apVertexSource, const char *apFragmentSource,
 			iGpuShader **appVertexShader, iGpuShader **appFragmentShader);
 		void DestroyInlineProgram(iGpuProgram *&apProgram,
 			iGpuShader *&apVertexShader, iGpuShader *&apFragmentShader);
 		void ResolveForwardProgramVariables(iGpuProgram *apProgram,
 			cForwardProgramVars& aVars);
 		void ResolveTransProgramVariables();
+		void ResolveSkyBoxProgramVariables();
+		void ResolvePostProgramVariables();
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 		void ResolveShadowProgramVariables();
 #endif
@@ -153,7 +216,11 @@ namespace hpl {
 		void RenderShadowCastersToColor(cLightSpot *apLight);
 		int FindSelectedShadowLight(const cSelectedLight *apSelectedLights,
 			int alSelectedCount) const;
-		void UploadObjectShadow(int alLightIndex);
+		iTexture *FindSelectedSpotGobo(
+			const cSelectedLight *apSelectedLights, int alSelectedCount,
+			int alShadowLightIndex, int& alGoboLightIndex) const;
+		void UploadObjectSpotProjection(cLightSpot *apProjectionLight,
+			int alLightIndex, bool abUseShadow);
 #endif
 
 		void ActivateForwardProgram(iGpuProgram *apProgram,
@@ -166,11 +233,24 @@ namespace hpl {
 		void SetupTransFog();
 		void SetupMaterialUv(cMaterial *apMaterial);
 		void RenderSolidObjects();
+		void RenderSkyBox();
 		void RenderEmissionPass(iRenderable *apObject, cMaterial *apMaterial);
 		void RenderDecals();
 		void RenderTranslucent();
 		void DrawFallbackObject(iRenderable *apObject, cMaterial *apMaterial,
 			bool abUseObjectMatrix);
+
+		bool CreateScenePostResources();
+		void DestroyScenePostResources();
+		bool BeginScenePostProcess();
+		void RunScenePostProcess();
+		bool SetScenePostFrameBuffer(iFrameBuffer *apFrameBuffer,
+			bool abRequestedDisplayTarget);
+		void SetupScenePostDraw(iGpuProgram *apProgram);
+		void DrawSceneComposite(float afBloomIntensity);
+		void FailScenePostProcess(const char *apStage,
+			bool abAttemptVisibleComposite);
+		float GetSceneInverseGamma() const;
 
 		iGpuProgram *mpForwardProgram;
 		iGpuShader *mpForwardVertexShader;
@@ -184,11 +264,45 @@ namespace hpl {
 		iGpuShader *mpTransFragmentShader;
 		cTransProgramVars mTransVars;
 
+		iGpuProgram *mpSkyBoxProgram;
+		iGpuShader *mpSkyBoxVertexShader;
+		iGpuShader *mpSkyBoxFragmentShader;
+		cSkyBoxProgramVars mSkyBoxVars;
+
+		iGpuProgram *mpBloomThresholdProgram;
+		iGpuShader *mpBloomThresholdVertexShader;
+		iGpuShader *mpBloomThresholdFragmentShader;
+		cBloomThresholdProgramVars mBloomThresholdVars;
+
+		iGpuProgram *mpBloomBlurProgram;
+		iGpuShader *mpBloomBlurVertexShader;
+		iGpuShader *mpBloomBlurFragmentShader;
+		cBloomBlurProgramVars mBloomBlurVars;
+
+		iGpuProgram *mpSceneCompositeProgram;
+		iGpuShader *mpSceneCompositeVertexShader;
+		iGpuShader *mpSceneCompositeFragmentShader;
+		cSceneCompositeProgramVars mSceneCompositeVars;
+
+		iTexture *mpSceneColorTexture;
+		iFrameBuffer *mpSceneFrameBuffer;
+		iDepthStencilBuffer *mpSceneDepthBuffer;
+		iTexture *mpBloomTextures[2];
+		iFrameBuffer *mpBloomFrameBuffers[2];
+		iVertexBuffer *mpScenePostQuad;
+		bool mbScenePostResourcesReady;
+		bool mbScenePostFrameActive;
+		bool mbLoggedScenePostFailure;
+
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 		iGpuProgram *mpForwardShadowProgram;
 		iGpuShader *mpForwardShadowVertexShader;
 		iGpuShader *mpForwardShadowFragmentShader;
 		cForwardProgramVars mForwardShadowVars;
+		iGpuProgram *mpForwardShadowGoboProgram;
+		iGpuShader *mpForwardShadowGoboVertexShader;
+		iGpuShader *mpForwardShadowGoboFragmentShader;
+		cForwardProgramVars mForwardShadowGoboVars;
 
 		iGpuProgram *mpShadowProgram;
 		iGpuShader *mpShadowVertexShader;
@@ -202,6 +316,7 @@ namespace hpl {
 		cLightSpot *mpFrameShadowLight;
 		cWorld *mpShadowWorld;
 		int mlLastShadowRenderFrame;
+		int mlShadowTransitionStartFrame;
 		bool mbShadowResourcesReady;
 		bool mbFrameShadowReady;
 #endif
@@ -222,9 +337,14 @@ namespace hpl {
 
 		std::vector<iLight*> mvFrameLocalLights;
 		std::vector<cLightBox*> mvFrameBoxLights;
+		std::vector<cLightSlotCandidate> mvLightSelectionScratch;
+		tLightSlotCache mLightSlotCache;
+		cWorld *mpLightSlotWorld;
+		int mlLastLightSlotPruneFrame;
 
 		bool mbForwardProgramReady;
 		bool mbTransProgramReady;
+		bool mbSkyBoxProgramReady;
 		bool mbLoggedFallback;
 		bool mbLoggedUnsupportedMaterials;
 		bool mbLoggedFirstVisibleScene;

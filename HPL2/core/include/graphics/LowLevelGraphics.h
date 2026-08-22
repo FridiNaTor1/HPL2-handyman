@@ -154,6 +154,17 @@ namespace hpl {
 												const cVector2l &avSize, const cVector2l &avTexOffset=0)=0;
 
 		/**
+		 * Copies from the most recently submitted display buffer without opening a
+		 * rendering frame. Backends without an explicit completed-display surface do
+		 * not expose this optional operation.
+		 */
+		virtual bool CopyPresentedFrameBufferToTexture(iTexture*,
+			const cVector2l&, const cVector2l&, const cVector2l& = 0)
+		{
+			return false;
+		}
+
+		/**
 		 * Copies a portion of the screen to the full size of a bitmap.
 		 * \param &avScreenPos The position on the screen
 		 * \param &avScreenSize The size of the portion of the screen. -1 = use full screen size.

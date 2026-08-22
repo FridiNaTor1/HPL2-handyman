@@ -107,6 +107,7 @@ public:
 
 	void OnEnterContainer(const tString& asOldContainer);
 	void OnLeaveContainer(const tString& asNewContainer);
+	void OnPostBufferSwap();
 
 	void OnDraw(float afFrameTime);
 	void OnPostRender(float afFrameTime);
@@ -155,6 +156,7 @@ private:
 	void CreateBackground();
 	void CreateScreenTextures();
 	void RenderBlurTexture();
+	void CapturePendingBackground();
 	void RenderBlur(iTexture *apInputTexture, iTexture *apTempTexture, iFrameBuffer **apBlurBuffers);
 
 	void DestroyBackground();
@@ -280,6 +282,9 @@ private:
 	iTexture *mpScreenBlurTexture;
 	cGuiGfxElement *mpScreenBlurGfx;
 	iGpuProgram *mpBlurProgram[2]; //0=Hori, 1=Vert
+#if defined(HPL2_VITA)
+	bool mbBackgroundCapturePending;
+#endif
 
 	cGuiGfxElement *mpLogoGfx;
 	

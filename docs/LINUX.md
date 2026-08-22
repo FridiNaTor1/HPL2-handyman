@@ -151,15 +151,18 @@ Install Podman, extract `HPL2/dependencies.zip` as shown above, and run:
 
 The first run downloads the container image and pinned source dependencies.
 The script cross-builds a Release executable, runs the shader and AngelScript
-tests under AArch64 emulation, checks its library closure, and writes the
-package to:
+tests under AArch64 emulation, checks its library closure and ABI requirements,
+and writes both the package and reproducible archive to:
 
 ```text
 build-linux-arm64/package/
+build-linux-arm64/Amnesia-Linux-aarch64.tar.xz
+build-linux-arm64/Amnesia-Linux-aarch64.tar.xz.sha256
 ```
 
 Keep `Amnesia.bin.aarch64`, `lib64/`, and the package manifests together. The
-package contains no retail game data.
+archive includes the license, launch instructions, checksums, dependency
+resolution record, and maximum ABI versions. It contains no retail game data.
 
 ## Desktop display options
 

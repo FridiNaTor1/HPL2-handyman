@@ -165,6 +165,13 @@ cLuxInventory::cLuxInventory() : iLuxUpdateable("LuxInventory")
 
 	mpFontDefault = NULL;
 	mpFontHeader = NULL;
+	mpScreenTexture = NULL;
+	mpScreenGfx = NULL;
+	mpScreenBgTexture = NULL;
+	mpScreenBgGfx = NULL;
+#if defined(HPL2_VITA)
+	mbBackgroundCapturePending = false;
+#endif
 
 	mpScript = NULL;
 
@@ -641,6 +648,9 @@ void cLuxInventory::Reset()
 
 	mbExitToJournal = false;
 	mbEnterFromJournal = false;
+#if defined(HPL2_VITA)
+	mbBackgroundCapturePending = false;
+#endif
 
 	mbMessageActive = false;
 
@@ -861,6 +871,9 @@ void cLuxInventory::OnEnterContainer(const tString& asOldContainer)
 
 void cLuxInventory::OnLeaveContainer(const tString& asNewContainer)
 {
+#if defined(HPL2_VITA)
+	mbBackgroundCapturePending = false;
+#endif
 	///////////////////////////
 	//Pause voices and turn down volume on world sounds
 	if(mbExitToJournal == false)
@@ -897,6 +910,11 @@ static int StatusToIndex(float afX)
 
 void cLuxInventory::OnDraw(float afFrameTime)
 {
+#if defined(HPL2_VITA)
+	// Usually completed by OnPostBufferSwap. This fallback covers a fixed-update
+	// iteration in which no rendered frame was pending for presentation.
+	CapturePendingBackground();
+#endif
 	////////////////////////
 	//Draw background
 #if defined(HPL2_VITA)
@@ -1577,8 +1595,31 @@ bool cLuxInventory::CheckSpecialCombineAction(cLuxInventory_Item *apItemA, cLuxI
 
 void cLuxInventory::CreateBackground()
 {
+#if defined(HPL2_VITA)
+	// Texture creation is illegal while the previous logical GXM frame is active.
+	// Capture the completed display surface at the first between-frame callback.
+	mbBackgroundCapturePending = true;
+#else
 	CreateScreenTextures();
 	RenderBackgroundImage();
+#endif
+}
+
+void cLuxInventory::OnPostBufferSwap()
+{
+#if defined(HPL2_VITA)
+	CapturePendingBackground();
+#endif
+}
+
+void cLuxInventory::CapturePendingBackground()
+{
+#if defined(HPL2_VITA)
+	if(!mbBackgroundCapturePending || !mbActive) return;
+	mbBackgroundCapturePending = false;
+	CreateScreenTextures();
+	RenderBackgroundImage();
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -1625,13 +1666,12 @@ void cLuxInventory::RenderBackgroundImage()
 	iLowLevelGraphics *pLowGfx = mpGraphics->GetLowLevel();
 
 #if defined(HPL2_VITA)
-	// Capture the world without HUD, then restore the regular background render.
-	gpBase->mpHelpFuncs->RenderBackgroundScreen(false);
-	if(mpScreenTexture)
-		pLowGfx->CopyFrameBufferToTexure(mpScreenTexture,0,pLowGfx->GetScreenSizeInt(),0);
-	gpBase->mpHelpFuncs->RenderBackgroundScreen(true);
-	pLowGfx->FlushRendering();
-	pLowGfx->WaitAndFinishRendering();
+	// The just-presented world already is the requested last-frame backdrop. Copy
+	// it between frames without reopening a scene or rerendering the world/HUD.
+	if(mpScreenTexture &&
+		!pLowGfx->CopyPresentedFrameBufferToTexture(mpScreenTexture, 0,
+			pLowGfx->GetScreenSizeInt(), 0))
+		Warning("Could not copy the Vita inventory background; using black.\n");
 	return;
 #endif
 

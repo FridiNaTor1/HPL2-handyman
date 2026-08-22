@@ -442,6 +442,23 @@ namespace hpl {
 
 		while(!GetGameIsDone())
 		{
+			// GXM records a whole logical frame between BeginScene and EndScene.
+			// Present the completed Vita frame before update callbacks so menus and
+			// streamed levels can create immutable GPU resources between scenes. The
+			// queued GPU work then runs concurrently with the following CPU update.
+#if defined(HPL2_VITA)
+			if(bBufferSwap)
+			{
+				bBufferSwap = false;
+				START_TIMING(SwapBuffers)
+				mpGraphics->GetLowLevel()->SwapBuffers();
+				STOP_TIMING(SwapBuffers)
+				mpUpdater->RunMessage(eUpdateableMessage_OnPostBufferSwap);
+				bSwappedOnce = true;
+				if(mbRenderOnce) continue;
+			}
+#endif
+
 			//////////////////////////
 			// Check if application is in focus. On Wayland, the window cannot
 			// receive focus until its first presented buffer maps the surface.
@@ -516,6 +533,7 @@ namespace hpl {
 
 			////////////////////////////////////////////////
 			//Swap buffers and call callback, do this after update, so hardware can work during update
+#if !defined(HPL2_VITA)
 			if(bBufferSwap)
 			{
 				bBufferSwap = false;
@@ -532,6 +550,7 @@ namespace hpl {
 				bSwappedOnce =true;
 				if(mbRenderOnce) continue;
 			}
+#endif
 
 			//if(GetGameIsDone()) Log("3\n");
 

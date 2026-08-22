@@ -166,6 +166,7 @@ public:
 
 	void OnEnterContainer(const tString& asOldContainer);
 	void OnLeaveContainer(const tString& asNewContainer);
+	void OnPostBufferSwap();
 
 	void OnDraw(float afFrameTime);
 
@@ -230,6 +231,7 @@ private:
 
 	void CreateBackground();
 	void RenderBackgroundImage();
+	void CapturePendingBackground();
 	void CreateScreenTextures();
 	void DestroyBackground();
 
@@ -355,6 +357,9 @@ private:
 	cGuiGfxElement *mpScreenGfx;
 	iTexture *mpScreenBgTexture;
 	cGuiGfxElement *mpScreenBgGfx;
+#if defined(HPL2_VITA)
+	bool mbBackgroundCapturePending;
+#endif
 
 	cGuiGfxElement *mpWhiteGfx;
 

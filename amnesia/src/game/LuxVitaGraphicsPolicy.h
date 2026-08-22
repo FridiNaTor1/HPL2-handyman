@@ -8,6 +8,19 @@
 
 #include <cmath>
 
+#ifndef HPL2_VITA_TEXTURE_QUALITY_OVERRIDE
+#define HPL2_VITA_TEXTURE_QUALITY_OVERRIDE 1
+#endif
+
+static_assert(HPL2_VITA_TEXTURE_QUALITY_OVERRIDE >= 0 &&
+	HPL2_VITA_TEXTURE_QUALITY_OVERRIDE <= 1,
+	"the Vita texture-quality diagnostic override must be 0 or 1");
+
+inline int LuxVitaTextureQualityOverride()
+{
+	return HPL2_VITA_TEXTURE_QUALITY_OVERRIDE;
+}
+
 // Keep this policy independent of engine and VitaSDK headers.  The values are
 // the persistent integer representations used by main_settings.cfg.
 struct cLuxVitaGraphicsSettings
@@ -15,7 +28,8 @@ struct cLuxVitaGraphicsSettings
 	cLuxVitaGraphicsSettings()
 		: mlScreenWidth(960), mlScreenHeight(544), mlDisplay(0),
 		mbFullscreen(true), mbVSync(true), mbAdaptiveVSync(false),
-		mbLimitFPS(true), mlTextureQuality(1), mlTextureFilter(1),
+		mbLimitFPS(true),
+		mlTextureQuality(LuxVitaTextureQualityOverride()), mlTextureFilter(1),
 		mfTextureAnisotropy(2.0f), mbShadowsActive(true),
 		mlShadowQuality(0), mlShadowResolution(1),
 		mbWorldReflection(false), mbRefraction(false),
@@ -78,10 +92,11 @@ struct cLuxVitaGraphicsSettings
 
 inline int LuxVitaVisualDefaultsVersion()
 {
-	// Version 4 enables the bounded forward spotlight-shadow path. The policy is
-	// reapplied at every Vita launch; this marker remains useful when identifying
-	// profiles written by older builds.
-	return 4;
+	// Version 5 pairs bounded forward shadows with the renderer-owned native
+	// scene-color/bloom/gamma path. The standard deferred post chain remains off.
+	// The policy is reapplied at every Vita launch; this marker remains useful
+	// when identifying profiles written by older builds.
+	return 5;
 }
 
 inline bool LuxVitaShouldApplyVisualDefaults(int alPersistedVersion)
@@ -115,9 +130,10 @@ inline bool LuxVitaExposeGammaControl()
 }
 
 // SDL cannot apply a hardware gamma ramp on Vita. The forward renderer applies
-// gamma to scene draws in its shaders, but GUI images are submitted afterward
-// through the fixed GUI path. Use the same transfer for the two dark reference
-// patches in menu_gamma.tga so the calibration image remains meaningful.
+// one final scene composite transfer (or the same per-object transfer in its
+// direct fallback), while GUI images are submitted afterward through the fixed
+// GUI path. Use the same transfer for the two dark reference patches in
+// menu_gamma.tga so the calibration image remains meaningful.
 inline float LuxVitaGammaPreviewLuminance(unsigned int alSourceLevel,
 	float afGamma)
 {

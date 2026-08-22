@@ -8,42 +8,29 @@ separate directory on the memory card.
 
 - App name: `Amnesia: The Dark Descent`
 - Title ID: `AMNE00001`
-- Package version: `00.10`
+- Package version: `00.50`
 - LiveArea icon source: `sce_sys/icon0.png` (128x128, opaque PNG)
 
 The VPK root contains `eboot.bin`, generated `sce_sys/param.sfo`, the project
-icon, and the applicable open-source license/source notices. Retail game data
-and Sony's proprietary shader compiler never belong in the VPK.
+icon, applicable open-source license/source notices, and the exact validated
+`gxm-shader-cache-v1` catalog. Retail game data never belongs in the VPK.
 
-## Required shader compiler
+## Shader catalog
 
-vitaGL requires an extracted and decrypted `libshacccg.suprx` from software
-that the player is entitled to use. Follow the vitaGL prerequisite guide linked
-from <https://github.com/Rinnegatamante/vitaGL#prerequisites>; do not download a
-copy from an unofficial redistributor. The standard installed location is:
+The native GXM renderer first checks an exact validated writable cache:
 
 ```text
-ur0:/data/libshacccg.suprx
+ux0:data/Amnesia/gxm-shader-cache-v1
 ```
 
-For an easier first-time setup, the player may instead transfer their legal
-copy to this application-specific inbox:
-
-```text
-ux0:data/Amnesia/libshacccg.suprx
-```
-
-On launch, the game rejects directories, empty/implausibly short files, and
-files without an SCE module header. A valid inbox file is copied to a temporary
-file on `ur0:`, revalidated, and atomically renamed to the standard path, so an
-interrupted copy cannot leave a partial installed module. A valid existing
-standard module is never overwritten. vitaGL's existing PIB-compatible path,
-`ur0:data/external/libshacccg.suprx`, is also accepted and used in place without
-copying it.
-
-This module is not included in either the VPK or the source release. If none of
-the supported locations contains a valid user-supplied module, startup stops
-with an actionable error.
+It then checks the matching Release-bundled catalog at
+`app0:/gxm-shader-cache-v1`. Entries are accepted only when their
+program, stage, textual source, profile, size, hash, GXP signature, and GXM
+program validation all agree. The current Release ships all eleven program
+variants (22 stages) and 33 validated sampler contracts. App0-only startup and
+recovery from a one-byte-corrupt writable entry have both been runtime-tested.
+Release treats both locations as read-only; if both fail validation, startup
+stops with an actionable package-integrity error.
 
 ## Memory-card layout
 
@@ -51,7 +38,7 @@ All paths use Vita device-path spelling: there is no slash after `ux0:`.
 
 ```text
 ux0:data/Amnesia/
-├── libshacccg.suprx              # optional one-time install inbox
+├── gxm-shader-cache-v1/          # optional validated writable override/cache
 ├── game/
 │   ├── resources.cfg
 │   ├── materials.cfg
@@ -83,7 +70,7 @@ available as an optional preflight check.
 ## Copying retail data
 
 No staging or conversion step is required. Install
-`Amnesia-Vita-00.10.vpk`, create `ux0:data/Amnesia/game`, and use VitaShell USB
+`Amnesia-Vita-00.50.vpk`, create `ux0:data/Amnesia/game`, and use VitaShell USB
 or FTP to transfer either:
 
 - the contents of the Steam `Amnesia The Dark Descent` directory directly into
@@ -126,19 +113,28 @@ only Gamma. Resolution is fixed at 960x544, V-sync and the 60 FPS ceiling are
 enabled, and texture quality/filtering use the port's memory-aware values.
 These are compile-time/runtime policy choices rather than player presets.
 
-The purpose-built forward renderer selects at most the four strongest local
-lights per object. It supports authored environment-cubemap reflections on
-solid materials and one stable authored spotlight shadow at a bounded 256x256
-resolution. The shadow and reflection paths fall back cleanly when their
-resources cannot be created.
+The purpose-built forward renderer selects up to four stable local lights per
+object. It supports one bounded 256x256 spotlight shadow, one static
+projected 2D spotlight gobo coupled to that selected shadow light, and authored
+environment-cubemap reflections on `SolidDiffuse` materials. For that selected
+light, a valid static gobo replaces the analytic spotlight falloff and
+modulates its combined diffuse and specular contribution. The scene renders to
+an offscreen color target, feeds a subtle quarter-resolution bloom chain, and
+applies gamma exactly once in the final display composite. These paths fall
+back cleanly when their resources cannot be created.
 
 The acceptance target is a stable 60 FPS, but the current release does not
-promise that every retail scene already reaches that target. Deferred SSAO,
-planar/world reflections, the complete multi-light/point-light desktop shadow
-path, refraction, parallax, edge smoothing, screen post effects, and
-occlusion-query halos remain unavailable. Translucency and water use
-conservative basic fallbacks. The opt-in Debug Preview variant adds an FPS
+promise that every retail scene already reaches that target. Animated and cube
+gobos, authored radial and spotlight falloff maps, SSAO, planar/world
+reflections, the complete multi-light and point-light shadow paths, refraction
+and water distortion, and parallax remain unavailable. Translucency and water
+use conservative basic fallbacks. The opt-in Debug Preview variant adds an FPS
 counter to make remaining bottlenecks visible on real hardware.
+
+The rainy-hall intro has received unattended no-input comparison testing, but
+the complete campaign and performance on physical Vita hardware have not yet
+been verified. Vita3K results are useful for correctness checks and are not a
+physical-hardware performance measurement.
 
 ## Default controls
 
@@ -225,5 +221,4 @@ unstripped ELF and `vita-parse-core`/GDB. Release VPKs retain ordinary bounded
 
 The VPK is distributed with license notices and a matching Corresponding Source
 archive/relink recipe. Keep the VPK, source archive, and `SHA256SUMS` together.
-Neither the source release nor the VPK includes retail Amnesia assets or
-`libshacccg.suprx`.
+Neither the source release nor the VPK includes retail Amnesia assets.

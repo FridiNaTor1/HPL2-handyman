@@ -18,6 +18,13 @@
 
 #include <zlib.h>
 
+#if defined(_WIN32)
+#include <direct.h>
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#endif
+
 namespace
 {
 	struct cTestEntry
@@ -192,13 +199,100 @@ namespace
 	bool FileExists(const std::string& asPath)
 	{
 		struct stat statData;
-		return lstat(asPath.c_str(), &statData) == 0 && S_ISREG(statData.st_mode);
+#if defined(_WIN32)
+		return stat(asPath.c_str(), &statData) == 0 &&
+			S_ISREG(statData.st_mode);
+#else
+		return lstat(asPath.c_str(), &statData) == 0 &&
+			S_ISREG(statData.st_mode);
+#endif
 	}
 
 	bool DirectoryExists(const std::string& asPath)
 	{
 		struct stat statData;
-		return lstat(asPath.c_str(), &statData) == 0 && S_ISDIR(statData.st_mode);
+#if defined(_WIN32)
+		return stat(asPath.c_str(), &statData) == 0 &&
+			S_ISDIR(statData.st_mode);
+#else
+		return lstat(asPath.c_str(), &statData) == 0 &&
+			S_ISDIR(statData.st_mode);
+#endif
+	}
+
+	bool MakeDirectory(const std::string& asPath)
+	{
+#if defined(_WIN32)
+		return _mkdir(asPath.c_str()) == 0;
+#else
+		return mkdir(asPath.c_str(), 0700) == 0;
+#endif
+	}
+
+	bool MakeTestDirectory(std::string& asPath)
+	{
+#if defined(_WIN32)
+		char tempRoot[MAX_PATH + 1] = {};
+		char tempFile[MAX_PATH + 1] = {};
+		const DWORD rootLength = GetTempPathA(MAX_PATH, tempRoot);
+		if(rootLength == 0 || rootLength > MAX_PATH ||
+			GetTempFileNameA(tempRoot, "lcs", 0, tempFile) == 0 ||
+			DeleteFileA(tempFile) == 0 || _mkdir(tempFile) != 0)
+			return false;
+		asPath = tempFile;
+		for(std::size_t i = 0; i < asPath.size(); ++i)
+			if(asPath[i] == '\\') asPath[i] = '/';
+		return true;
+#else
+		char tempTemplate[] = "/tmp/lux-custom-story-test-XXXXXX";
+		char* temp = mkdtemp(tempTemplate);
+		if(temp == NULL) return false;
+		asPath = temp;
+		return true;
+#endif
+	}
+
+	bool TruncateFile(const std::string& asPath, long long alSize)
+	{
+		if(alSize < 0) return false;
+#if defined(_WIN32)
+		const int file = _open(asPath.c_str(), _O_RDWR | _O_BINARY);
+		if(file < 0) return false;
+		const bool succeeded = _chsize_s(file,
+			static_cast<__int64>(alSize)) == 0;
+		return _close(file) == 0 && succeeded;
+#else
+		return truncate(asPath.c_str(), static_cast<off_t>(alSize)) == 0;
+#endif
+	}
+
+	bool SetPathTimes(const std::string& asPath, std::time_t aTime)
+	{
+#if defined(_WIN32)
+		const HANDLE handle = CreateFileA(asPath.c_str(), FILE_WRITE_ATTRIBUTES,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+			OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+		if(handle == INVALID_HANDLE_VALUE) return false;
+		const LONGLONG unixEpochInFileTimeSeconds = 11644473600LL;
+		const LONGLONG seconds = static_cast<LONGLONG>(aTime);
+		if(seconds < -unixEpochInFileTimeSeconds)
+		{
+			CloseHandle(handle);
+			return false;
+		}
+		const ULONGLONG ticks = static_cast<ULONGLONG>(
+			seconds + unixEpochInFileTimeSeconds) * 10000000ULL;
+		FILETIME fileTime;
+		fileTime.dwLowDateTime = static_cast<DWORD>(ticks);
+		fileTime.dwHighDateTime = static_cast<DWORD>(ticks >> 32);
+		const bool succeeded = SetFileTime(handle, NULL, &fileTime,
+			&fileTime) != 0;
+		return CloseHandle(handle) != 0 && succeeded;
+#else
+		struct utimbuf times;
+		times.actime = times.modtime = aTime;
+		return utime(asPath.c_str(), &times) == 0;
+#endif
 	}
 
 	bool WriteText(const std::string& asPath, const std::string& asText)
@@ -251,7 +345,11 @@ namespace
 	bool RemoveTree(const std::string& asPath)
 	{
 		struct stat statData;
+#if defined(_WIN32)
+		if(stat(asPath.c_str(), &statData) != 0) return errno == ENOENT;
+#else
 		if(lstat(asPath.c_str(), &statData) != 0) return errno == ENOENT;
+#endif
 		if(!S_ISDIR(statData.st_mode)) return std::remove(asPath.c_str()) == 0;
 		DIR* directory = opendir(asPath.c_str());
 		if(directory == NULL) return false;
@@ -263,7 +361,11 @@ namespace
 			if(!RemoveTree(asPath + "/" + name)) { closedir(directory); return false; }
 		}
 		closedir(directory);
+#if defined(_WIN32)
+		return _rmdir(asPath.c_str()) == 0;
+#else
 		return rmdir(asPath.c_str()) == 0;
+#endif
 	}
 
 	bool NoStagingFolders(const std::string& asRoot)
@@ -292,27 +394,25 @@ namespace
 
 int main()
 {
-	char tempTemplate[] = "/tmp/lux-custom-story-test-XXXXXX";
-	char* temp = mkdtemp(tempTemplate);
-	if(temp == NULL) return Fail("could not create test directory");
-	const std::string root(temp);
+	std::string root;
+	if(!MakeTestDirectory(root))
+		return Fail("could not create test directory");
 	const std::string installRoot = root + "/custom_stories";
-	if(mkdir(installRoot.c_str(), 0700) != 0)
+	if(!MakeDirectory(installRoot))
 		return Fail("could not create install root");
 	const std::string manualPrefixDir =
 		installRoot + "/.amnesia-import-manual-story";
 	const std::string markedStaleDir =
 		installRoot + "/.amnesia-import-999999-1-0";
-	if(mkdir(manualPrefixDir.c_str(), 0700) != 0 ||
-		mkdir(markedStaleDir.c_str(), 0700) != 0 ||
+	if(!MakeDirectory(manualPrefixDir) ||
+		!MakeDirectory(markedStaleDir) ||
 		!WriteText(manualPrefixDir + "/keep.txt", "user data") ||
 		!WriteText(markedStaleDir + "/.amnesia-import-marker",
 			"HPL2 Custom Story import staging v1\n"))
 		return Fail("could not create stale-cleanup fixtures");
-	struct utimbuf oldTimes;
-	oldTimes.actime = oldTimes.modtime = std::time(NULL) - 48 * 60 * 60;
-	if(utime(manualPrefixDir.c_str(), &oldTimes) != 0 ||
-		utime(markedStaleDir.c_str(), &oldTimes) != 0)
+	const std::time_t oldTime = std::time(NULL) - 48 * 60 * 60;
+	if(!SetPathTimes(manualPrefixDir, oldTime) ||
+		!SetPathTimes(markedStaleDir, oldTime))
 		return Fail("could not age stale-cleanup fixtures");
 
 	const std::string config =
@@ -468,7 +568,8 @@ int main()
 	if(!CopyFile(zipPath, truncatedPath)) return Fail("could not copy truncated ZIP");
 	struct stat truncatedStat;
 	if(stat(truncatedPath.c_str(), &truncatedStat) != 0 ||
-		truncate(truncatedPath.c_str(), truncatedStat.st_size - 10) != 0)
+		!TruncateFile(truncatedPath,
+			static_cast<long long>(truncatedStat.st_size) - 10))
 		return Fail("could not truncate ZIP");
 	result = LuxImportCustomStoryArchive(truncatedPath,
 		"truncated.zip", installRoot);

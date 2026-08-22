@@ -26,11 +26,7 @@
 
 #include <memory.h>
 
-#ifdef HPL2_VITA
-#include "impl/VitaGLCompat.h"
-#else
 #include <GL/glew.h>
-#endif
 
 
 namespace hpl {
@@ -94,12 +90,8 @@ namespace hpl {
 
 
 				int lSize = (int)pElement->Size() * GetVertexFormatByteSize(pElement->mFormat);
-#if !defined(HPL2_VITA)
-				// Desktop GL can orphan the old store before the upload. vitaGL
-				// allocates a complete store for both calls, so doing this there
-				// doubles allocation pressure for every animated mesh update.
+				// Orphan the old desktop GL store before uploading the replacement.
 				glBufferDataARB(GL_ARRAY_BUFFER_ARB, lSize,	NULL, usageType);
-#endif
 				glBufferDataARB(GL_ARRAY_BUFFER_ARB, lSize, pElement->GetArrayPtr(), usageType);
 			}
 		}
@@ -182,13 +174,6 @@ namespace hpl {
 
 		glBindBufferARB(GL_ARRAY_BUFFER_ARB,0);
 
-#ifdef HPL2_VITA
-		// Generic attributes and fixed-function client arrays are independent
-		// in vitaGL.  Clear the custom-program side unconditionally so a later
-		// program-0 GUI draw cannot inherit a mesh stream.
-		DisableVitaGLCustomVertexAttributes();
-#endif
-
 		for(size_t i=0; i<mvElementArrays.size(); ++i)
 		{
 			cVtxBufferGLElementArray *pElement = mvElementArrays[i];
@@ -196,9 +181,6 @@ namespace hpl {
 			//Log("Unbinding %d handle %d, type: %d\n",i,pElement->mlGLHandle, pElement->mType);
 			
 			int lTextureUnit = GetVertexElementTextureUnit(pElement->mType);
-#ifdef HPL2_VITA
-			if(lTextureUnit >= 2) continue;
-#endif
 			if(lTextureUnit >=0) glClientActiveTextureARB(GL_TEXTURE0_ARB + lTextureUnit);
 
 			glDisableClientState( GetGLArrayFromVertexElement(pElement->mType) );
@@ -261,36 +243,6 @@ namespace hpl {
 
 	void cVertexBufferOGL_VBO::SetVertexStates()
 	{
-#ifdef HPL2_VITA
-		if(IsVitaGLCustomProgramActive())
-		{
-			PrepareVitaGLCustomVertexAttributes();
-
-			for(size_t i = 0; i < mvElementArrays.size(); ++i)
-			{
-				cVtxBufferGLElementArray *pElement = mvElementArrays[i];
-				const int lAttribute =
-					GetVitaGLAttributeFromVertexElement(pElement->mType);
-				if(lAttribute < 0) continue;
-
-				const GLenum GLType =
-					GetGLTypeFromVertexFormat(pElement->mFormat);
-				const GLboolean bNormalized =
-					pElement->mType == eVertexBufferElement_Color0 &&
-					pElement->mFormat == eVertexBufferElementFormat_Byte
-						? GL_TRUE : GL_FALSE;
-
-				glBindBufferARB(GL_ARRAY_BUFFER_ARB, pElement->mlGLHandle);
-				glEnableVertexAttribArray(lAttribute);
-				glVertexAttribPointer(lAttribute, pElement->mlElementNum,
-					GLType, bNormalized, 0, (char*)NULL);
-			}
-
-			glBindBufferARB(GL_ARRAY_BUFFER_ARB, 0);
-			return;
-		}
-#endif
-
 		////////////////////////////////////////
 		// Set all vertices except position
 		bool bHadExtraTextureUnit = false;
@@ -305,9 +257,6 @@ namespace hpl {
 			int lSize = pElement->mlElementNum;
 
 			int lTextureUnit = GetVertexElementTextureUnit(pElement->mType);
-#ifdef HPL2_VITA
-			if(lTextureUnit >= 2) continue;
-#endif
 			if(lTextureUnit >=0) {
 				if(lTextureUnit>0)bHadExtraTextureUnit = true;
 				glClientActiveTextureARB(GL_TEXTURE0_ARB + lTextureUnit);

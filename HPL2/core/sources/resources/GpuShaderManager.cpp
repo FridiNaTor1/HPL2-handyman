@@ -86,6 +86,15 @@ namespace hpl {
 		if(mpLowLevelGraphics->GetCaps(eGraphicCaps_ShaderModel_3))		mpPreprocessParser->GetEnvVarContainer()->Add("ShaderModel_3");
 		if(mpLowLevelGraphics->GetCaps(eGraphicCaps_ShaderModel_4))		mpPreprocessParser->GetEnvVarContainer()->Add("ShaderModel_4");
 
+#ifdef HPL2_VITA
+		/*
+		 * Native GXM exposes a closed, identity-checked Cg catalog. Keep the
+		 * capability variables above, but never feed the desktop GLSL array
+		 * probe into the process-global Vita shader compiler.
+		 */
+		return;
+#endif
+
 		/////////////////////////
 		// Test Feature support
 		if(IsShaderSupported("_test_array_support_frag.glsl", eGpuShaderType_Fragment)==false)
