@@ -52,6 +52,14 @@
 #include "graphics/VertexBuffer.h"
 #include "graphics/MeshCreator.h"
 
+#if defined(HPL2_VITA)
+#include "graphics/Material.h"
+#include "graphics/MaterialType.h"
+#include "graphics/VitaForwardDecalPolicy.h"
+#include "impl/VertexBufferVitaGxm.h"
+#include "impl/VitaGxmResourcePolicy.h"
+#endif
+
 #include "physics/Physics.h"
 #include "physics/PhysicsWorld.h"
 #include "physics/CollideShape.h"
@@ -63,6 +71,23 @@
 #include <cstring>
 
 namespace hpl {
+
+#if defined(HPL2_VITA)
+	namespace {
+		bool VitaMapStaticSubMeshCanShareBatch(cSubMesh *apSubMesh,
+			cMaterial *apMaterial)
+		{
+			const bool bOneSidedWorldReflection = apSubMesh != NULL &&
+				apSubMesh->GetIsOneSided() && apMaterial != NULL &&
+				apMaterial->HasWorldReflection();
+			const bool bIsDecalMaterial = apMaterial != NULL &&
+				apMaterial->GetType() != NULL &&
+				apMaterial->GetType()->IsDecal();
+			return VitaForwardStaticSubMeshCanShareBatch(
+				bOneSidedWorldReflection, bIsDecalMaterial);
+		}
+	}
+#endif
 
 	//////////////////////////////////////////////////////////////////////////
 	// PUBLIC DATA
@@ -351,6 +376,15 @@ namespace hpl {
 			lDeltaTime = cPlatform::GetApplicationTime() - lStartTime;
 			if(gbLogTiming) Log("  Entities: %d ms\n", lDeltaTime);
 		}
+
+#if defined(HPL2_VITA)
+		// Raw community maps can devote tens of MiB to embedded decal vertex
+		// text. Every loader above consumes its XML synchronously, so the DOM is
+		// no longer needed while the persistent world and Newton broad phase are
+		// compiled. Releasing it here lowers both the peak and fragmentation.
+		hplDelete(pDoc);
+		pDoc = NULL;
+#endif
 			
 		//////////////////////////////
 		// Compile
@@ -367,7 +401,7 @@ namespace hpl {
 		// Final clean up
 		STLDeleteAll(mlstStaticShapeBodies);
 
-		hplDelete(pDoc);
+		if(pDoc != NULL) hplDelete(pDoc);
 		
 		lDeltaTime = cPlatform::GetApplicationTime() - lLoadStartTime;
 		if(gbLogTiming) Log("  Total: %d ms\n", lDeltaTime);
@@ -1015,7 +1049,13 @@ namespace hpl {
 			cXmlElement* pXmlEntity = it.Next()->ToElement();
 
 			CreateStaticObjectEntity(pXmlEntity, lstMeshEntities, pTempContainer);
+#if defined(HPL2_VITA)
+			pXmlStaticObjects->DestroyChild(pXmlEntity);
+#endif
 		}
+#if defined(HPL2_VITA)
+		apXmlContents->DestroyChild(pXmlStaticObjects);
+#endif
 		lDeltaTime = cPlatform::GetApplicationTime() - lStartTime;
 		if(gbLogTiming) Log("    MeshEntity Loading: %d ms\n", lDeltaTime);
 
@@ -1031,7 +1071,13 @@ namespace hpl {
 				cXmlElement* pXmlEntity = primIt.Next()->ToElement();
 				
 				CreatePrimitive(pXmlEntity, lstMeshEntities, pTempContainer);
+#if defined(HPL2_VITA)
+				pXmlPrimitives->DestroyChild(pXmlEntity);
+#endif
 			}
+#if defined(HPL2_VITA)
+			apXmlContents->DestroyChild(pXmlPrimitives);
+#endif
 			lDeltaTime = cPlatform::GetApplicationTime() - lStartTime;
 			if(gbLogTiming) Log("    Primitive Loading: %d ms\n", lDeltaTime);
 		}
@@ -1048,10 +1094,16 @@ namespace hpl {
 				cXmlElement* pXmlEntity = decalIt.Next()->ToElement();
 
 				CreateDecal(pXmlEntity, lstMeshEntities, pTempContainer);
+#if defined(HPL2_VITA)
+				pXmlDecals->DestroyChild(pXmlEntity);
+#endif
 			}
 			lDeltaTime = cPlatform::GetApplicationTime() - lStartTime;
 			if(gbLogTiming) Log("    Decal Loading: %d ms\n", lDeltaTime);
 		}
+#if defined(HPL2_VITA)
+		if(pXmlDecals != NULL) apXmlContents->DestroyChild(pXmlDecals);
+#endif
 		
 
 		if(mlCurrentFlags & eWorldLoadFlag_FastStaticLoad)
@@ -1069,7 +1121,13 @@ namespace hpl {
 				cXmlElement* pXmlCombo = comboIt.Next()->ToElement();
 
 				CreateStaticObjectCombo(pXmlCombo, lstMeshEntities, pTempContainer);
+#if defined(HPL2_VITA)
+				pXmlObjectCombos->DestroyChild(pXmlCombo);
+#endif
 			}
+#if defined(HPL2_VITA)
+			apXmlContents->DestroyChild(pXmlObjectCombos);
+#endif
 			lDeltaTime = cPlatform::GetApplicationTime() - lStartTime;
 			if(gbLogTiming) Log("    Object Combining: %d ms\n", lDeltaTime);
 		}
@@ -1079,6 +1137,16 @@ namespace hpl {
 		//Log(" ==================== COMPILING BEGIN ===========================\n");
 		lStartTime = cPlatform::GetApplicationTime();
 		pTempContainer->Compile();
+#if defined(HPL2_VITA)
+		mmapVitaTemporaryMeshReferences.clear();
+		mmapVitaTemporaryMeshEntries.clear();
+		for(tMeshEntityListIt meshIt = lstMeshEntities.begin();
+			meshIt != lstMeshEntities.end(); ++meshIt)
+		{
+			mmapVitaTemporaryMeshEntries[*meshIt] = meshIt;
+		}
+		CountVitaTemporaryMeshReferences(pTempContainer->GetRoot());
+#endif
 		lDeltaTime = cPlatform::GetApplicationTime() - lStartTime;
 		if(gbLogTiming) Log("    Compilation: %d ms\n", lDeltaTime);
 		//Log(" ==================== COMPILING END ===========================\n");
@@ -1098,9 +1166,25 @@ namespace hpl {
 		
 		/////////////////////////////////
 		//Clean up
-        STLDeleteAll(lstMeshEntities);
+		STLDeleteAll(lstMeshEntities);
 		STLDeleteAll(mlstTempStaticUserData);
 		hplDelete(pTempContainer);
+
+#if defined(HPL2_VITA)
+		mmapVitaTemporaryMeshReferences.clear();
+		mmapVitaTemporaryMeshEntries.clear();
+		// Raw maps can contain thousands of authored primitive-collider bodies.
+		// Creating their Newton objects while every temporary source mesh is still
+		// alive makes those two independent peaks overlap. The saved descriptions
+		// are sufficient to reproduce the exact bodies after source-mesh cleanup;
+		// Vita never serializes them into an on-device cache afterward.
+		for(tHplMapShapeBodyListIt shapeIt = mlstStaticShapeBodies.begin();
+			shapeIt != mlstStaticShapeBodies.end(); ++shapeIt)
+		{
+			CreateShapeBody(*shapeIt);
+		}
+		STLDeleteAll(mlstStaticShapeBodies);
+#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -1173,6 +1257,66 @@ namespace hpl {
 			CombineAndCreateMeshesAndPhysics(apNode->GetObjectList());
 		}	
 	}
+
+#if defined(HPL2_VITA)
+	//-----------------------------------------------------------------------
+
+	void cWorldLoaderHplMap::CountVitaTemporaryMeshReferences(
+		iRenderableContainerNode *apNode)
+	{
+		if(apNode == NULL) return;
+		for(tRenderableListIt objectIt = apNode->GetObjectList()->begin();
+			objectIt != apNode->GetObjectList()->end(); ++objectIt)
+		{
+			cSubMeshEntity *pSubMesh =
+				static_cast<cSubMeshEntity*>(*objectIt);
+			cMeshEntity *pOwner = static_cast<cMeshEntity*>(
+				pSubMesh->GetEntityParent());
+			if(pOwner != NULL) ++mmapVitaTemporaryMeshReferences[pOwner];
+		}
+		for(tRenderableContainerNodeListIt childIt =
+				apNode->GetChildNodeList()->begin();
+			childIt != apNode->GetChildNodeList()->end(); ++childIt)
+		{
+			CountVitaTemporaryMeshReferences(*childIt);
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cWorldLoaderHplMap::RetireVitaTemporaryMeshes(
+		tRenderableList *apObjectList)
+	{
+		if(apObjectList == NULL) return;
+		for(tRenderableListIt objectIt = apObjectList->begin();
+			objectIt != apObjectList->end(); ++objectIt)
+		{
+			cSubMeshEntity *pSubMesh =
+				static_cast<cSubMeshEntity*>(*objectIt);
+			cMeshEntity *pOwner = static_cast<cMeshEntity*>(
+				pSubMesh->GetEntityParent());
+			std::map<cMeshEntity*, unsigned int>::iterator referenceIt =
+				mmapVitaTemporaryMeshReferences.find(pOwner);
+			if(referenceIt == mmapVitaTemporaryMeshReferences.end() ||
+				referenceIt->second == 0)
+			{
+				continue;
+			}
+			--referenceIt->second;
+			if(referenceIt->second != 0) continue;
+
+			std::map<cMeshEntity*, tMeshEntityListIt>::iterator entryIt =
+				mmapVitaTemporaryMeshEntries.find(pOwner);
+			if(entryIt != mmapVitaTemporaryMeshEntries.end())
+			{
+				*entryIt->second = NULL;
+				mmapVitaTemporaryMeshEntries.erase(entryIt);
+			}
+			mmapVitaTemporaryMeshReferences.erase(referenceIt);
+			hplDelete(pOwner);
+		}
+	}
+#endif
 	
 	//-----------------------------------------------------------------------
 
@@ -1245,10 +1389,54 @@ namespace hpl {
 		if(gbLog) Log(" Check for mesh combination sequences!\n");
 
 		int lFirstInSequence = 0; //Index of first object to be combined.
+#if defined(HPL2_VITA)
+		uint32_t lCombinedVertexCount = 0;
+#endif
 		for(size_t i=0; i< vMeshObjects.size(); ++i)
 		{
 			iRenderable *pMeshObject = vMeshObjects[i];
 
+#if defined(HPL2_VITA)
+			// Native forward meshes use 16-bit indices. Split otherwise-compatible
+			// static-object runs before the combined vertex stream crosses that
+			// bounded ABI; the desktop renderers can continue batching the full run.
+			cHplMapStaticUserData* pCurrentObjectUserData =
+				(cHplMapStaticUserData*)static_cast<cSubMeshEntity*>(
+					pMeshObject)->GetUserData();
+			const uint32_t lObjectVertexCount =
+				pCurrentObjectUserData->mbVisible
+					? static_cast<uint32_t>(
+						pMeshObject->GetVertexBuffer()->GetVertexNum())
+					: 0;
+			if(!VitaGxmStaticMeshBatchCanAppend(0, lObjectVertexCount))
+			{
+				// An individually oversized source mesh is unsupported by the
+				// U16 native layout. Isolate it so it cannot make otherwise valid
+				// compatible meshes in the following run disappear with it.
+				if(i > static_cast<size_t>(lFirstInSequence))
+				{
+					CombineObjectsAndCreateMeshEntity(vMeshObjects,
+						lFirstInSequence, static_cast<int>(i) - 1);
+				}
+				CombineObjectsAndCreateMeshEntity(vMeshObjects,
+					static_cast<int>(i), static_cast<int>(i));
+				lFirstInSequence = static_cast<int>(i) + 1;
+				lCombinedVertexCount = 0;
+				continue;
+			}
+			if(i > static_cast<size_t>(lFirstInSequence) &&
+				!VitaGxmStaticMeshBatchCanAppend(lCombinedVertexCount,
+					lObjectVertexCount))
+			{
+				CombineObjectsAndCreateMeshEntity(vMeshObjects,
+					lFirstInSequence, static_cast<int>(i) - 1);
+				lFirstInSequence = static_cast<int>(i);
+				lCombinedVertexCount = 0;
+			}
+			if(VitaGxmStaticMeshBatchCanAppend(lCombinedVertexCount,
+				lObjectVertexCount))
+				lCombinedVertexCount += lObjectVertexCount;
+#endif
 
 			if(gbLog) Log("  %d Checking '%s', material: %d, cast shadows: %d\n",i,pMeshObject->GetName().c_str(),
 				pMeshObject->GetMaterial(),
@@ -1272,6 +1460,9 @@ namespace hpl {
 				{
 					CombineObjectsAndCreateMeshEntity(vMeshObjects, lFirstInSequence, (int) i);
 					lFirstInSequence = (int)i+1;
+#if defined(HPL2_VITA)
+					lCombinedVertexCount = 0;
+#endif
 				}
 			}
 			////////////////////////
@@ -1330,6 +1521,13 @@ namespace hpl {
 			}
 		}
 		mlCombineBodyTimeTotal += cPlatform::GetApplicationTime() - lStartTime;
+#if defined(HPL2_VITA)
+		// Each temporary submesh belongs to exactly one compiled box-tree node.
+		// Once that node has produced both its render and Newton batches, retire
+		// source entities whose final submesh reference was consumed. This avoids
+		// retaining thousands of native source meshes until the whole map is done.
+		RetireVitaTemporaryMeshes(apObjectList);
+#endif
 	}
 	
 	//-----------------------------------------------------------------------
@@ -1371,6 +1569,17 @@ namespace hpl {
 		{
 			return;
 		}
+
+#if defined(HPL2_VITA)
+		if(static_cast<uint32_t>(lTotalVtxAmount) >
+			kVitaGxmMaximumStaticMeshVertices)
+		{
+			Error("[vita-gxm-map] Refusing oversized combined mesh '%s' "
+				"with %d vertices; the native limit is %u.\n", sName.c_str(),
+				lTotalVtxAmount, kVitaGxmMaximumStaticMeshVertices);
+			return;
+		}
+#endif
 
 		//Increase the name count
 		mlCombinedMeshNameCount++; 
@@ -1487,6 +1696,20 @@ namespace hpl {
 		//Add to list
 		mlstStaticMeshEntities.push_back(pMeshEntity);
 		mlStaticMeshEntitiesCreated++;
+
+#if defined(HPL2_VITA)
+		// Bounds, physics input, and the persistent native upload are complete.
+		// These loader-owned combined meshes are immutable and Vita never writes a
+		// cache on-device, so retaining another full set of Float streams only
+		// multiplies peak memory on dense custom maps.
+		cVertexBufferVitaGxm *pVitaVertexBuffer =
+			static_cast<cVertexBufferVitaGxm*>(pVtxBuffer);
+		if(!pVitaVertexBuffer->ReleaseStaticCpuVertexData())
+		{
+			Warning("[vita-gxm-map] Could not release CPU vertices for combined "
+				"mesh '%s'.\n", sName.c_str());
+		}
+#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -1561,33 +1784,67 @@ namespace hpl {
 			////////////////////////
 			//Get vertex copy and transform
 			iVertexBuffer *pSubVtxBuffer = pObject->GetVertexBuffer();
-			iVertexBuffer *pTransformedVtxBuffer = pSubVtxBuffer->CreateCopy(	eVertexBufferType_Software, eVertexBufferUsageType_Static,
-																				eVertexElementFlag_Position);
+#if defined(HPL2_VITA)
+			// Newton consumes only CPU positions and indices here. Building a
+			// temporary compiled forward vertex stream for every source object
+			// retained another 72 bytes per vertex at the map-loading peak.
+			const float *pSourcePositions =
+				pSubVtxBuffer->GetFloatArray(eVertexBufferElement_Position);
+			const unsigned int *pSourceIndices = pSubVtxBuffer->GetIndices();
+			const int lSourceStride =
+				pSubVtxBuffer->GetElementNum(eVertexBufferElement_Position);
+			const int lSourceVertexCount = pSubVtxBuffer->GetVertexNum();
+			const int lSourceIndexCount = pSubVtxBuffer->GetIndexNum();
+			const cMatrixf& mtxWorld = pObject->GetWorldMatrix();
+			for(int vertex = 0; vertex < lSourceVertexCount; ++vertex)
+			{
+				const float *pSource =
+					pSourcePositions + vertex * lSourceStride;
+				const cVector3f transformed = cMath::MatrixMul(mtxWorld,
+					cVector3f(pSource[0], pSource[1], pSource[2]));
+				pDataArray[0] = transformed.x;
+				pDataArray[1] = transformed.y;
+				pDataArray[2] = transformed.z;
+				pDataArray[3] = lSourceStride > 3 ? pSource[3] : 1.0f;
+				pDataArray += 4;
+			}
+			for(int index = 0; index < lSourceIndexCount; ++index)
+				pIndexArray[index] = pSourceIndices[index] + lIdxOffset;
+			lIdxOffset += lSourceVertexCount;
+			pIndexArray += lSourceIndexCount;
+#else
+			iVertexBuffer *pTransformedVtxBuffer = pSubVtxBuffer->CreateCopy(
+				eVertexBufferType_Software, eVertexBufferUsageType_Static,
+				eVertexElementFlag_Position);
 			pTransformedVtxBuffer->Transform(pObject->GetWorldMatrix());
-			
+
 			////////////////////////
 			//Copy the data
 			int lAmount = pTransformedVtxBuffer->GetVertexNum() * 4;
 
 			if(gbLog) Log("    Amount: %d\n", lAmount);
 
-			memcpy(pDataArray, pTransformedVtxBuffer->GetFloatArray(eVertexBufferElement_Position), lAmount * sizeof(float));
+			memcpy(pDataArray,
+				pTransformedVtxBuffer->GetFloatArray(
+					eVertexBufferElement_Position),
+				lAmount * sizeof(float));
 			pDataArray += lAmount;
 
 			//Copy to index array and increase index pointer
 			unsigned int* pTransIdxArray = pTransformedVtxBuffer->GetIndices();
 			for(int i=0; i<pTransformedVtxBuffer->GetIndexNum(); ++i)
-			{
 				pIndexArray[i] = pTransIdxArray[i] + lIdxOffset;
-			}
 
 			lIdxOffset += pTransformedVtxBuffer->GetVertexNum();
 			pIndexArray += pTransformedVtxBuffer->GetIndexNum();
 
 			hplDelete(pTransformedVtxBuffer);
+#endif
 		}
 
+#if !defined(HPL2_VITA)
 		pVtxBuffer->Compile(0);
+#endif
 
 
 		///////////////////////////////////////////
@@ -1760,10 +2017,15 @@ namespace hpl {
 			pUserData->mbCharCollider = bIsCharCollider;
 
 			//If one sided and world reflector, do not combine!
+#if defined(HPL2_VITA)
+			pUserData->mbCombine =
+				VitaMapStaticSubMeshCanShareBatch(pSubMesh, pMaterial);
+#else
 			if(pSubMesh->GetIsOneSided() && pMaterial && pMaterial->HasWorldReflection())
 				pUserData->mbCombine = false;
 			else
 				pUserData->mbCombine = true;
+#endif
 
 			
 			pSubEnt->SetUserData(pUserData);
@@ -1847,7 +2109,9 @@ namespace hpl {
 
 			/////////////////////////////////////
 			// Create Shapes Body
-			CreateShapeBody(pShapeBody);	
+#if !defined(HPL2_VITA)
+			CreateShapeBody(pShapeBody);
+#endif
 		}
 	}
 
@@ -1990,10 +2254,15 @@ namespace hpl {
 				pUserData->mbCharCollider = false;
 				
 				//If one sided and world reflector, do not combine!
+#if defined(HPL2_VITA)
+				pUserData->mbCombine =
+					VitaMapStaticSubMeshCanShareBatch(pSubMesh, pMaterial);
+#else
 				if(pSubMesh->GetIsOneSided() && pMaterial->HasWorldReflection())
 					pUserData->mbCombine = false;
 				else
 					pUserData->mbCombine = true;
+#endif
 				
 
 				pSubEnt->SetUserData(pUserData);
@@ -2078,6 +2347,21 @@ namespace hpl {
 				pUserData->mbCollides = false;
 				pUserData->mbVisible = true;
 				pUserData->mbCharCollider = false;
+#if defined(HPL2_VITA)
+				// Source-contributing decals need independent forward-lighting bounds.
+				// Multiplicative decals inherit the already-lit destination and can
+				// safely retain the original static batching optimization.
+				cMaterial *pDecalMaterial = pSubEnt->GetMaterial();
+				pUserData->mbCombine = VitaForwardDecalCanShareLightingBatch(
+					VitaForwardDecalBlendBehaviorFromMaterialBlendMode(
+						pDecalMaterial != NULL
+							? pDecalMaterial->GetBlendMode()
+							: eMaterialBlendMode_LastEnum));
+#else
+				// Deferred renderers light the destination after decals are composed,
+				// so same-material decals retain the original static batching policy.
+				pUserData->mbCombine = true;
+#endif
 
 				pSubEnt->SetUserData(pUserData);
 				mlstTempStaticUserData.push_back(pUserData);

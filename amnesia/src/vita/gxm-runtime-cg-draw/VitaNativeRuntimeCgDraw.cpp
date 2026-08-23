@@ -180,9 +180,9 @@ namespace
 	static const unsigned int kRenderTargetSize = 64;
 	static const unsigned int kSecondRenderTargetSize = 32;
 	static const unsigned int kCopyTextureSize = 32;
-	static const unsigned int kExpectedForwardVariantCount = 11;
-	static const unsigned int kExpectedForwardShaderCount = 22;
-	static const unsigned int kExpectedForwardSamplerBindingCount = 33;
+	static const unsigned int kExpectedForwardVariantCount = 13;
+	static const unsigned int kExpectedForwardShaderCount = 26;
+	static const unsigned int kExpectedForwardSamplerBindingCount = 44;
 #if HPL2_RUNTIME_CG_FORWARD_TEXTURE_PROOF
 	static const unsigned int kForwardTextureProofFrameCount =
 		HPL2_RUNTIME_CG_FORWARD_TEXTURE_PROOF_FRAME_COUNT;

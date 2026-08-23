@@ -62,9 +62,12 @@ namespace hpl {
 	public:
 		cPostEffect_ColorConvTex(cGraphics *apGraphics, cResources *apResources, iPostEffectType *apType);
 		~cPostEffect_ColorConvTex();
+		void Reset();
 
 	private:
+		void OnSetActive(bool abX);
 		void OnSetParams();
+		void SyncVitaRenderer();
 		iPostEffectParams *GetTypeSpecificParams() { return &mParams; }
 		
 		iTexture* RenderEffect(iTexture *apInputTexture, iFrameBuffer *apFinalTempBuffer);

@@ -27,6 +27,9 @@
 #include "graphics/Texture.h"
 #include "graphics/GPUProgram.h"
 #include "graphics/GPUShader.h"
+#if defined(HPL2_VITA)
+#include "graphics/RendererVitaForward.h"
+#endif
 
 #include "system/PreprocessParser.h"
 
@@ -93,6 +96,9 @@ namespace hpl {
 #ifdef HPL2_VITA
 		mbClearFrameBuffer = true;
 		SetDisabled(true);
+		static_cast<cRendererVitaForward *>(
+			mpGraphics->GetRenderer(eRenderer_Main))->
+			ResetImageTrailPostEffect();
 		return;
 #endif
 		OnScreenSizeChanged();
@@ -111,6 +117,11 @@ namespace hpl {
 	void cPostEffect_ImageTrail::Reset()
 	{
 		mbClearFrameBuffer = true;
+#if defined(HPL2_VITA)
+		static_cast<cRendererVitaForward *>(
+			mpGraphics->GetRenderer(eRenderer_Main))->
+			ResetImageTrailPostEffect();
+#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -118,7 +129,8 @@ namespace hpl {
 	void cPostEffect_ImageTrail::OnScreenSizeChanged()
 	{
 #ifdef HPL2_VITA
-		// The Vita forward path deliberately owns no post-effect history target.
+		// The renderer owns the bounded native history target; this legacy effect
+		// object must not allocate a duplicate rectangle target.
 		return;
 #endif
 		if(mpAccumBuffer)
@@ -154,7 +166,7 @@ namespace hpl {
 
 	void cPostEffect_ImageTrail::OnSetParams()
 	{
-		
+		SyncVitaRenderer();
 	}
 
 	//-----------------------------------------------------------------------
@@ -165,6 +177,22 @@ namespace hpl {
 		{
 			Reset();
 		}
+		else
+		{
+			SyncVitaRenderer();
+		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cPostEffect_ImageTrail::SyncVitaRenderer()
+	{
+#if defined(HPL2_VITA)
+		static_cast<cRendererVitaForward *>(
+			mpGraphics->GetRenderer(eRenderer_Main))->
+			SetImageTrailPostEffect(VitaForwardPublishedEffectAmount(
+				mbActive, mParams.mfAmount));
+#endif
 	}
 
 	//-----------------------------------------------------------------------

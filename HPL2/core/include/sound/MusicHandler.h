@@ -105,6 +105,7 @@ namespace hpl {
 		 * \param afFadeStepSize volume increse/decrease per app step when fading volume to 0.
 		 */
 		void Stop(float afFadeStepSize);
+		void ClearAll();
 		void Pause();
 		void Resume();
 

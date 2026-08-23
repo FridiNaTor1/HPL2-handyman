@@ -39,7 +39,7 @@ class PackageVitaSourceTest(unittest.TestCase):
 
     def test_local_libpng_is_a_fetch_tree_not_an_sdk_tree(self) -> None:
         self.assertEqual(
-            "Amnesia-Vita-00.50",
+            "Amnesia-Vita-00.90",
             package_vita_source.DEFAULT_RELEASE_STEM,
         )
         self.assertNotIn(
@@ -159,7 +159,7 @@ class PackageVitaSourceTest(unittest.TestCase):
     def test_repository_canonical_shader_cache_strictly_validates(self) -> None:
         package_vita_source.validate_repository_shader_cache(REPOSITORY_ROOT)
 
-    def test_sdk_recipe_copy_excludes_retired_vitagl_dependencies(self) -> None:
+    def test_sdk_recipe_copy_excludes_unused_vita_dependencies(self) -> None:
         recipes = Path(self.temporary.name) / "VitaSDK-packages"
         recipes.mkdir()
         for name in (

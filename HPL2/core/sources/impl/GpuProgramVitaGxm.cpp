@@ -386,13 +386,11 @@ namespace hpl
 	bool cGpuProgramVitaGxm::ReflectAndValidate()
 	{
 		const uint32_t vertexExpected =
-			VitaGxmGetForwardAttributeCount(mForwardProgram) +
-			VitaGxmGetForwardUniformCount(mForwardProgram,
+			VitaGxmGetForwardReflectedParameterCount(mForwardProgram,
 				eVitaGxmForwardStage_Vertex);
 		const uint32_t fragmentExpected =
-			VitaGxmGetForwardUniformCount(mForwardProgram,
-				eVitaGxmForwardStage_Fragment) +
-			VitaGxmGetForwardSamplerCount(mForwardProgram);
+			VitaGxmGetForwardReflectedParameterCount(mForwardProgram,
+				eVitaGxmForwardStage_Fragment);
 		if(sceGxmProgramGetParameterCount(mpVertexRaw) != vertexExpected ||
 			sceGxmProgramGetParameterCount(mpFragmentRaw) != fragmentExpected)
 		{

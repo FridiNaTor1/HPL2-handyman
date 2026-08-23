@@ -195,6 +195,12 @@ target_include_directories(LuxPerformanceOverlayPolicyTest PRIVATE
 add_test(NAME LuxPerformanceOverlayPolicyTest
 	COMMAND LuxPerformanceOverlayPolicyTest)
 
+add_executable(LuxSaveHeaderPolicyTest EXCLUDE_FROM_ALL
+	tests/LuxSaveHeaderPolicyTest.cpp)
+target_include_directories(LuxSaveHeaderPolicyTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME LuxSaveHeaderPolicyTest COMMAND LuxSaveHeaderPolicyTest)
+
 foreach(vita_policy_test IN ITEMS
 	LuxVitaControlProfileTest
 	LuxVitaCrosshairPolicyTest
@@ -250,7 +256,7 @@ if(VITA)
 		"-Wl,--defsym,__sce_headroom=0x10000")
 
 	# This package contains code and bubble metadata only. Retail game data and
-	# libshacccg.suprx are intentionally never redistributed in the VPK.
+	# proprietary shader-compiler modules are never redistributed in the VPK.
 	# psp2rela's compact relocation pass truncates references into a load
 	# segment once their target crosses the 4 MiB boundary. Amnesia's Vita text
 	# segment is larger than that; the resulting SELF redirected string/data
@@ -260,7 +266,7 @@ if(VITA)
 		set(HPL2_VITA_VPK_NAME "Amnesia-Vita-Debug-Preview.vpk")
 		set(HPL2_VITA_SFO_NAME "Amnesia Vita Debug Preview")
 	elseif(HPL2_VITA_PACKAGE_FLAVOR STREQUAL "release")
-		set(HPL2_VITA_VPK_NAME "Amnesia-Vita-00.50.vpk")
+		set(HPL2_VITA_VPK_NAME "Amnesia-Vita-00.90.vpk")
 		set(HPL2_VITA_SFO_NAME "Amnesia: The Dark Descent")
 	else()
 		message(FATAL_ERROR
@@ -324,9 +330,9 @@ if(VITA)
 		list(FILTER HPL2_VITA_SHADER_CACHE_FILES EXCLUDE REGEX "^$")
 		list(LENGTH HPL2_VITA_SHADER_CACHE_FILES
 			HPL2_VITA_SHADER_CACHE_FILE_COUNT)
-		if(NOT HPL2_VITA_SHADER_CACHE_FILE_COUNT EQUAL 22)
+		if(NOT HPL2_VITA_SHADER_CACHE_FILE_COUNT EQUAL 26)
 			message(FATAL_ERROR
-				"Canonical Vita shader cache must contain exactly 22 entries")
+				"Canonical Vita shader cache must contain exactly 26 entries")
 		endif()
 		set(HPL2_VITA_SHADER_CACHE_INPUTS)
 		foreach(HPL2_VITA_SHADER_CACHE_FILE IN LISTS
@@ -367,7 +373,7 @@ if(VITA)
 		list(APPEND resources "${HPL2_VITA_SHADER_CACHE_VALIDATION_STAMP}")
 	endif()
 	vita_create_vpk(${HPL2_VITA_VPK_NAME} AMNE00001 eboot.bin
-		VERSION 00.50
+		VERSION 00.90
 		NAME "${HPL2_VITA_SFO_NAME}"
 		FILE platform/vita/sce_sys/icon0.png sce_sys/icon0.png
 		FILE platform/vita/SOURCE.txt SOURCE.txt

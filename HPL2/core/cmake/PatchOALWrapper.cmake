@@ -10,6 +10,9 @@ function(hpl2_patch_oalwrapper source_dir)
 
     file(READ "${ogg_sample}" ogg_contents)
     string(SHA256 ogg_original_hash "${ogg_contents}")
+	# Normalize legacy line-end padding before matching so the deterministic
+	# patch does not depend on whitespace left by a particular archive tool.
+	string(REGEX REPLACE "[ \t]+\n" "\n" ogg_contents "${ogg_contents}")
     set(ogg_old_includes [=[#include <cstdlib>
 #include <string>
 #include <cstring>]=])
@@ -46,9 +49,174 @@ function(hpl2_patch_oalwrapper source_dir)
         string(REPLACE "${ogg_old_memory_file}" "${ogg_new_memory_file}"
             ogg_contents "${ogg_contents}")
     endif()
+
+	set(ogg_old_load [=[bool cOAL_OggSample::LoadOgg(OggVorbis_File& ovFileHandle)
+{
+	char *pPCMBuffer;
+	bool bEOF = false;
+	int lCurrent_section;
+	long lDataSize = 0;
+
+	// Get file info
+	vorbis_info *viFileInfo = ov_info ( &ovFileHandle, -1 );
+	mlChannels = viFileInfo->channels;
+	mFormat = (mlChannels == 2)?AL_FORMAT_STEREO16:AL_FORMAT_MONO16;
+	mlFrequency = viFileInfo->rate;
+	mlSamples = (long) ov_pcm_total ( &ovFileHandle, -1 );
+	mfTotalTime = ov_time_total( &ovFileHandle, -1 );
+
+	// Reserve memory for 'mlChannels' channels of 'mlSamples' * 2 bytes of data each
+	int lSizeInBytes = mlSamples * mlChannels * GetBytesPerSample();
+	pPCMBuffer = (char *) malloc (lSizeInBytes);
+	memset (pPCMBuffer, 0, lSizeInBytes);
+
+	// Loop which loads chunks of decoded data into a buffer
+	while(!bEOF)
+	{
+		long lChunkSize = ov_read ( &ovFileHandle			,
+									pPCMBuffer + lDataSize	,
+									STREAMING_BLOCK_SIZE	,
+									SYS_ENDIANNESS			,
+									2, 1, &lCurrent_section );
+
+		if(lChunkSize == 0)
+			bEOF = true;
+		// If we get a negative value, then something went wrong. Clean up and set error status.
+		else if(lChunkSize < 0)
+		{
+			free(pPCMBuffer);
+			ov_clear(&ovFileHandle);
+			// ov_clear closes the file handle for us
+			mbStatus = false;
+			return false;
+		}
+		else
+			lDataSize += lChunkSize;
+	}
+
+	cOAL_Buffer* pBuffer = mvBuffers[0];
+	if(lDataSize)
+	{
+		// If something went wrong, set error status. Clean up afterwards.
+		mbStatus = pBuffer->Feed((ALvoid*)pPCMBuffer, lDataSize);
+	}
+	free(pPCMBuffer);
+	ov_clear(&ovFileHandle);
+	// ov_clear closes the file handle for us
+	return true;
+}]=])
+	set(ogg_new_load [=[bool cOAL_OggSample::LoadOgg(OggVorbis_File& ovFileHandle)
+{
+	char *pPCMBuffer = NULL;
+	bool bEOF = false;
+	int lCurrent_section;
+	long lDataSize = 0;
+
+	// Get file info
+	vorbis_info *viFileInfo = ov_info ( &ovFileHandle, -1 );
+	const ogg_int64_t lSampleCount = ov_pcm_total ( &ovFileHandle, -1 );
+	if(viFileInfo == NULL || viFileInfo->channels <= 0 || lSampleCount <= 0 ||
+		lSampleCount > static_cast<ogg_int64_t>(
+			std::numeric_limits<long>::max()))
+	{
+		ov_clear(&ovFileHandle);
+		mbStatus = false;
+		return false;
+	}
+
+	mlChannels = viFileInfo->channels;
+	mFormat = (mlChannels == 2)?AL_FORMAT_STEREO16:AL_FORMAT_MONO16;
+	mlFrequency = viFileInfo->rate;
+	mlSamples = static_cast<long>(lSampleCount);
+	mfTotalTime = ov_time_total( &ovFileHandle, -1 );
+
+	// Reserve memory for 'mlChannels' channels of 'mlSamples' * 2 bytes of data each
+	const size_t lSamples = static_cast<size_t>(lSampleCount);
+	const size_t lChannels = static_cast<size_t>(mlChannels);
+	const size_t lBytesPerSample = static_cast<size_t>(GetBytesPerSample());
+	if(lSamples > std::numeric_limits<size_t>::max() / lChannels ||
+		lSamples * lChannels >
+			std::numeric_limits<size_t>::max() / lBytesPerSample)
+	{
+		ov_clear(&ovFileHandle);
+		mbStatus = false;
+		return false;
+	}
+	const size_t lSizeInBytes = lSamples * lChannels * lBytesPerSample;
+	if(lSizeInBytes > static_cast<size_t>(std::numeric_limits<int>::max()))
+	{
+		ov_clear(&ovFileHandle);
+		mbStatus = false;
+		return false;
+	}
+	pPCMBuffer = (char *) malloc (lSizeInBytes);
+	if(pPCMBuffer == NULL)
+	{
+		ov_clear(&ovFileHandle);
+		mbStatus = false;
+		return false;
+	}
+
+	// Loop which loads chunks of decoded data into a buffer
+	while(!bEOF && lDataSize < static_cast<long>(lSizeInBytes))
+	{
+		const long lRemaining = static_cast<long>(lSizeInBytes) - lDataSize;
+		const int lReadSize = lRemaining > STREAMING_BLOCK_SIZE ?
+			STREAMING_BLOCK_SIZE : static_cast<int>(lRemaining);
+		long lChunkSize = ov_read ( &ovFileHandle			,
+									pPCMBuffer + lDataSize	,
+									lReadSize				,
+									SYS_ENDIANNESS			,
+									2, 1, &lCurrent_section );
+
+		if(lChunkSize == 0)
+			bEOF = true;
+		// If we get a negative value, then something went wrong. Clean up and set error status.
+		else if(lChunkSize < 0)
+		{
+			free(pPCMBuffer);
+			ov_clear(&ovFileHandle);
+			// ov_clear closes the file handle for us
+			mbStatus = false;
+			return false;
+		}
+		else
+			lDataSize += lChunkSize;
+	}
+
+	cOAL_Buffer* pBuffer = mvBuffers[0];
+	if(lDataSize)
+	{
+		// If something went wrong, set error status. Clean up afterwards.
+		mbStatus = pBuffer->Feed((ALvoid*)pPCMBuffer,
+			static_cast<int>(lDataSize));
+	}
+	else
+		mbStatus = false;
+	free(pPCMBuffer);
+	ov_clear(&ovFileHandle);
+	// ov_clear closes the file handle for us
+	return mbStatus;
+}]=])
+	string(FIND "${ogg_contents}" "${ogg_new_load}" ogg_load_patched)
+	if(ogg_load_patched EQUAL -1)
+		string(FIND "${ogg_contents}" "${ogg_old_load}" ogg_load_old)
+		if(ogg_load_old EQUAL -1)
+			message(FATAL_ERROR "Unexpected OAL_OggSample.cpp decode path")
+		endif()
+		string(REPLACE "${ogg_old_load}" "${ogg_new_load}"
+			ogg_contents "${ogg_contents}")
+	endif()
 	string(SHA256 ogg_patched_hash "${ogg_contents}")
 	if(NOT ogg_original_hash STREQUAL ogg_patched_hash)
 		file(WRITE "${ogg_sample}" "${ogg_contents}")
+	endif()
+	string(FIND "${ogg_contents}" "if(pPCMBuffer == NULL)"
+		ogg_allocation_guard)
+	string(FIND "${ogg_contents}" "std::numeric_limits<size_t>::max()"
+		ogg_size_guard)
+	if(ogg_allocation_guard EQUAL -1 OR ogg_size_guard EQUAL -1)
+		message(FATAL_ERROR "OALWrapper Ogg allocation patch validation failed")
 	endif()
 
 	set(logger_source "${source_dir}/sources/OAL_LoggerObject.cpp")
@@ -302,6 +470,69 @@ wstring String2WString(const string& asString)
 		helper_narrow_conversion)
 	if(helper_wide_conversion EQUAL -1 OR helper_narrow_conversion EQUAL -1)
 		message(FATAL_ERROR "OALWrapper Vita conversion patch validation failed")
+	endif()
+
+	# A stream owns a decoded PCM block and a parallel list of OpenAL buffer IDs.
+	# The legacy constructor dereferences both allocations unconditionally. On a
+	# memory-constrained target that turns an ordinary allocation failure into a
+	# NULL output pointer passed to the Vorbis decoder. Fail stream creation
+	# cleanly instead; LoadStream already deletes a stream whose status is false.
+	set(stream_source "${source_dir}/sources/OAL_Stream.cpp")
+	if(NOT EXISTS "${stream_source}")
+		message(FATAL_ERROR "OALWrapper source is missing: ${stream_source}")
+	endif()
+	file(READ "${stream_source}" stream_contents)
+	string(SHA256 stream_original_hash "${stream_contents}")
+	set(stream_old_constructor [=[cOAL_Stream::cOAL_Stream() : iOAL_AudioData(eOAL_AudioDataType_Stream, mlBufferCount), mpBoundSource(NULL)
+{
+	mpPCMBuffer = (char*)malloc(mlBufferSize*sizeof(char));
+	mvOALBufferIDs = (ALuint*)malloc(mlBufferCount*sizeof(ALuint));
+	for(int i=0;i<(int)mlBufferCount;++i)
+		mvOALBufferIDs[i] = mvBuffers[i]->GetObjectID();
+
+	mfProcessedBuffersTime = 0;
+}]=])
+	set(stream_new_constructor [=[cOAL_Stream::cOAL_Stream()
+	: iOAL_AudioData(eOAL_AudioDataType_Stream, mlBufferCount),
+	  mpBoundSource(NULL), mfProcessedBuffersTime(0), mpPCMBuffer(NULL),
+	  mvOALBufferIDs(NULL)
+{
+	mpPCMBuffer = (char*)malloc(mlBufferSize*sizeof(char));
+	mvOALBufferIDs = (ALuint*)malloc(mlBufferCount*sizeof(ALuint));
+	if(mpPCMBuffer == NULL || mvOALBufferIDs == NULL)
+	{
+		free(mpPCMBuffer);
+		free(mvOALBufferIDs);
+		mpPCMBuffer = NULL;
+		mvOALBufferIDs = NULL;
+		mbStatus = false;
+		return;
+	}
+
+	for(int i=0;i<(int)mlBufferCount;++i)
+		mvOALBufferIDs[i] = mvBuffers[i]->GetObjectID();
+}]=])
+	string(FIND "${stream_contents}" "${stream_new_constructor}"
+		stream_constructor_patched)
+	if(stream_constructor_patched EQUAL -1)
+		string(FIND "${stream_contents}" "${stream_old_constructor}"
+			stream_constructor_old)
+		if(stream_constructor_old EQUAL -1)
+			message(FATAL_ERROR "Unexpected OAL_Stream.cpp constructor")
+		endif()
+		string(REPLACE "${stream_old_constructor}" "${stream_new_constructor}"
+			stream_contents "${stream_contents}")
+	endif()
+	string(SHA256 stream_patched_hash "${stream_contents}")
+	if(NOT stream_original_hash STREQUAL stream_patched_hash)
+		file(WRITE "${stream_source}" "${stream_contents}")
+	endif()
+	string(FIND "${stream_contents}" "mpPCMBuffer == NULL || mvOALBufferIDs == NULL"
+		stream_allocation_guard)
+	string(FIND "${stream_contents}" "mbStatus = false;"
+		stream_failure_status)
+	if(stream_allocation_guard EQUAL -1 OR stream_failure_status EQUAL -1)
+		message(FATAL_ERROR "OALWrapper stream allocation patch validation failed")
 	endif()
 
     # The legacy wrapper stores EFX entry points in global function-pointer

@@ -72,8 +72,8 @@ namespace
 				}
 			}
 		}
-		Check(admittedStages == 22,
-			"the compiler gate admits exactly eleven two-stage catalog programs");
+		Check(admittedStages == 26,
+			"the compiler gate admits exactly thirteen two-stage catalog programs");
 	}
 
 	void TestFailClosedInputs()

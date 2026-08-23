@@ -23,6 +23,7 @@
 //----------------------------------------------
 
 #include "LuxBase.h"
+#include "impl/scriptstring.h"
 
 //----------------------------------------------
 
@@ -72,7 +73,7 @@ private:
 	static int __stdcall RandInt(int alMin, int alMax);
 
 	static bool __stdcall StringContains(string& asString, string& asSubString);
-	static string& __stdcall StringSub(string& asString, int alStart, int alCount);
+	static CScriptString* __stdcall StringSub(string& asString, int alStart, int alCount);
 
 	//Function syntax: Func(string &in asTimer)
 	static void __stdcall AddTimer(string& asName, float afTime, string& asFunction);
@@ -89,7 +90,7 @@ private:
 	
 	static int __stdcall GetLocalVarInt(string& asName);
 	static float __stdcall GetLocalVarFloat(string& asName);
-	static string& __stdcall GetLocalVarString(string& asName);
+	static CScriptString* __stdcall GetLocalVarString(string& asName);
 
 	static void __stdcall SetGlobalVarInt(string& asName, int alVal);
 	static void __stdcall SetGlobalVarFloat(string& asName, float afVal);
@@ -101,7 +102,7 @@ private:
 
 	static int __stdcall GetGlobalVarInt(string& asName);
 	static float __stdcall GetGlobalVarFloat(string& asName);
-	static string& __stdcall GetGlobalVarString(string& asName);
+	static CScriptString* __stdcall GetGlobalVarString(string& asName);
 
 	// Game
 	static void __stdcall StartCredits(string& asMusic, bool abLoopMusic, string& asTextCat, string& asTextEntry, int alEndNum);
@@ -449,7 +450,7 @@ private:
 	static void __stdcall SetTeslaPigEasyEscapeDisabled(string& asName, bool abX);
 	static void __stdcall ForceTeslaPigSighting(string& asName);
 
-	static string& __stdcall GetEnemyStateName(string& asName);
+	static CScriptString* __stdcall GetEnemyStateName(string& asName);
 
 	static void __stdcall SetPropHealth(string& asName, float afHealth);
 	static void __stdcall AddPropHealth(string& asName, float afHealth);

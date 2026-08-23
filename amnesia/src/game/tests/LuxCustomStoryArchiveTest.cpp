@@ -438,6 +438,23 @@ int main()
 		!FileExists(installRoot + "/Night Story/maps/start.map"))
 		return Fail("duplicate import was not rejected safely");
 
+	const std::string legacyCaseConfig =
+		"<Main Name=\"Legacy Case\" Author=\"Tests\" "
+		"StartMap=\"start.map\" StartPos=\"PlayerStartArea_1\" />\n";
+	const std::string legacyCasePath = root + "/legacy-case.zip";
+	std::vector<cTestEntry> legacyCaseZip;
+	legacyCaseZip.push_back(cTestEntry(
+		"Legacy Case/custom_story_settings.cfg", legacyCaseConfig, true));
+	legacyCaseZip.push_back(cTestEntry(
+		"Legacy Case/Maps/Start.map", "legacy-map", true));
+	if(!WriteZip(legacyCasePath, legacyCaseZip))
+		return Fail("could not create legacy-case ZIP");
+	result = LuxImportCustomStoryArchive(legacyCasePath,
+		"legacy-case.zip", installRoot);
+	if(result.mResult != eLuxCustomStoryArchiveResult_Success ||
+		!FileExists(installRoot + "/Legacy Case/Maps/Start.map"))
+		return Fail("Windows-authored map path casing was not accepted");
+
 	std::vector<cTestEntry> rootTarEntries;
 	rootTarEntries.push_back(cTestEntry("custom_story_settings.cfg", config));
 	rootTarEntries.push_back(cTestEntry("maps/start.map", "tar-map"));

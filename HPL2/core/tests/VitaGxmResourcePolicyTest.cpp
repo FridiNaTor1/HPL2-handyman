@@ -20,6 +20,15 @@ namespace {
 int main()
 {
 	using namespace hpl;
+	Check(VitaGxmStaticMeshBatchCanAppend(0,
+		kVitaGxmMaximumStaticMeshVertices),
+		"an empty static batch must accept the native vertex limit");
+	Check(VitaGxmStaticMeshBatchCanAppend(
+		kVitaGxmMaximumStaticMeshVertices - 1, 1),
+		"a static batch must accept an append ending exactly at the limit");
+	Check(!VitaGxmStaticMeshBatchCanAppend(
+		kVitaGxmMaximumStaticMeshVertices, 1),
+		"a static batch must split before crossing the native vertex limit");
 	uint32_t pitch = 0;
 	uint32_t size = 0;
 	Check(VitaGxmTryRgba8Layout(64, 32, 0, pitch, size) &&

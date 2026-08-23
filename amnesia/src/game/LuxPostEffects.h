@@ -57,12 +57,15 @@ public:
 	~cLuxPostEffect_Insanity();
 
 	void Update(float afTimeStep);
+	void Reset();
 
-	void SetWaveAlpha(float afX){ mfWaveAlpha = afX;}
-	void SetZoomAlpha(float afX){ mfZoomAlpha = afX;}
-	void SetWaveSpeed(float afX){ mfWaveSpeed = afX;}
+	void SetWaveAlpha(float afX);
+	void SetZoomAlpha(float afX);
+	void SetWaveSpeed(float afX);
+	bool IsGameplayActive() const { return mbActive; }
 
 private:
+	void OnSetActive(bool abX);
 	iTexture* RenderEffect(iTexture *apInputTexture, iFrameBuffer *apFinalTempBuffer);
 
 	iGpuProgram *mpProgram;
@@ -74,6 +77,8 @@ private:
 	float mfWaveAlpha;
 	float mfZoomAlpha;
 	float mfWaveSpeed;
+
+	void SyncVitaRenderer();
 };
 
 

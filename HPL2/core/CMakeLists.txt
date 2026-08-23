@@ -296,6 +296,7 @@ file(GLOB impl_sources RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
     # tinyXML
     sources/impl/tinyXml/*
     sources/impl/XmlDocumentTiny.cpp
+    sources/impl/TinyXmlFileLoader.cpp
     # scripting
     sources/impl/SqScript.cpp
     sources/impl/scriptarray.cpp
@@ -584,26 +585,37 @@ IF(HPL2_BUILD_LEGACY_DEPENDENCIES)
         "${hpl2_legacy_dependencies_SOURCE_DIR}/external/Newton"
         "${CMAKE_CURRENT_BINARY_DIR}/legacy/Newton" EXCLUDE_FROM_ALL)
     IF(HPL2_USE_MODERN_ANGELSCRIPT)
-        SET(HPL2_MODERN_ANGELSCRIPT_PATCH_ARGS)
-        IF(ANDROID OR VITA)
-            IF(ANDROID)
-                SET(HPL2_MODERN_ANGELSCRIPT_PATCH_TARGET ANDROID)
-            ELSE()
-                SET(HPL2_MODERN_ANGELSCRIPT_PATCH_TARGET VITA)
-            ENDIF()
-            SET(HPL2_MODERN_ANGELSCRIPT_PATCH_ARGS
-                PATCH_COMMAND
-                    ${CMAKE_COMMAND}
-                    -DHPL2_MODERN_ANGELSCRIPT_SOURCE_DIR=<SOURCE_DIR>
-                    -DHPL2_MODERN_ANGELSCRIPT_TARGET=${HPL2_MODERN_ANGELSCRIPT_PATCH_TARGET}
-                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchModernAngelScript.cmake")
+        SET(HPL2_MODERN_ANGELSCRIPT_PATCH_TARGET GENERIC)
+        IF(ANDROID)
+            SET(HPL2_MODERN_ANGELSCRIPT_PATCH_TARGET ANDROID)
+        ELSEIF(VITA)
+            SET(HPL2_MODERN_ANGELSCRIPT_PATCH_TARGET VITA)
         ENDIF()
+        SET(HPL2_MODERN_ANGELSCRIPT_PATCH_ARGS
+            PATCH_COMMAND
+                ${CMAKE_COMMAND}
+                -DHPL2_MODERN_ANGELSCRIPT_SOURCE_DIR=<SOURCE_DIR>
+                -DHPL2_MODERN_ANGELSCRIPT_TARGET=${HPL2_MODERN_ANGELSCRIPT_PATCH_TARGET}
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchModernAngelScript.cmake")
         FetchContent_Declare(hpl2_modern_angelscript
             URL "${HPL2_MODERN_ANGELSCRIPT_URL}"
             URL_HASH "SHA256=${HPL2_MODERN_ANGELSCRIPT_SHA256}"
             SOURCE_SUBDIR hpl2-dependency-sources-only
             ${HPL2_MODERN_ANGELSCRIPT_PATCH_ARGS})
         FetchContent_MakeAvailable(hpl2_modern_angelscript)
+        # FetchContent does not run PATCH_COMMAND when callers provide a
+        # FETCHCONTENT_SOURCE_DIR_* override. Run the idempotent patch once
+        # more after population so shared/offline dependency trees receive
+        # the same compatibility fixes as freshly downloaded ones.
+        execute_process(
+            COMMAND ${CMAKE_COMMAND}
+                -DHPL2_MODERN_ANGELSCRIPT_SOURCE_DIR=${hpl2_modern_angelscript_SOURCE_DIR}
+                -DHPL2_MODERN_ANGELSCRIPT_TARGET=${HPL2_MODERN_ANGELSCRIPT_PATCH_TARGET}
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchModernAngelScript.cmake"
+            RESULT_VARIABLE HPL2_MODERN_ANGELSCRIPT_PATCH_RESULT)
+        IF(NOT HPL2_MODERN_ANGELSCRIPT_PATCH_RESULT EQUAL 0)
+            message(FATAL_ERROR "Failed to patch modern AngelScript")
+        ENDIF()
         add_subdirectory(
             "${hpl2_modern_angelscript_SOURCE_DIR}/sdk/angelscript/projects/cmake"
             "${CMAKE_CURRENT_BINARY_DIR}/legacy/AngelScript" EXCLUDE_FROM_ALL)
@@ -889,10 +901,62 @@ ENDFUNCTION()
 AddTestTarget(AngelScriptNativeCallTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/AngelScriptNativeCallTest.cpp
 )
+AddTestTarget(SerializeClassStreamingTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/SerializeClassStreamingTest.cpp
+)
+set_target_properties(SerializeClassStreamingTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(SerializeClassStreamingTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(SerializeClassStreamingTest PRIVATE
+        -Wall -Wextra -Werror -Wno-unknown-pragmas)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(SerializeClassStreamingTest PRIVATE
+        -Wall -Wextra -Werror -Wno-unknown-pragmas)
+endif()
+add_test(NAME SerializeClassStreamingTest COMMAND SerializeClassStreamingTest)
+AddStandaloneTestTarget(SerializeClassInputPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/SerializeClassInputPolicyTest.cpp
+)
+set_target_properties(SerializeClassInputPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(SerializeClassInputPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(SerializeClassInputPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(SerializeClassInputPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME SerializeClassInputPolicyTest
+    COMMAND SerializeClassInputPolicyTest)
 AddStandaloneTestTarget(StringUTF8Test
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/StringUTF8Test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sources/system/StringUTF8.cpp
 )
+AddStandaloneTestTarget(FileSearcherPathPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/FileSearcherPathPolicyTest.cpp
+)
+set_target_properties(FileSearcherPathPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(FileSearcherPathPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(FileSearcherPathPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(FileSearcherPathPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME FileSearcherPathPolicyTest COMMAND FileSearcherPathPolicyTest)
 AddStandaloneTestTarget(DeferredRenderScalePolicyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/DeferredRenderScalePolicyTest.cpp
 )
@@ -949,6 +1013,27 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 add_test(NAME VitaForwardLightSlotPolicyTest
     COMMAND VitaForwardLightSlotPolicyTest)
+AddStandaloneTestTarget(VitaForwardLightBroadPhasePolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaForwardLightBroadPhasePolicyTest.cpp
+)
+target_compile_definitions(VitaForwardLightBroadPhasePolicyTest PRIVATE
+    HPL2_VITA_FORWARD_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/graphics/RendererVitaForward.cpp")
+set_target_properties(VitaForwardLightBroadPhasePolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaForwardLightBroadPhasePolicyTest PRIVATE
+        /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaForwardLightBroadPhasePolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaForwardLightBroadPhasePolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaForwardLightBroadPhasePolicyTest
+    COMMAND VitaForwardLightBroadPhasePolicyTest)
 AddStandaloneTestTarget(VitaForwardFalloffPolicyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaForwardFalloffPolicyTest.cpp
 )
@@ -991,6 +1076,27 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         -Wall -Wextra -Werror -pedantic-errors)
 endif()
 add_test(NAME VitaForwardPostPolicyTest COMMAND VitaForwardPostPolicyTest)
+AddStandaloneTestTarget(VitaForwardDecalPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaForwardDecalPolicyTest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/VitaGxmForwardShaderSources.cpp
+)
+target_compile_definitions(VitaForwardDecalPolicyTest PRIVATE
+    HPL2_VITA_FORWARD_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/graphics/RendererVitaForward.cpp"
+    HPL2_VITA_WORLD_LOADER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/resources/WorldLoaderHplMap.cpp")
+set_target_properties(VitaForwardDecalPolicyTest PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaForwardDecalPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaForwardDecalPolicyTest PRIVATE
+        -Wall -Wextra -Werror -Wno-unknown-pragmas -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaForwardDecalPolicyTest PRIVATE
+        -Wall -Wextra -Werror -Wno-unknown-pragmas)
+endif()
+add_test(NAME VitaForwardDecalPolicyTest COMMAND VitaForwardDecalPolicyTest)
 AddStandaloneTestTarget(VitaGxmPipelineKeyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmPipelineKeyTest.cpp
 )

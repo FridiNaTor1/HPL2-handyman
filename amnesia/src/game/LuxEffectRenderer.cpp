@@ -74,7 +74,8 @@ cLuxEffectRenderer::cLuxEffectRenderer() : iLuxUpdateable("LuxEffectRenderer")
 		mpOutlineColorProgram[i] = NULL;
 	}
 	Reset();
-	Log(" Vita diagnostic renderer: deferred outline/flash effects disabled.\n");
+	Log(" Vita effect renderer: deferred object outline/flash highlights "
+		"disabled; full-screen GUI flashes remain available.\n");
 	return;
 #endif
 

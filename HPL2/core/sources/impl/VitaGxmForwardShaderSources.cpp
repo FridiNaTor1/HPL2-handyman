@@ -245,6 +245,7 @@ uniform float uHasDiffuse;
 uniform float uHasNormal;
 uniform float uHasSpecular;
 uniform float uAuxMode;
+uniform float uAlphaLimit;
 uniform float uIlluminationAmount;
 uniform float uCoverage;
 uniform float uEmissionOnly;
@@ -333,6 +334,7 @@ void main()
 vec4 diffuseSample=uHasDiffuse>0.5
 ?texture2D(uDiffuseMap,vUv):vec4(1.0);
 diffuseSample*=vVertexColor;
+if(diffuseSample.a<uAlphaLimit)discard;
 if(uAuxMode>0.5&&uAuxMode<1.5&&
 texture2D(uAuxMap,vUv).a<0.5)
 discard;
@@ -465,6 +467,7 @@ uniform float uHasDiffuse;
 uniform float uHasNormal;
 uniform float uHasSpecular;
 uniform float uAuxMode;
+uniform float uAlphaLimit;
 uniform float uIlluminationAmount;
 uniform float uCoverage;
 uniform float uEmissionOnly;
@@ -590,6 +593,7 @@ void main()
 vec4 diffuseSample=uHasDiffuse>0.5
 ?texture2D(uDiffuseMap,vUv):vec4(1.0);
 diffuseSample*=vVertexColor;
+if(diffuseSample.a<uAlphaLimit)discard;
 if(uAuxMode>0.5&&uAuxMode<1.5&&
 texture2D(uAuxMap,vUv).a<0.5)
 discard;
@@ -742,6 +746,7 @@ uniform float uHasDiffuse;
 uniform float uHasNormal;
 uniform float uHasSpecular;
 uniform float uAuxMode;
+uniform float uAlphaLimit;
 uniform float uIlluminationAmount;
 uniform float uCoverage;
 uniform float uEmissionOnly;
@@ -830,6 +835,7 @@ void main()
 vec4 diffuseSample=uHasDiffuse>0.5
 ?texture2D(uDiffuseMap,vUv):vec4(1.0);
 diffuseSample*=vVertexColor;
+if(diffuseSample.a<uAlphaLimit)discard;
 if(uAuxMode>0.5&&uAuxMode<1.5&&
 texture2D(uAuxMap,vUv).a<0.5)
 discard;
@@ -935,6 +941,7 @@ uniform float uHasDiffuse;
 uniform float uHasNormal;
 uniform float uHasSpecular;
 uniform float uAuxMode;
+uniform float uAlphaLimit;
 uniform float uIlluminationAmount;
 uniform float uCoverage;
 uniform float uEmissionOnly;
@@ -1048,6 +1055,7 @@ void main()
 vec4 diffuseSample=uHasDiffuse>0.5
 ?texture2D(uDiffuseMap,vUv):vec4(1.0);
 diffuseSample*=vVertexColor;
+if(diffuseSample.a<uAlphaLimit)discard;
 if(uAuxMode>0.5&&uAuxMode<1.5&&
 texture2D(uAuxMap,vUv).a<0.5)
 discard;
@@ -1170,6 +1178,7 @@ uniform sampler2D uDiffuseMap;
 uniform float uHasDiffuse;
 uniform float uAlpha;
 uniform float uBlendMode;
+uniform float uAlphaLimit;
 uniform float uCoverage;
 uniform float uFogEnabled;
 uniform vec2 uFogStartLength;
@@ -1181,6 +1190,7 @@ void main()
 vec4 color=uHasDiffuse>0.5
 ?texture2D(uDiffuseMap,vUv):vec4(1.0);
 color*=vVertexColor;
+if(color.a<uAlphaLimit)discard;
 color.rgb=pow(max(color.rgb,vec3(0.0)),vec3(uInverseGamma));
 if(uCoverage<0.999)
 {
@@ -1269,34 +1279,38 @@ vTexCoord=aTexCoord0.xy;
 }
 )HPLPOST";
 
+		/*
+		 * Keep the historical program name for cache/catalog compatibility, but do
+		 * not high-pass the image. With bilinear sampling, taps one source texel
+		 * from the quarter-resolution pixel centre cover the complete 4x4 source
+		 * footprint and avoid a square threshold edge around small light sources.
+		 */
 		static const char gBloomThresholdFragmentSource[] =
 R"HPLPOST(uniform sampler2D uSceneMap : TEXUNIT0;
 uniform float2 uSourceTexel;
-uniform float uThreshold;
 float4 main(float2 vTexCoord : TEXCOORD0) : COLOR
 {
-float2 halfTexel=uSourceTexel*0.5f;
-float4 color=(tex2D(uSceneMap,vTexCoord+float2(-halfTexel.x,-halfTexel.y))+
-tex2D(uSceneMap,vTexCoord+float2(halfTexel.x,-halfTexel.y))+
-tex2D(uSceneMap,vTexCoord+float2(-halfTexel.x,halfTexel.y))+
-tex2D(uSceneMap,vTexCoord+float2(halfTexel.x,halfTexel.y)))*0.25f;
-float peak=max(color.r,max(color.g,color.b));
-float weight=saturate((peak-uThreshold)/max(1.0f-uThreshold,0.0001f));
-return float4(color.rgb*weight,1.0f);
+float2 sampleOffset=uSourceTexel;
+float4 color=(tex2D(uSceneMap,vTexCoord+float2(-sampleOffset.x,-sampleOffset.y))+
+tex2D(uSceneMap,vTexCoord+float2(sampleOffset.x,-sampleOffset.y))+
+tex2D(uSceneMap,vTexCoord+float2(-sampleOffset.x,sampleOffset.y))+
+tex2D(uSceneMap,vTexCoord+float2(sampleOffset.x,sampleOffset.y)))*0.25f;
+return float4(color.rgb,1.0f);
 }
 )HPLPOST";
 
+		/* One horizontal/vertical pair of the retail/Android bloom kernel. */
 		static const char gBloomBlurFragmentSource[] =
 R"HPLPOST(uniform sampler2D uBlurMap : TEXUNIT0;
 uniform float2 uTexelStep;
 float4 main(float2 vTexCoord : TEXCOORD0) : COLOR
 {
-float3 color=tex2D(uBlurMap,vTexCoord).rgb*0.2270270270f;
-color+=tex2D(uBlurMap,vTexCoord+uTexelStep*1.3846153846f).rgb*0.3162162162f;
-color+=tex2D(uBlurMap,vTexCoord-uTexelStep*1.3846153846f).rgb*0.3162162162f;
-color+=tex2D(uBlurMap,vTexCoord+uTexelStep*3.2307692308f).rgb*0.0702702703f;
-color+=tex2D(uBlurMap,vTexCoord-uTexelStep*3.2307692308f).rgb*0.0702702703f;
-return float4(color,1.0f);
+float3 color=tex2D(uBlurMap,vTexCoord-uTexelStep*2.5f).rgb*0.25f;
+color+=tex2D(uBlurMap,vTexCoord-uTexelStep*0.75f).rgb*0.3f;
+color+=tex2D(uBlurMap,vTexCoord).rgb*0.5f;
+color+=tex2D(uBlurMap,vTexCoord+uTexelStep*0.75f).rgb*0.3f;
+color+=tex2D(uBlurMap,vTexCoord+uTexelStep*2.5f).rgb*0.25f;
+return float4(color/1.6f,1.0f);
 }
 )HPLPOST";
 
@@ -1309,9 +1323,142 @@ float4 main(float2 vTexCoord : TEXCOORD0) : COLOR
 {
 float4 scene=tex2D(uSceneMap,vTexCoord);
 float3 bloom=tex2D(uBloomMap,vTexCoord).rgb;
+bloom*=bloom*dot(bloom,float3(0.3f,0.58f,0.12f));
 float3 linearColor=max(scene.rgb+bloom*uBloomIntensity,float3(0.0f));
 float3 outputColor=pow(linearColor,float3(uInverseGamma));
 return float4(outputColor,scene.a);
+}
+)HPLPOST";
+
+		/*
+		 * Gameplay screen effects are fused into a single display composite.  The
+		 * authored insanity maps retain the desktop deformation character, radial
+		 * blur retains its five weighted taps, and the authored 256x1 sepia lookup
+		 * is sampled through an equivalent height-one 2D GXM texture.
+		 */
+		static const char gSceneEffectsCompositeFragmentSource[] =
+R"HPLPOST(uniform sampler2D uSceneMap : TEXUNIT0;
+uniform sampler2D uBloomMap : TEXUNIT1;
+uniform sampler2D uAmpMap0 : TEXUNIT2;
+uniform sampler2D uAmpMap1 : TEXUNIT3;
+uniform sampler2D uZoomMap : TEXUNIT4;
+uniform sampler2D uSepiaMap : TEXUNIT5;
+uniform float uBloomIntensity;
+uniform float uInverseGamma;
+uniform float2 uSceneTexel;
+uniform float2 uDistortionTimeBlend;
+uniform float2 uDistortionAlpha;
+uniform float2 uRadialBlur;
+uniform float uSepiaAmount;
+float3 SampleScene(float2 uv)
+{
+float3 scene=tex2D(uSceneMap,uv).rgb;
+float3 bloom=tex2D(uBloomMap,uv).rgb;
+bloom*=bloom*dot(bloom,float3(0.3f,0.58f,0.12f));
+return max(scene+bloom*uBloomIntensity,float3(0.0f));
+}
+float2 ResolveSceneUv(float2 sourceUv,float2 safeMin,float2 safeMax)
+{
+sourceUv=clamp(sourceUv,safeMin,safeMax);
+float2 uv=sourceUv;
+if(uDistortionAlpha.x>0.0001f||uDistortionAlpha.y>0.0001f)
+{
+float3 amp=tex2D(uAmpMap0,sourceUv).rgb*(1.0f-uDistortionTimeBlend.y)+
+tex2D(uAmpMap1,sourceUv).rgb*uDistortionTimeBlend.y;
+amp*=uDistortionAlpha.x*0.04f;
+float3 zoom=tex2D(uZoomMap,sourceUv).rgb;
+float aspectScale=uSceneTexel.x/uSceneTexel.y;
+uv+=(zoom.xy-float2(0.5f))*2.0f*0.6f*zoom.z*uDistortionAlpha.y*
+float2(aspectScale,1.0f);
+float2 sinUv=float2(uv.x/aspectScale,uv.y)*0.6f;
+uv.x+=sin(uDistortionTimeBlend.x+sinUv.y)*amp.x*aspectScale;
+uv.y+=sin(uDistortionTimeBlend.x+sinUv.x*1.83f)*amp.y;
+}
+return clamp(uv,safeMin,safeMax);
+}
+float4 main(float2 vTexCoord : TEXCOORD0) : COLOR
+{
+float2 safeMin=uSceneTexel*0.5f;
+float2 safeMax=float2(1.0f)-safeMin;
+float3 linearColor;
+if(uRadialBlur.x>0.0001f)
+{
+float2 pixelDelta=(float2(0.5f)-vTexCoord)/uSceneTexel;
+float pixelDistance=max(length(pixelDelta),0.0001f);
+float distanceFromCenter=max(0.0f,pixelDistance*2.0f*uSceneTexel.x-
+uRadialBlur.y);
+float2 blurStep=(pixelDelta/pixelDistance)*distanceFromCenter*
+uRadialBlur.x/uSceneTexel.x*uSceneTexel;
+linearColor=SampleScene(ResolveSceneUv(vTexCoord-blurStep,
+safeMin,safeMax))*0.1f;
+linearColor+=SampleScene(ResolveSceneUv(vTexCoord-blurStep*0.5f,
+safeMin,safeMax))*0.2f;
+linearColor+=SampleScene(ResolveSceneUv(vTexCoord,
+safeMin,safeMax))*0.5f;
+linearColor+=SampleScene(ResolveSceneUv(vTexCoord+blurStep*0.5f,
+safeMin,safeMax))*0.2f;
+linearColor+=SampleScene(ResolveSceneUv(vTexCoord+blurStep,
+safeMin,safeMax))*0.1f;
+linearColor/=1.1f;
+}
+else
+{
+linearColor=SampleScene(ResolveSceneUv(vTexCoord,safeMin,safeMax));
+}
+if(uSepiaAmount>0.0001f)
+{
+float3 sepia=float3(tex2D(uSepiaMap,float2(saturate(linearColor.x),0.5f)).x,
+tex2D(uSepiaMap,float2(saturate(linearColor.y),0.5f)).y,
+tex2D(uSepiaMap,float2(saturate(linearColor.z),0.5f)).z);
+linearColor=linearColor*(1.0f-uSepiaAmount)+sepia*uSepiaAmount;
+}
+float3 outputColor=pow(max(linearColor,float3(0.0f)),
+float3(uInverseGamma));
+return float4(outputColor,1.0f);
+}
+)HPLPOST";
+
+		/*
+		 * Accumulate the authored bloom+insanity result into persistent linear
+		 * history. Source alpha drives fixed-function alpha blending, reproducing
+		 * the desktop recurrence without sampling the render target being written.
+		 * Radial blur, sepia and gamma remain in the later display composite.
+		 */
+		static const char gImageTrailAccumFragmentSource[] =
+R"HPLPOST(uniform sampler2D uSceneMap : TEXUNIT0;
+uniform sampler2D uBloomMap : TEXUNIT1;
+uniform sampler2D uAmpMap0 : TEXUNIT2;
+uniform sampler2D uAmpMap1 : TEXUNIT3;
+uniform sampler2D uZoomMap : TEXUNIT4;
+uniform float uBloomIntensity;
+uniform float2 uSceneTexel;
+uniform float2 uDistortionTimeBlend;
+uniform float2 uDistortionAlpha;
+uniform float uSourceAlpha;
+float4 main(float2 vTexCoord : TEXCOORD0) : COLOR
+{
+float2 safeMin=uSceneTexel*0.5f;
+float2 safeMax=float2(1.0f)-safeMin;
+float2 uv=vTexCoord;
+if(uDistortionAlpha.x>0.0001f||uDistortionAlpha.y>0.0001f)
+{
+float3 amp=tex2D(uAmpMap0,vTexCoord).rgb*(1.0f-uDistortionTimeBlend.y)+
+tex2D(uAmpMap1,vTexCoord).rgb*uDistortionTimeBlend.y;
+amp*=uDistortionAlpha.x*0.04f;
+float3 zoom=tex2D(uZoomMap,vTexCoord).rgb;
+float aspectScale=uSceneTexel.x/uSceneTexel.y;
+uv+=(zoom.xy-float2(0.5f))*2.0f*0.6f*zoom.z*uDistortionAlpha.y*
+float2(aspectScale,1.0f);
+float2 sinUv=float2(uv.x/aspectScale,uv.y)*0.6f;
+uv.x+=sin(uDistortionTimeBlend.x+sinUv.y)*amp.x*aspectScale;
+uv.y+=sin(uDistortionTimeBlend.x+sinUv.x*1.83f)*amp.y;
+}
+uv=clamp(uv,safeMin,safeMax);
+float3 scene=tex2D(uSceneMap,uv).rgb;
+float3 bloom=tex2D(uBloomMap,uv).rgb;
+bloom*=bloom*dot(bloom,float3(0.3f,0.58f,0.12f));
+float3 linearColor=max(scene+bloom*uBloomIntensity,float3(0.0f));
+return float4(linearColor,saturate(uSourceAlpha));
 }
 )HPLPOST";
 
@@ -1334,6 +1481,8 @@ return float4(outputColor,scene.a);
 			eUniqueSource_BloomBlurFragment,
 			eUniqueSource_SceneCompositeFragment,
 			eUniqueSource_SolidShadowGoboFragment,
+			eUniqueSource_SceneEffectsCompositeFragment,
+			eUniqueSource_ImageTrailAccumFragment,
 			eUniqueSource_Count
 		};
 
@@ -1362,6 +1511,8 @@ return float4(outputColor,scene.a);
 			{ NULL, gBloomBlurFragmentSource, false },
 			{ NULL, gSceneCompositeFragmentSource, false },
 			{ gStaticGoboFragmentStageLeader, gSolidShadowFragmentTail, true },
+			{ NULL, gSceneEffectsCompositeFragmentSource, false },
+			{ NULL, gImageTrailAccumFragmentSource, false },
 		};
 
 		static const eUniqueSource
@@ -1380,32 +1531,40 @@ return float4(outputColor,scene.a);
 				eUniqueSource_SceneCompositeFragment },
 			{ eUniqueSource_SolidShadowVertex,
 				eUniqueSource_SolidShadowGoboFragment },
+			{ eUniqueSource_PostVertex,
+				eUniqueSource_SceneEffectsCompositeFragment },
+			{ eUniqueSource_PostVertex,
+				eUniqueSource_ImageTrailAccumFragment },
 		};
 
 		static const cVitaGxmForwardShaderSourceIdentity
 			gvExpectedIdentities[eVitaGxmForwardProgram_Count][2] = {
 			{ { 9408u, UINT64_C(0x5a1254b86658551c) },
-			  { 13701u, UINT64_C(0x685b9060a90a6daa) } },
+			  { 13768u, UINT64_C(0xd5ed5d84b848b355) } },
 			{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-			  { 15634u, UINT64_C(0x5636b6fd300e7864) } },
+			  { 15701u, UINT64_C(0xaaed07491d6ba287) } },
 			{ { 8798u, UINT64_C(0x533657a0f4aadf1f) },
 			  { 9098u, UINT64_C(0xf21244a9f276da4c) } },
 			{ { 9408u, UINT64_C(0x5a1254b86658551c) },
-			  { 14425u, UINT64_C(0xf92b792276f420f7) } },
+			  { 14492u, UINT64_C(0xb189dcb65cbd2236) } },
 			{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-			  { 15713u, UINT64_C(0x8d80ce48ba615e73) } },
+			  { 15780u, UINT64_C(0x9d6351db19b34680) } },
 			{ { 8950u, UINT64_C(0x8a141fc03593ffe8) },
-			  { 9838u, UINT64_C(0xff69be82ac72b14e) } },
+			  { 9897u, UINT64_C(0xc0b0b3d6db70e2c0) } },
 			{ { 280u, UINT64_C(0x42eb10507178fca0) },
 			  { 311u, UINT64_C(0x0cca8995969ce5ab) } },
 			{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-			  { 605u, UINT64_C(0x72fd14bb9bd42665) } },
+			  { 477u, UINT64_C(0xb33be309f521ec1c) } },
 			{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-			  { 513u, UINT64_C(0x23c6a364667bc0a8) } },
+			  { 441u, UINT64_C(0x704c30eed36980b0) } },
 			{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-			  { 445u, UINT64_C(0xd8f271ec3104cf30) } },
+			  { 495u, UINT64_C(0x83116fd1a6bc2be4) } },
 			{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-			  { 15884u, UINT64_C(0x2cb92b62f8517cf3) } },
+			  { 15951u, UINT64_C(0xbd0f9fa583aee548) } },
+			{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
+			  { 2779u, UINT64_C(0x726877ebc1673bb4) } },
+			{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
+			  { 1337u, UINT64_C(0x7b9883cb6a9cfbfa) } },
 		};
 
 		bool ReplaceSingleSourceText(std::string& asSource,

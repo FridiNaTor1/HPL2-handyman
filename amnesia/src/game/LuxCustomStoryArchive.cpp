@@ -867,6 +867,54 @@ namespace
 		return LStatPath(asPath, statData);
 	}
 
+	bool ResolveExistingPathCaseInsensitive(const std::string& asRoot,
+		const std::string& asRelative, std::string& asResolved)
+	{
+		asResolved = asRoot;
+		std::size_t start = 0;
+		while(start < asRelative.size())
+		{
+			const std::size_t slash = asRelative.find('/', start);
+			const std::string component = asRelative.substr(start,
+				slash == std::string::npos ? std::string::npos : slash - start);
+			if(component.empty()) return false;
+
+			const std::string exactPath = JoinPath(asResolved, component);
+			if(PathExists(exactPath))
+			{
+				asResolved = exactPath;
+			}
+			else
+			{
+				DIR* directory = opendir(asResolved.c_str());
+				if(directory == NULL) return false;
+				const std::string wanted = ToLowerAscii(component);
+				std::string matched;
+				for(;;)
+				{
+					struct dirent* entry = readdir(directory);
+					if(entry == NULL) break;
+					const std::string name(entry->d_name);
+					if(name == "." || name == ".." ||
+						ToLowerAscii(name) != wanted) continue;
+					if(!matched.empty() && matched != name)
+					{
+						closedir(directory);
+						return false;
+					}
+					matched = name;
+				}
+				closedir(directory);
+				if(matched.empty()) return false;
+				asResolved = JoinPath(asResolved, matched);
+			}
+
+			if(slash == std::string::npos) break;
+			start = slash + 1;
+		}
+		return true;
+	}
+
 	bool MakeOneDirectory(const std::string& asPath, std::string& asError)
 	{
 #if defined(_WIN32)
@@ -1429,8 +1477,10 @@ namespace
 			asError = "The Custom Story declares an unsafe start-map path.";
 			return false;
 		}
+		std::string resolvedMap;
 		cNativeStat statData;
-		if(!LStatPath(JoinPath(asStaging, normalizedMap), statData) ||
+		if(!ResolveExistingPathCaseInsensitive(asStaging, normalizedMap,
+			resolvedMap) || !LStatPath(resolvedMap, statData) ||
 			!IsRegularMode(statData))
 		{
 			asError = "The Custom Story's declared start map is missing.";

@@ -42,9 +42,11 @@ cLuxModelCache::~cLuxModelCache()
 
 //-----------------------------------------------------------------------
 
-void cLuxModelCache::Create()
+void cLuxModelCache::Create(cLuxMap *apMap)
 {
-	if(gpBase->mpMapHandler->GetCurrentMap()==NULL) return;
+	cLuxMap *pMap = apMap != NULL
+		? apMap : gpBase->mpMapHandler->GetCurrentMap();
+	if(pMap==NULL) return;
 
 	///////////////////////////////
 	// Textures
@@ -52,13 +54,16 @@ void cLuxModelCache::Create()
 	while(texIt.HasNext())
 	{
 		iTexture *pTex = static_cast<iTexture*>(texIt.Next());
-        pTex->IncUserCount();
 		mlstTextureCache.push_back(pTex);
+		// Track the pointer before taking ownership. list::push_back can throw
+		// when the Vita heap is tight; incrementing first would leak a reference
+		// that the cache could no longer release while unwinding.
+		pTex->IncUserCount();
 	}
 
 	///////////////////////////////
 	// Meshes and animations
-	cLuxEntityIterator entIt = gpBase->mpMapHandler->GetCurrentMap()->GetEntityIterator();
+	cLuxEntityIterator entIt = pMap->GetEntityIterator();
 	while(entIt.HasNext())
 	{
 		iLuxEntity *pEntity = entIt.Next();
@@ -69,8 +74,8 @@ void cLuxModelCache::Create()
 			cMeshEntity *pMeshEntity = pEntity->GetMeshEntity();
 			cMesh *pMesh = pEntity->GetMeshEntity()->GetMesh();
 
-			pMesh->IncUserCount();
 			mlstMeshCache.push_back(pMesh);
+			pMesh->IncUserCount();
 
 			for(int i=0; i<pMeshEntity->GetAnimationStateNum(); ++i)
 			{
@@ -79,8 +84,8 @@ void cLuxModelCache::Create()
 
 				cAnimation *pAnim = pAnimState->GetAnimation();
 
-				pAnim->IncUserCount();
 				mlstAnimationCache.push_back(pAnim);
+				pAnim->IncUserCount();
 			}
 		}
 	}
@@ -416,5 +421,3 @@ tWString cLuxHelpFuncs::ParseStringCommand(const tWString& asCommand)
 }
 
 //-----------------------------------------------------------------------
-
-

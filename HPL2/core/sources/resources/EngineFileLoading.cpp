@@ -389,7 +389,7 @@ namespace hpl {
 		tString sSepp=" ";
 		for(int i=0; i<4; ++i)
 		{
-			vDataArrays->reserve(lNumOfVtx * glDecalNumOfElements[i]);
+			vDataArrays[i].reserve(lNumOfVtx * glDecalNumOfElements[i]);
 			cString::GetFloatVec(pDataArrayElem[i]->GetAttributeString("Array"), vDataArrays[i],&sSepp);
 		}
 		vIdxArray.reserve(lNumOfIdx);

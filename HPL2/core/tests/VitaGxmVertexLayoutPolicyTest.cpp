@@ -8,6 +8,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace {
 	int gFailures = 0;
@@ -293,6 +294,27 @@ int main()
 			NULL, 3),
 		"non-empty index conversion requires both buffers");
 
+	std::vector<cVitaGxmForwardVertex> packedVertices(4);
+	std::vector<uint16_t> packedIndices(6);
+	std::vector<cVitaGxmForwardVertex>().swap(packedVertices);
+	std::vector<uint16_t>().swap(packedIndices);
+	Check(packedVertices.empty() && packedVertices.capacity() == 0,
+		"retiring immutable static upload releases packed vertex capacity");
+	Check(packedIndices.empty() && packedIndices.capacity() == 0,
+		"retiring immutable static upload releases packed index capacity");
+	packedVertices.resize(2);
+	packedIndices.resize(3);
+	const uint32_t rebuiltIndices[] = { 0, 1, 0 };
+	Check(VitaGxmTryPackForwardMeshVertices(positionOnlySources, 1,
+		positionOnlyLayout, &packedVertices[0],
+		static_cast<uint32_t>(packedVertices.size())) &&
+		VitaGxmTryConvertForwardMeshIndices(rebuiltIndices, 3, 2,
+			&packedIndices[0], static_cast<uint32_t>(packedIndices.size())) &&
+		packedVertices[1].position[0] == 4.0f &&
+		packedIndices[0] == 0 && packedIndices[1] == 1 &&
+		packedIndices[2] == 0,
+		"released vertex and index staging rebuild correctly after a mutation");
+
 	const std::string vertexBufferSource = ReadVertexBufferSource();
 	Check(!vertexBufferSource.empty(),
 		"the native vertex-buffer source is available for drift checks");
@@ -318,6 +340,41 @@ int main()
 	Check(vertexBufferSource.find(
 		"mlPackedRevision == mlSourceRevision") != std::string::npos,
 		"draw eligibility fails closed when packed data is stale");
+	const size_t uploadStart = vertexBufferSource.find(
+		"bool cVertexBufferVitaGxm::UploadStaticData()");
+	const size_t compileStart = vertexBufferSource.find(
+		"bool cVertexBufferVitaGxm::Compile(", uploadStart);
+	const std::string uploadSource = uploadStart != std::string::npos &&
+		compileStart != std::string::npos
+		? vertexBufferSource.substr(uploadStart, compileStart - uploadStart)
+		: std::string();
+	const size_t createMesh = uploadSource.find("CreateForwardMesh(");
+	const size_t releaseStaging = uploadSource.find(
+		"ReleaseStaticPackedStaging();");
+	Check(createMesh != std::string::npos &&
+		releaseStaging != std::string::npos && releaseStaging > createMesh,
+		"a successful immutable native upload retires packed staging");
+	Check(vertexBufferSource.find(
+		"std::vector<cVitaGxmForwardVertex>().swap(mvPackedVertices);") !=
+			std::string::npos &&
+		vertexBufferSource.find(
+			"std::vector<uint16_t>().swap(mvPackedIndices);") !=
+			std::string::npos,
+		"static retirement releases both packed vector allocations");
+	Check(vertexBufferSource.find(
+		"? mNativeMesh.GetVertices() :") != std::string::npos &&
+		vertexBufferSource.find(
+			"? mNativeMesh.GetIndices() :") != std::string::npos,
+		"native readback selects the owned mesh after static staging retires");
+	Check(vertexBufferSource.find(
+		"BuildForwardSources(sources,") != std::string::npos &&
+		vertexBufferSource.find(
+			"&mvIndexArray[0], static_cast<uint32_t>(mvIndexArray.size())") !=
+			std::string::npos &&
+		vertexBufferSource.find(
+			"RebuildPackedData(aTypes, abIndices, false)") !=
+			std::string::npos,
+		"mutation rebuilds retired staging from retained semantic and index data");
 
 	if(gFailures != 0)
 	{

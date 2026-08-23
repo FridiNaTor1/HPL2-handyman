@@ -37,6 +37,60 @@
 #include "LuxProgressLogHandler.h"
 #include "LuxLoadScreenHandler.h"
 #include "LuxSavedGame.h"
+#include "LuxSaveHeaderPolicy.h"
+
+#include <new>
+#include <stdio.h>
+
+namespace
+{
+	void LuxDestroyLoadedSaveData(cLuxSaveGame_SaveData *&apSaveGame)
+	{
+		if(apSaveGame == NULL) return;
+		// The saved-map collection is transferred to cLuxMapHandler during a
+		// successful apply. Until then the legacy save-data destructor does not own
+		// it, so every early return must release it explicitly.
+		hplDelete(apSaveGame->mpSavedMaps);
+		apSaveGame->mpSavedMaps = NULL;
+		hplDelete(apSaveGame);
+		apSaveGame = NULL;
+	}
+
+#if defined(HPL2_VITA)
+	bool LuxReadVitaSaveMapHeader(const tWString& asFile,
+		tWString& asResolvedFile, cLuxSaveMapHeader& aHeader)
+	{
+		if(!cSerializeClass::ResolveLoadFile(asFile, asResolvedFile, false))
+			return false;
+
+		FILE *pFile = cPlatform::OpenFile(asResolvedFile, _W("rb"));
+		if(pFile == NULL) return false;
+		char vPrefix[LuxSaveHeaderPolicy::kMaxPrefixBytes];
+		const size_t lBytesRead = fread(vPrefix, 1, sizeof(vPrefix), pFile);
+		const bool bReadSucceeded = ferror(pFile) == 0;
+		fclose(pFile);
+		if(!bReadSucceeded || lBytesRead == 0) return false;
+
+		return LuxSaveHeaderPolicy::ParseMapHeaderPrefix(
+			std::string(vPrefix, lBytesRead), aHeader);
+	}
+
+	void LuxResetPreparedSaveGameplaySystems()
+	{
+		gpBase->mpPlayer->Reset();
+		gpBase->mpInventory->Reset();
+		gpBase->mpJournal->Reset();
+		gpBase->mpMusicHandler->Reset();
+		gpBase->mpMessageHandler->Reset();
+		gpBase->mpEffectHandler->Reset();
+		gpBase->mpGlobalDataHandler->Reset();
+		gpBase->mpHintHandler->Reset();
+		gpBase->mpInsanityHandler->Reset();
+		gpBase->mpLoadScreenHandler->Reset();
+		gpBase->mpMapHandler->GetSavedMapCollection()->Reset();
+	}
+#endif
+}
 
 //-----------------------------------------------------------------------
 
@@ -131,7 +185,6 @@ void cLuxSaveHandlerThreadClass::ProcessPendingSaves()
 			pData->mpSavedMaps = gpBase->mpMapHandler->GetSavedMapCollection();
 
 			cSerializeClass::SaveToFile(pData,sFile,"SaveGame");
-
 			hplDelete(pData);
 		}
 	}
@@ -221,7 +274,7 @@ void cLuxSaveHandler::SaveGameToFile(const tWString& asFile, bool abSaveSnapshot
 	{
 		tWString sFileExt = cString::GetFileExtW(asFile);
 		tWString sFileName = cString::SubW(asFile,0, asFile.size()-(sFileExt.size()+1)) +  _W(".jpg");
-		
+
 		cEngine *pEngine = gpBase->mpEngine;
 		
 		cBitmap *pBmp = pEngine->GetGraphics()->GetLowLevel()->CopyFrameBufferToBitmap();
@@ -235,21 +288,258 @@ void cLuxSaveHandler::SaveGameToFile(const tWString& asFile, bool abSaveSnapshot
 
 //-----------------------------------------------------------------------
 
-void cLuxSaveHandler::LoadGameFromFile(const tWString& asFile)
+void cLuxSaveHandler::FlushPendingSaves()
 {
-	Log("-------- BEGIN LOAD FROM %s ---------\n", cString::To8Char(asFile).c_str());
+	if(mSaveHandlerThreadClass.IsRunning())
+		mSaveHandlerThreadClass.ProcessPendingSaves();
+}
 
-	cLuxSaveGame_SaveData * pSaveGame = hplNew(cLuxSaveGame_SaveData, ());
+//-----------------------------------------------------------------------
 
-	//cSerializeClass::SetLog(true);
-	cSerializeClass::LoadFromFile(pSaveGame,asFile);
-	//cSerializeClass::SetLog(false);
-	
-	LoadSaveGameData(pSaveGame);
+bool cLuxSaveHandler::LoadGameFromFile(const tWString& asFile)
+{
+	// Loading can destroy the live saved-map collection on Vita. Ensure no
+	// queued/background save still points at it, and release the queued snapshot
+	// memory before starting deserialization. This also protects direct loads
+	// from the load-game menu, which do not pass through AutoLoad().
+	FlushPendingSaves();
 
-	hplDelete(pSaveGame);
+	tString sLogFile;
+	tWString sResolvedFile;
+	try
+	{
+		sLogFile = cString::To8Char(asFile);
+		sResolvedFile = asFile;
+	}
+	catch(const std::bad_alloc&)
+	{
+		Error("Out of memory while preparing a save-game load.\n");
+		return false;
+	}
+
+	Log("-------- BEGIN LOAD FROM %s ---------\n", sLogFile.c_str());
+
+	bool bWorldPreparedForLoad = false;
+	cLuxMap *pPreparedMap = NULL;
+#if defined(HPL2_VITA)
+	cLuxSaveMapHeader saveHeader;
+	cLuxMap *pResidentMap = gpBase->mpMapHandler->GetCurrentMap();
+	bool bReuseResidentMap = false;
+	cLuxModelCache residentRestoreCache;
+	try
+	{
+		if(!LuxReadVitaSaveMapHeader(asFile, sResolvedFile, saveHeader))
+		{
+			Error("Save '%s' has no valid bounded map header.\n",
+				sLogFile.c_str());
+			return false;
+		}
+		bReuseResidentMap = pResidentMap != NULL &&
+			LuxSaveHeaderPolicy::MatchesResidentMap(saveHeader,
+				gpBase->mpMapHandler->GetMapFolder(),
+				pResidentMap->GetFileName());
+	}
+	catch(const std::bad_alloc&)
+	{
+		Error("Out of memory while reading save header '%s'.\n",
+			sLogFile.c_str());
+		return false;
+	}
+	catch(...)
+	{
+		Error("Unexpected failure while reading save header '%s'.\n",
+			sLogFile.c_str());
+		return false;
+	}
+
+	gpBase->mpLoadScreenHandler->DrawMenuScreen();
+	gpBase->mpMapHandler->DestroyDataCache();
+
+	try
+	{
+		// Every operation below destroys live state. Any failure must terminate
+		// through the normal fatal-error path rather than return to a partial world.
+		// A cross-map load still releases the complete resident map so its allocations
+		// can coalesce before the destination's map XML is read. A same-map load keeps
+		// only the resident static shell and avoids parsing that map XML a second time.
+		bWorldPreparedForLoad = true;
+		if(pResidentMap != NULL)
+		{
+			if(bReuseResidentMap)
+			{
+				// Prepared loading will recreate every module-owned world object.
+				// Drop those references before deleting the save-owned entities.
+				gpBase->RunModuleMessage(
+					eLuxUpdateableMessage_DestroyWorldEntities,
+					pResidentMap);
+			}
+			else
+			{
+				gpBase->mpMapHandler->DestroyMap(pResidentMap, false);
+				pResidentMap = NULL;
+			}
+			LuxResetPreparedSaveGameplaySystems();
+
+			if(bReuseResidentMap)
+			{
+				// Keep dynamic entity meshes, textures, and animations resident until
+				// the saved entities have been recreated. The static world retains its
+				// own resources independently.
+				residentRestoreCache.Create(pResidentMap);
+				pResidentMap->DestroyAllEntities();
+				pResidentMap->GetWorld()->DestroyAllSoundEntities();
+				pResidentMap->GetWorld()->DestroyAllParticleSystems();
+				// cLuxMapHandler retains sole ownership. This is only a non-owning
+				// handoff to the prepared-load apply path.
+				pPreparedMap = pResidentMap;
+			}
+		}
+
+		// Stop-and-fade APIs defer deletion until a later update. No dynamic world
+		// state may remain while the large save DOM is materialized.
+		gpBase->mpEngine->GetSound()->GetSoundHandler()->ClearAll();
+		gpBase->mpEngine->GetSound()->GetMusicHandler()->ClearAll();
+		gpBase->mpEngine->GetResources()->GetSoundManager()->DestroyUnused(0);
+		gpBase->mpEngine->GetResources()->GetSoundEntityManager()->DestroyUnused(0);
+		gpBase->mpEngine->GetResources()->GetParticleManager()->DestroyUnused(0);
+		gpBase->mpHelpFuncs->CleanupData();
+
+		gpBase->mpMapHandler->SetMapFolder(saveHeader.msMapFolder);
+		if(pPreparedMap == NULL)
+		{
+			pPreparedMap = gpBase->mpMapHandler->LoadMap(
+				saveHeader.msMapFile, false);
+			if(pPreparedMap == NULL)
+				FatalError("Could not prepare quicksave map '%s'\n",
+					saveHeader.msMapFile.c_str());
+			// Static lights and geometry belong to the shell. Authored sound and
+			// particle instances are reconstructed from the save and must not overlap.
+			pPreparedMap->GetWorld()->DestroyAllSoundEntities();
+			pPreparedMap->GetWorld()->DestroyAllParticleSystems();
+		}
+	}
+	catch(const std::bad_alloc&)
+	{
+		FatalError("Not enough memory to load save '%s'.\n",
+			sLogFile.c_str());
+		return false;
+	}
+	catch(...)
+	{
+		FatalError("Could not load save '%s'.\n",
+			sLogFile.c_str());
+		return false;
+	}
+#endif
+
+	cLuxSaveGame_SaveData *pSaveGame = NULL;
+	bool bLoaded = false;
+	bool bLoadOutOfMemory = false;
+	bool bLoadUnexpectedFailure = false;
+	try
+	{
+		pSaveGame = hplNew(cLuxSaveGame_SaveData, ());
+		//cSerializeClass::SetLog(true);
+		bLoaded = cSerializeClass::LoadFromFile(pSaveGame, sResolvedFile);
+		//cSerializeClass::SetLog(false);
+	}
+	catch(const std::bad_alloc&)
+	{
+		bLoadOutOfMemory = true;
+	}
+	catch(...)
+	{
+		bLoadUnexpectedFailure = true;
+	}
+
+	if(bLoaded == false)
+	{
+		LuxDestroyLoadedSaveData(pSaveGame);
+#if defined(HPL2_VITA)
+		// The low-memory Vita path deliberately replaces the current world with an
+		// unapplied static shell before parsing. Continuing after a corrupt/truncated
+		// save would leave no playable world, so terminate through FatalError.
+		if(bWorldPreparedForLoad)
+		{
+			FatalError("Could not load save '%s'.\n",
+				sLogFile.c_str());
+		}
+#endif
+		if(bLoadOutOfMemory)
+			Error("Out of memory while loading save '%s'.\n", sLogFile.c_str());
+		else if(bLoadUnexpectedFailure)
+			Error("Unexpected failure while loading save '%s'.\n", sLogFile.c_str());
+		else
+			Error("Save '%s' could not be deserialized.\n", sLogFile.c_str());
+		return false;
+	}
+
+	// The legacy serializer accepts a well-formed document even when a required
+	// member is absent. Never transfer a null saved-map collection into the live
+	// map handler: later map access assumes this object exists and would turn a
+	// malformed save into a null dereference.
+	if(pSaveGame->mpSavedMaps == NULL)
+	{
+		LuxDestroyLoadedSaveData(pSaveGame);
+#if defined(HPL2_VITA)
+		if(bWorldPreparedForLoad)
+		{
+			FatalError("Save '%s' is incomplete.\n",
+				sLogFile.c_str());
+		}
+#endif
+		Error("Save '%s' is missing its saved-map collection.\n",
+			sLogFile.c_str());
+		return false;
+	}
+
+#if defined(HPL2_VITA)
+	if(pSaveGame->msMapFolder != saveHeader.msMapFolder ||
+		pSaveGame->mMap.msFileName != saveHeader.msMapFile)
+	{
+		LuxDestroyLoadedSaveData(pSaveGame);
+		FatalError("Save map header mismatch in '%s'.\n",
+			sLogFile.c_str());
+		return false;
+	}
+#endif
+
+	bool bApplied = false;
+	bool bApplyOutOfMemory = false;
+	bool bApplyUnexpectedFailure = false;
+	try
+	{
+		LoadSaveGameData(pSaveGame, bWorldPreparedForLoad, pPreparedMap);
+		bApplied = true;
+	}
+	catch(const std::bad_alloc&)
+	{
+		bApplyOutOfMemory = true;
+	}
+	catch(...)
+	{
+		bApplyUnexpectedFailure = true;
+	}
+	if(!bApplied)
+	{
+		LuxDestroyLoadedSaveData(pSaveGame);
+#if defined(HPL2_VITA)
+		if(bWorldPreparedForLoad)
+		{
+			FatalError("Could not apply save '%s'.\n",
+				sLogFile.c_str());
+		}
+#endif
+		if(bApplyOutOfMemory)
+			Error("Out of memory while applying save '%s'.\n", sLogFile.c_str());
+		else if(bApplyUnexpectedFailure)
+			Error("Unexpected failure while applying save '%s'.\n", sLogFile.c_str());
+		return false;
+	}
+	LuxDestroyLoadedSaveData(pSaveGame);
 
 	Log("-------- END LOAD ---------\n");
+	return true;
 }
 
 //-----------------------------------------------------------------------
@@ -275,8 +565,7 @@ bool cLuxSaveHandler::AutoSave()
 bool cLuxSaveHandler::AutoLoad(bool abResetProgressLogger)
 {
 	// Wait until any pending save is done.
-	if(mSaveHandlerThreadClass.IsRunning())
-		mSaveHandlerThreadClass.ProcessPendingSaves();
+	FlushPendingSaves();
 	
 	//Get newest file (if any!)
 	tWString sFile = GetNewestSaveFile(gpBase->msProfileSavePath);
@@ -305,9 +594,7 @@ bool cLuxSaveHandler::AutoLoad(bool abResetProgressLogger)
 	}
 
 
-	LoadGameFromFile(gpBase->msProfileSavePath+sFile);
-		
-	return true;
+	return LoadGameFromFile(gpBase->msProfileSavePath+sFile);
 }
 
 //-----------------------------------------------------------------------
@@ -360,7 +647,8 @@ cLuxSaveGame_SaveData *cLuxSaveHandler::CreateSaveGameData()
 
 //-----------------------------------------------------------------------
 
-void cLuxSaveHandler::LoadSaveGameData(cLuxSaveGame_SaveData *apSave)
+void cLuxSaveHandler::LoadSaveGameData(cLuxSaveGame_SaveData *apSave,
+	bool abWorldPreparedForLoad, cLuxMap *apPreparedMap)
 {
 	Log("LOADING SAVE GAME!\n");
 
@@ -369,15 +657,17 @@ void cLuxSaveHandler::LoadSaveGameData(cLuxSaveGame_SaveData *apSave)
 
 	//////////////////////////////////////
 	// Draw loading screen
-	gpBase->mpLoadScreenHandler->DrawMenuScreen();
+	if(abWorldPreparedForLoad == false)
+		gpBase->mpLoadScreenHandler->DrawMenuScreen();
 
 	//////////////////////////////////////
 	// Destroy cache data
-	gpBase->mpMapHandler->DestroyDataCache();
+	if(abWorldPreparedForLoad == false)
+		gpBase->mpMapHandler->DestroyDataCache();
 
 	///////////////////
 	// Reset stuff (A better way to do this? Some weak reset that can be broadcasted?)
-	if(pCurrentMap)
+	if(pCurrentMap && abWorldPreparedForLoad == false)
 	{
 		gpBase->RunModuleMessage(eLuxUpdateableMessage_DestroyWorldEntities, pCurrentMap);
 
@@ -396,12 +686,21 @@ void cLuxSaveHandler::LoadSaveGameData(cLuxSaveGame_SaveData *apSave)
 		gpBase->mpEngine->GetSound()->GetSoundHandler()->StopAll(eSoundEntryType_World | eSoundEntryType_Gui);
 		gpBase->mpEngine->GetSound()->GetMusicHandler()->Stop(100.0f);
 	}
-
-
 	///////////////////
 	// Save cache
 	cLuxModelCache cache;
+#if !defined(HPL2_VITA)
 	cache.Create();
+#endif
+#if defined(HPL2_VITA)
+	// A full Vita save contains enough per-entity state that cold, one-by-one
+	// resource creation can fragment the remaining heap before a demanding map
+	// has been reconstructed. Preload the authored entities once, pin their
+	// meshes/textures/animations, then discard only those temporary instances.
+	// The final entities are still freshly created from the save below, preserving
+	// the original restore semantics while avoiding late resource-allocation peaks.
+	cLuxModelCache vitaRestoreCache;
+#endif
 
 	///////////////////
 	// Setup variables
@@ -416,37 +715,87 @@ void cLuxSaveHandler::LoadSaveGameData(cLuxSaveGame_SaveData *apSave)
 	
 	///////////////////
 	// Load new map
-	if(	pCurrentMap==NULL || 
+	const bool bPreparedCurrentMap = apPreparedMap != NULL &&
+		apPreparedMap == pCurrentMap;
+	if(	bPreparedCurrentMap == false &&
+		(pCurrentMap==NULL ||
 		msOldMapFolder != gpBase->mpMapHandler->GetMapFolder() || 
-		pCurrentMap->GetFileName() != apSave->mMap.msFileName)
+		pCurrentMap->GetFileName() != apSave->mMap.msFileName))
 	{
-		cLuxMap *pNewMap = gpBase->mpMapHandler->LoadMap(apSave->mMap.msFileName, false);
+#if defined(HPL2_VITA)
+		// Do not keep an unrelated world or its cache resident while the save
+		// snapshot and destination map are both in memory.
+		cache.Destroy();
+		if(pCurrentMap)
+		{
+			gpBase->mpMapHandler->DestroyMap(pCurrentMap, false);
+			pCurrentMap = NULL;
+		}
+#endif
+		cLuxMap *pNewMap = apPreparedMap;
+		if(pNewMap == NULL)
+		{
+			pNewMap = gpBase->mpMapHandler->LoadMap(apSave->mMap.msFileName,
+#if defined(HPL2_VITA)
+				true
+#else
+				false
+#endif
+			);
+		}
 		if(pNewMap==NULL) FatalError("Could not load quicksave map '%s'\n", apSave->mMap.msFileName.c_str());
+
+#if defined(HPL2_VITA)
+		if(apPreparedMap == NULL)
+		{
+			// Legacy Vita entry path: pin only resource data, then discard the
+			// temporary authored instances. Normal loads now arrive with a static-only
+			// preflight shell and skip this high-water allocation path entirely.
+			vitaRestoreCache.Create(pNewMap);
+			pNewMap->DestroyAllEntities();
+		}
+		pNewMap->GetWorld()->DestroyAllSoundEntities();
+		pNewMap->GetWorld()->DestroyAllParticleSystems();
+#endif
 	
 		// Destroy old and set new
+#if !defined(HPL2_VITA)
 		if(pCurrentMap) gpBase->mpMapHandler->DestroyMap(pCurrentMap, false);
+#endif
 		gpBase->mpMapHandler->SetCurrentMap(pNewMap, false, false,"");
 
 		pCurrentMap = pNewMap;
 
+#if !defined(HPL2_VITA)
 		pCurrentMap->GetWorld()->DestroyAllSoundEntities();
 		pCurrentMap->GetWorld()->DestroyAllParticleSystems();
+#endif
 	}
 	/////////////////////
 	//Clear current
 	else
 	{
-		pCurrentMap->GetWorld()->DestroyAllSoundEntities();
-		pCurrentMap->GetWorld()->DestroyAllParticleSystems();
-
-		pCurrentMap->DestroyAllEntities();
-		
-		//Destroy all to be destroyed particle systems
-		cParticleSystemIterator partIt = pCurrentMap->GetWorld()->GetParticleSystemIterator();
-		while(partIt.HasNext())
+		if(bPreparedCurrentMap == false)
 		{
-			cParticleSystem *pPS = partIt.Next();
-            if(pPS->IsDying()) pPS->KillInstantly();		
+#if defined(HPL2_VITA)
+			// The prepared same-map path was stripped and its dynamic resources were
+			// pinned before parsing. The legacy entry path still needs this local cache.
+			if(abWorldPreparedForLoad == false)
+				cache.Create(pCurrentMap);
+#endif
+			pCurrentMap->DestroyAllEntities();
+
+			pCurrentMap->GetWorld()->DestroyAllSoundEntities();
+			pCurrentMap->GetWorld()->DestroyAllParticleSystems();
+
+			//Destroy all to be destroyed particle systems
+			cParticleSystemIterator partIt =
+				pCurrentMap->GetWorld()->GetParticleSystemIterator();
+			while(partIt.HasNext())
+			{
+				cParticleSystem *pPS = partIt.Next();
+				if(pPS->IsDying()) pPS->KillInstantly();
+			}
 		}
 
 		//TODO: Destroy all special in player (???)
@@ -470,7 +819,9 @@ void cLuxSaveHandler::LoadSaveGameData(cLuxSaveGame_SaveData *apSave)
 							 
 	///////////////////
 	// Load saved maps
-	gpBase->mpMapHandler->SetSavedMapCollection(apSave->mpSavedMaps);
+	cLuxSavedGameMapCollection *pSavedMaps = apSave->mpSavedMaps;
+	apSave->mpSavedMaps = NULL;
+	gpBase->mpMapHandler->SetSavedMapCollection(pSavedMaps);
 	
 	///////////////////
 	//Hardmode
@@ -633,4 +984,3 @@ tWString cLuxSaveHandler::GetNewestSaveFile(const tWString &asFolder)
 
 	return sNewestFile;
 }
-

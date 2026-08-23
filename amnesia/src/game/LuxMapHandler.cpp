@@ -30,6 +30,7 @@
 #include "LuxConfigHandler.h"
 #include "LuxLoadScreenHandler.h"
 #include "LuxMainMenu.h"
+#include "LuxMapPathPolicy.h"
 
 #include "LuxEnemy.h"
 #include "LuxAchievementHandler.h"
@@ -244,10 +245,10 @@ cLuxMapHandler::cLuxMapHandler() : iLuxUpdateable("LuxMapHandler")
 	mpPostEffect_Sepia->SetActive(false);
 
 #if defined(HPL2_VITA)
-	// VitaForward renders directly to the display and intentionally has no
-	// post-effect source texture. Keep valid effect objects for the existing
-	// gameplay API, but make every screen-space effect fail closed even before
-	// the main config has been loaded.
+	// VitaForward consumes supported effect state through its renderer-owned
+	// scene composite. Keep these legacy chain entries disabled so they cannot
+	// allocate duplicate targets or add GXM scenes; their gameplay-active bits
+	// still drive the fused image-trail, radial-blur and sepia bridges.
 	mpPostEffect_Bloom->SetDisabled(true);
 	mpPostEffect_ImageTrail->SetDisabled(true);
 	mpPostEffect_RadialBlur->SetDisabled(true);
@@ -479,7 +480,8 @@ cLuxMap* cLuxMapHandler::LoadMap(const tString& asFileName, bool abLoadEntities)
 {
 	cLuxMap *pMap = hplNew( cLuxMap, ( FileToMapName(asFileName)) );
 	
-	pMap->LoadFromFile(msMapFolder+asFileName, abLoadEntities);
+	pMap->LoadFromFile(LuxComposeMapPath(msMapFolder, asFileName),
+		abLoadEntities);
 
 	mlstMaps.push_back(pMap);
 
@@ -619,8 +621,8 @@ void cLuxMapHandler::AppGotInputFocus()
 void cLuxMapHandler::LoadMainConfig()
 {
 #if defined(HPL2_VITA)
-	// Never trust a copied/stale desktop config to enable a post chain which
-	// VitaForward cannot supply with an off-screen source texture.
+	// Never trust a copied/stale desktop config to enable the legacy multi-pass
+	// chain. VitaForward consumes gameplay state through bounded native targets.
 	mpPostEffect_Bloom->SetDisabled(true);
 	mpPostEffect_ImageTrail->SetDisabled(true);
 	mpPostEffect_Sepia->SetDisabled(true);

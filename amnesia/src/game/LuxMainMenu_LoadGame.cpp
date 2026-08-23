@@ -187,6 +187,10 @@ void cLuxMainMenu_LoadGame::PopulateSavedGameList()
 
 void cLuxMainMenu_LoadGame::LoadGame(int alIdx)
 {
+	// The reset below destroys the live saved-map collection. A background save
+	// can still reference it, so make that lifetime boundary explicit first.
+	gpBase->mpSaveHandler->FlushPendingSaves();
+
 	ExitCallback(NULL, cGuiMessageData(0));
 
 	gpBase->mpInputHandler->ChangeState(eLuxInputState_Game);

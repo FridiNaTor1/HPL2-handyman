@@ -53,11 +53,11 @@ namespace hpl {
 		}
 
 #ifdef HPL2_VITA
-		// The forward renderer draws directly to the display and intentionally
-		// disables the deferred post-effect chain.  Avoid allocating its legacy
-		// rectangle-texture ping-pong FBOs on the native Vita forward path.
-		Log(" Vita post-effect composite: disabled (forward renderer has no "
-			"post-effect source texture).\n");
+		// VitaForward owns scene color, bounded temporal history, and its final
+		// display composite. Avoid allocating the separate legacy rectangle-texture
+		// ping-pong chain and its additional GXM scenes.
+		Log(" Vita legacy multi-pass post composite: disabled (supported screen "
+			"effects use the renderer-owned bounded path).\n");
 		return;
 #endif
 

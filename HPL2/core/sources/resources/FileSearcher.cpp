@@ -18,6 +18,7 @@
  */
 
 #include "resources/FileSearcher.h"
+#include "resources/FileSearcherPathPolicy.h"
 
 #include "system/LowLevelSystem.h"
 #include "system/String.h"
@@ -83,6 +84,8 @@ namespace hpl {
 		for(tWStringListIt it = lstFileNames.begin();it!=lstFileNames.end();it++)
 		{
 			tWString& sFile = *it;
+			if(FileSearcherPathPolicy::IsMetadataJunkFileName(sFile)) continue;
+
 			tString sLowFile = cString::ToLowerCase(cString::To8Char(sFile));
 			tWString sFilePath = cString::ReplaceCharToW( cPlatform::GetFullFilePath( cString::SetFilePathW(sFile,sPath)), _W("\\"),_W("/"));;
 			
@@ -108,6 +111,8 @@ namespace hpl {
 			
 			for(tWStringListIt it = lstDirNames.begin();it!=lstDirNames.end();it++)
 			{
+				if(FileSearcherPathPolicy::IsMetadataJunkDirectoryName(*it)) continue;
+
 				tWString sNewPath = cString::SetFilePathW(*it, sPath);
 
 				AddDirectory(sNewPath,asMask,true);
@@ -127,7 +132,15 @@ namespace hpl {
 
 	const tWString& cFileSearcher::GetFilePath(const tString& asFileNameAndPath, int *apEqualCount)
 	{
-		tString sFile = cString::GetFileName(asFileNameAndPath);
+		tString sCanonicalQuery;
+		if(!FileSearcherPathPolicy::CanonicalizeResourceQuery(
+			asFileNameAndPath, sCanonicalQuery))
+		{
+			if(apEqualCount) *apEqualCount = 0;
+			return msNull;
+		}
+
+		tString sFile = cString::GetFileName(sCanonicalQuery);
 		tString sLowName = cString::ToLowerCase(sFile);
 
 		//////////////////////
@@ -150,7 +163,7 @@ namespace hpl {
 
 		/////////////////////////////
 		//Compare paths
-		tWString sWantedPath = cString::To16Char(cString::GetFilePath(asFileNameAndPath));
+		tWString sWantedPath = cString::To16Char(cString::GetFilePath(sCanonicalQuery));
 		if(sWantedPath == _W("")) return it->second.msPath;
 
 		tWStringVec vWantedDirs;

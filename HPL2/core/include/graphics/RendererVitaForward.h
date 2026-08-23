@@ -15,6 +15,7 @@
 #include "graphics/Renderer.h"
 #include "graphics/VitaForwardFalloffPolicy.h"
 #include "graphics/VitaForwardGoboPolicy.h"
+#include "graphics/VitaForwardLightBroadPhasePolicy.h"
 #include "graphics/VitaForwardLightSlotPolicy.h"
 #include "graphics/VitaForwardPostPolicy.h"
 
@@ -52,6 +53,22 @@ namespace hpl {
 
 		bool LoadData();
 		void DestroyData();
+		void OnWorldChanged();
+
+		/*
+		 * Feed the renderer-owned bounded screen-effect path.  These
+		 * setters deliberately keep the legacy multi-pass post-effect composite
+		 * out of the Vita path: a shadow refresh plus scene color and bloom already
+		 * consumes the hardware-safe eight-scene budget.
+		 */
+		void SetInsanityPostEffect(iTexture *apAmpMap0, iTexture *apAmpMap1,
+			iTexture *apZoomMap, float afTime, float afAnimationBlend,
+			float afWaveAlpha, float afZoomAlpha);
+		void SetImageTrailPostEffect(float afAmount);
+		void ResetImageTrailPostEffect();
+		void InvalidateImageTrailHistory();
+		void SetRadialBlurPostEffect(float afSize, float afStartDistance);
+		void SetSepiaPostEffect(iTexture *apColorMap, float afAmount);
 
 	private:
 		enum { kMaxForwardLights = 4 };
@@ -64,6 +81,7 @@ namespace hpl {
 			int mlHasNormal;
 			int mlHasSpecular;
 			int mlAuxMode;
+			int mlAlphaLimit;
 			int mlIlluminationAmount;
 			int mlCoverage;
 			int mlEmissionOnly;
@@ -98,6 +116,7 @@ namespace hpl {
 			int mlHasDiffuse;
 			int mlAlpha;
 			int mlBlendMode;
+			int mlAlphaLimit;
 			int mlCoverage;
 			int mlFogEnabled;
 			int mlFogStartLength;
@@ -119,7 +138,6 @@ namespace hpl {
 			cBloomThresholdProgramVars();
 
 			int mlSourceTexel;
-			int mlThreshold;
 		};
 
 		struct cBloomBlurProgramVars
@@ -135,6 +153,30 @@ namespace hpl {
 
 			int mlBloomIntensity;
 			int mlInverseGamma;
+		};
+
+		struct cSceneEffectsCompositeProgramVars
+		{
+			cSceneEffectsCompositeProgramVars();
+
+			int mlBloomIntensity;
+			int mlInverseGamma;
+			int mlSceneTexel;
+			int mlDistortionTimeBlend;
+			int mlDistortionAlpha;
+			int mlRadialBlur;
+			int mlSepiaAmount;
+		};
+
+		struct cImageTrailAccumProgramVars
+		{
+			cImageTrailAccumProgramVars();
+
+			int mlBloomIntensity;
+			int mlSceneTexel;
+			int mlDistortionTimeBlend;
+			int mlDistortionAlpha;
+			int mlSourceAlpha;
 		};
 
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
@@ -235,6 +277,7 @@ namespace hpl {
 		void RenderSolidObjects();
 		void RenderSkyBox();
 		void RenderEmissionPass(iRenderable *apObject, cMaterial *apMaterial);
+		void RenderLitDecal(iRenderable *apObject, cMaterial *apMaterial);
 		void RenderDecals();
 		void RenderTranslucent();
 		void DrawFallbackObject(iRenderable *apObject, cMaterial *apMaterial,
@@ -247,7 +290,16 @@ namespace hpl {
 		bool SetScenePostFrameBuffer(iFrameBuffer *apFrameBuffer,
 			bool abRequestedDisplayTarget);
 		void SetupScenePostDraw(iGpuProgram *apProgram);
-		void DrawSceneComposite(float afBloomIntensity);
+		void DrawSceneComposite(float afBloomIntensity,
+			iTexture *apSceneTexture = NULL);
+		void DrawSceneEffectsComposite(float afBloomIntensity,
+			iTexture *apSceneTexture = NULL,
+			bool abApplyDistortion = true);
+		void DrawImageTrailAccumulation(float afBloomIntensity,
+			float afSourceAlpha);
+		bool HasVisibleSceneEffects() const;
+		bool HasVisibleImageTrail() const;
+		void InvalidateWorldCaches();
 		void FailScenePostProcess(const char *apStage,
 			bool abAttemptVisibleComposite);
 		float GetSceneInverseGamma() const;
@@ -284,15 +336,43 @@ namespace hpl {
 		iGpuShader *mpSceneCompositeFragmentShader;
 		cSceneCompositeProgramVars mSceneCompositeVars;
 
+		iGpuProgram *mpSceneEffectsCompositeProgram;
+		iGpuShader *mpSceneEffectsCompositeVertexShader;
+		iGpuShader *mpSceneEffectsCompositeFragmentShader;
+		cSceneEffectsCompositeProgramVars mSceneEffectsCompositeVars;
+
+		iGpuProgram *mpImageTrailAccumProgram;
+		iGpuShader *mpImageTrailAccumVertexShader;
+		iGpuShader *mpImageTrailAccumFragmentShader;
+		cImageTrailAccumProgramVars mImageTrailAccumVars;
+
+		iTexture *mpInsanityAmpMap[2];
+		iTexture *mpInsanityZoomMap;
+		iTexture *mpSepiaColorMap;
+		float mfInsanityTime;
+		float mfInsanityAnimationBlend;
+		float mfInsanityWaveAlpha;
+		float mfInsanityZoomAlpha;
+		float mfRadialBlurSize;
+		float mfRadialBlurStartDistance;
+		float mfSepiaAmount;
+		float mfImageTrailAmount;
+		float mfImageTrailPendingFrameTime;
+		bool mbImageTrailHistoryNeedsClear;
+		cWorld *mpImageTrailWorld;
+
 		iTexture *mpSceneColorTexture;
 		iFrameBuffer *mpSceneFrameBuffer;
 		iDepthStencilBuffer *mpSceneDepthBuffer;
 		iTexture *mpBloomTextures[2];
 		iFrameBuffer *mpBloomFrameBuffers[2];
+		iTexture *mpImageTrailHistoryTexture;
+		iFrameBuffer *mpImageTrailHistoryFrameBuffer;
 		iVertexBuffer *mpScenePostQuad;
 		bool mbScenePostResourcesReady;
 		bool mbScenePostFrameActive;
 		bool mbLoggedScenePostFailure;
+		bool mbSkipImageTrailAccumulationThisFrame;
 
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 		iGpuProgram *mpForwardShadowProgram;
@@ -319,6 +399,8 @@ namespace hpl {
 		int mlShadowTransitionStartFrame;
 		bool mbShadowResourcesReady;
 		bool mbFrameShadowReady;
+		bool mbShadowRefreshWonPreviousImageTrailFrame;
+		cMatrixf mtxCapturedShadowViewProjection;
 #endif
 
 #if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
@@ -336,6 +418,10 @@ namespace hpl {
 #endif
 
 		std::vector<iLight*> mvFrameLocalLights;
+		std::vector<cVitaForwardLightBroadPhaseEntry>
+			mvFrameLocalLightBroadPhase;
+		std::vector<const cVitaForwardLightBroadPhaseEntry*>
+			mvLightBroadPhaseScratch;
 		std::vector<cLightBox*> mvFrameBoxLights;
 		std::vector<cLightSlotCandidate> mvLightSelectionScratch;
 		tLightSlotCache mLightSlotCache;

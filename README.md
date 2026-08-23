@@ -18,7 +18,8 @@ yet verified. Frictional Games' copyrighted retail assets are not included.
 - Linux support for x86-64 and 64-bit ARM.
 - Android and PS Vita/PS TV ports with platform-appropriate controls and
   graphics settings. Android uses Vulkan; Vita uses a purpose-built native
-  low-level GXM forward renderer.
+  low-level GXM forward renderer with bounded shadows, lighting-aware decals,
+  gameplay screen effects, and memory-conscious loading.
 - Better ultrawide behavior, live display-mode changes, high-refresh support,
   and an optional ultrawide projection correction.
 - Performance and compatibility work including cached animation poses,
@@ -26,9 +27,13 @@ yet verified. Frictional Games' copyrighted retail assets are not included.
 - In-game ZIP, TAR, TAR.GZ, and TGZ Custom Story import on Android and Linux.
   Android can also import the required retail game data from an archive.
 
-These changes and the new ports have **not** yet been tested through every
-level, Custom Story, hardware combination, or graphics setting. Expect rough
-edges and keep backups of important saves while the ports mature.
+These changes and the new ports have **not** received complete playthrough
+coverage across every platform, Custom Story, hardware combination, and
+graphics setting. Vita 0.9 passes automated map-load and save probes for all 33
+campaign maps. The demanding Simulacrum 1.1 Custom Story also passes all 18
+tested map-entry targets. Emulator coverage is not a substitute for physical
+Vita or PS TV testing. Expect rough edges and keep backups of important saves
+while the ports mature.
 
 ## Running a release build
 
@@ -44,7 +49,7 @@ Your retail root is the directory containing both `resources.cfg` and
 | Windows | Run the complete package from the Steam retail root with `-cwd`, or copy it beside `resources.cfg`. |
 | Linux | Keep the executable and `lib64/` together; run from the Steam retail root with `-cwd`. |
 | Android | Install the APK and use **Import Game Data** with a ZIP/TAR archive of the Steam installation. |
-| PS Vita / PS TV | Install `Amnesia-Vita-00.50.vpk`; copy the Steam folder into `ux0:data/Amnesia/game/`. The self-contained Release VPK includes the complete validated native-GXM shader catalog. See the Vita guide. |
+| PS Vita / PS TV | Install `Amnesia-Vita-00.90.vpk`, then copy the Steam folder directly into `ux0:data/Amnesia/game/`. First launch recognizes the supported layout; no data-conversion or shader-module step is required. |
 
 Desktop example:
 

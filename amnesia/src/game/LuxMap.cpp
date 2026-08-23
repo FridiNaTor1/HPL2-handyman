@@ -564,6 +564,7 @@ void cLuxMap::DestroyAllEntities()
 	STLDeleteAll(mlstTimers);
 
 	STLDeleteAll(mlstLampLightConnections);//Since these depend on entities, destroy...
+	STLDeleteAll(mlstDissolveEntities);
 
 	mbDeletingAllWorldEntities = true;
 	STLDeleteAll(mlstEntities);
@@ -575,6 +576,11 @@ void cLuxMap::DestroyAllEntities()
 	mpLatestAddedEntity = NULL;
 	mlstEnemies.clear();
 	mlstStickyAreas.clear();
+
+	// Script-created standalone ropes are saved separately from Lux entities.
+	// Entity-owned ropes have already removed themselves above; discard anything
+	// left so a same-map save restore cannot duplicate it in cLuxSavedMap::ToMap.
+	DestroyAllRopes();
 
 	mbCommentaryIconsActive = false;//Can reset this since all commentary icons are destroyed
 }
@@ -861,9 +867,10 @@ void cLuxMap::DestroyAllRopes()
 	for(tRopeEntityListIt it = lstRopes.begin(); it != lstRopes.end(); ++it)
 	{
 		cRopeEntity *pRope = *it;
+		iPhysicsRope *pPhysicsRope = pRope->GetPhysicsRope();
 
-        mpWorld->DestroyRopeEntity(pRope);
-		mpPhysicsWorld->DestroyRope(pRope->GetPhysicsRope());
+		mpWorld->DestroyRopeEntity(pRope);
+		mpPhysicsWorld->DestroyRope(pPhysicsRope);
 	}
 }
 
@@ -1430,5 +1437,4 @@ void cLuxMap::UpdateCheckCommentaryIconActive(float afTimeStep)
 }
 
 //-----------------------------------------------------------------------
-
 

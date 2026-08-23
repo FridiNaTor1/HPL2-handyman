@@ -260,6 +260,7 @@ namespace hpl {
 
 		virtual bool LoadData()=0;
 		virtual void DestroyData()=0;
+		virtual void OnWorldChanged() {}
 
 		virtual iTexture* GetPostEffectTexture();
 		virtual cVector2l GetPostEffectTextureSize() const;

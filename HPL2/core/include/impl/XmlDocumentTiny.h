@@ -42,7 +42,8 @@ namespace hpl {
 		void LoadFromTinyXMLData(TiXmlElement* apTinyElem, cXmlElement *apDestElem);
 		void SaveToTinyXMLData(TiXmlElement* apTinyElem, cXmlElement *apSrcElem);
 
-		bool CreateTinyXMLFromFile(TiXmlDocument* pDoc,const tWString& asPath);
+		bool CreateTinyXMLFromFile(TiXmlDocument* pDoc,const tWString& asPath,
+			char *apError, size_t alErrorCapacity);
 		bool SaveTinyXMLToFile(TiXmlDocument* pDoc,const tWString& asPath);
 	};
 

@@ -148,16 +148,22 @@ namespace
 			"VitaForwardBloomThreshold",
 			"VitaForwardBloomBlur",
 			"VitaForwardSceneComposite",
-			"VitaForwardSolidShadowGobo"
+			"VitaForwardSolidShadowGobo",
+			"VitaForwardSceneEffectsComposite",
+			"VitaForwardImageTrailAccum"
 		};
 		const uint32_t expectedAttributeCounts[] =
-			{ 5, 5, 2, 5, 5, 3, 2, 2, 2, 2, 5 };
+			{ 5, 5, 2, 5, 5, 3, 2, 2, 2, 2, 5, 2, 2 };
 		const uint32_t expectedVertexUniformCounts[] =
-			{ 4, 5, 2, 4, 5, 2, 1, 1, 1, 1, 5 };
+			{ 4, 5, 2, 4, 5, 2, 1, 1, 1, 1, 5, 1, 1 };
 		const uint32_t expectedFragmentUniformCounts[] =
-			{ 26, 28, 2, 30, 32, 9, 2, 2, 1, 2, 28 };
+			{ 27, 29, 2, 31, 33, 10, 2, 1, 1, 2, 29, 7, 5 };
 		const uint32_t expectedSamplerCounts[] =
-			{ 4, 5, 1, 5, 6, 1, 1, 1, 1, 2, 6 };
+			{ 4, 5, 1, 5, 6, 1, 1, 1, 1, 2, 6, 6, 5 };
+		const uint32_t expectedVertexParameterCounts[] =
+			{ 9, 10, 4, 9, 10, 5, 3, 3, 3, 3, 10, 3, 3 };
+		const uint32_t expectedFragmentParameterCounts[] =
+			{ 31, 34, 3, 36, 39, 11, 3, 2, 2, 4, 35, 13, 10 };
 		Check(sizeof(expectedNames) / sizeof(expectedNames[0]) ==
 			static_cast<size_t>(eVitaGxmForwardProgram_Count) &&
 			sizeof(expectedAttributeCounts) /
@@ -170,8 +176,14 @@ namespace
 				sizeof(expectedFragmentUniformCounts[0]) ==
 				static_cast<size_t>(eVitaGxmForwardProgram_Count) &&
 			sizeof(expectedSamplerCounts) / sizeof(expectedSamplerCounts[0]) ==
+				static_cast<size_t>(eVitaGxmForwardProgram_Count) &&
+			sizeof(expectedVertexParameterCounts) /
+				sizeof(expectedVertexParameterCounts[0]) ==
+					static_cast<size_t>(eVitaGxmForwardProgram_Count) &&
+			sizeof(expectedFragmentParameterCounts) /
+				sizeof(expectedFragmentParameterCounts[0]) ==
 				static_cast<size_t>(eVitaGxmForwardProgram_Count),
-			"all exact inventory tables cover eleven programs");
+			"all exact inventory tables cover thirteen programs");
 		for(uint32_t i = 0; i < eVitaGxmForwardProgram_Count; ++i)
 		{
 			const eVitaGxmForwardProgram program =
@@ -182,7 +194,7 @@ namespace
 				VitaGxmFindForwardProgramContract(expectedNames[i]);
 			Check(pByIndex != NULL && pByName == pByIndex &&
 				VitaGxmForwardNameEquals(pByIndex->mpName, expectedNames[i]),
-				"program name lookup is a stable eleven-entry mapping");
+				"program name lookup is a stable thirteen-entry mapping");
 			Check(VitaGxmGetForwardAttributeCount(program) ==
 				expectedAttributeCounts[i],
 				"program exposes its exact required vertex attribute count");
@@ -196,6 +208,13 @@ namespace
 			Check(VitaGxmGetForwardSamplerCount(program) ==
 				expectedSamplerCounts[i],
 				"program exposes its exact fragment sampler count");
+			Check(VitaGxmGetForwardReflectedParameterCount(program,
+				eVitaGxmForwardStage_Vertex) ==
+					expectedVertexParameterCounts[i] &&
+				VitaGxmGetForwardReflectedParameterCount(program,
+					eVitaGxmForwardStage_Fragment) ==
+						expectedFragmentParameterCounts[i],
+				"native linker expects the exact reflected parameter count for both stages");
 			Check(VitaGxmValidateForwardProgramContract(program),
 				"program contract is internally coherent and within GXM limits");
 		}
@@ -205,6 +224,10 @@ namespace
 				static_cast<eVitaGxmForwardProgram>(
 					eVitaGxmForwardProgram_Count)) == NULL,
 			"unknown and invalid program identifiers fail closed");
+		Check(VitaGxmGetForwardReflectedParameterCount(
+			eVitaGxmForwardProgram_Solid,
+			static_cast<eVitaGxmForwardStage>(99)) == 0,
+			"invalid reflected stages fail closed");
 		const cVitaGxmForwardProgramContract *pGobo =
 			VitaGxmGetForwardProgramContract(
 				eVitaGxmForwardProgram_SolidShadowGobo);
@@ -279,6 +302,18 @@ namespace
 				eVitaGxmForwardProgram_SceneComposite) == 2,
 			"final composite uses exactly scene unit zero and bloom unit one");
 		Check(VitaGxmFindForwardSampler(
+			eVitaGxmForwardProgram_SceneEffectsComposite, "uSepiaMap", pSampler) &&
+			pSampler->mlTextureUnit == 5 &&
+			VitaGxmGetForwardSamplerCount(
+				eVitaGxmForwardProgram_SceneEffectsComposite) == 6,
+			"fused effects composite pins scene, bloom and all authored effect maps");
+		Check(VitaGxmFindForwardSampler(
+			eVitaGxmForwardProgram_ImageTrailAccum, "uZoomMap", pSampler) &&
+			pSampler->mlTextureUnit == 4 &&
+			VitaGxmGetForwardSamplerCount(
+				eVitaGxmForwardProgram_ImageTrailAccum) == 5,
+			"image-trail accumulation pins scene, bloom and three distortion maps");
+		Check(VitaGxmFindForwardSampler(
 			eVitaGxmForwardProgram_SolidShadowGobo, "uGoboMap", pSampler) &&
 			pSampler->mlTextureUnit == kVitaForwardGoboTextureUnit &&
 			pSampler->mDimension == eVitaGxmForwardSamplerDimension_2D,
@@ -298,6 +333,22 @@ namespace
 	void TestUniformShapes()
 	{
 		using namespace hpl;
+		const eVitaGxmForwardProgram alphaLimitPrograms[] = {
+			eVitaGxmForwardProgram_Solid,
+			eVitaGxmForwardProgram_SolidShadow,
+			eVitaGxmForwardProgram_SolidShadowGobo,
+			eVitaGxmForwardProgram_SolidCube,
+			eVitaGxmForwardProgram_SolidShadowCube,
+			eVitaGxmForwardProgram_Translucent
+		};
+		for(size_t i = 0; i < sizeof(alphaLimitPrograms) /
+			sizeof(alphaLimitPrograms[0]); ++i)
+		{
+			CheckUniform(alphaLimitPrograms[i],
+				eVitaGxmForwardStage_Fragment, "uAlphaLimit",
+				eVitaGxmForwardValueShape_Float,
+				"every decal-capable forward program exposes the scalar alpha cutoff ABI");
+		}
 		CheckUniform(eVitaGxmForwardProgram_Solid,
 			eVitaGxmForwardStage_Vertex, "gl_ModelViewProjectionMatrix",
 			eVitaGxmForwardValueShape_Float4x4,
@@ -357,7 +408,12 @@ namespace
 		CheckUniform(eVitaGxmForwardProgram_BloomThreshold,
 			eVitaGxmForwardStage_Fragment, "uSourceTexel",
 			eVitaGxmForwardValueShape_Float2,
-			"threshold downsample receives the full-resolution texel size");
+			"bloom downsample receives the full-resolution texel size");
+		const cVitaGxmForwardUniformContract *pBloomUniform = NULL;
+		Check(!VitaGxmFindForwardUniform(
+			eVitaGxmForwardProgram_BloomThreshold,
+			eVitaGxmForwardStage_Fragment, "uThreshold", pBloomUniform),
+			"bloom downsample ABI excludes the removed high-pass threshold");
 		CheckUniform(eVitaGxmForwardProgram_BloomBlur,
 			eVitaGxmForwardStage_Fragment, "uTexelStep",
 			eVitaGxmForwardValueShape_Float2,
@@ -370,6 +426,18 @@ namespace
 			eVitaGxmForwardStage_Fragment, "uInverseGamma",
 			eVitaGxmForwardValueShape_Float,
 			"final composite owns the scene gamma transfer");
+		CheckUniform(eVitaGxmForwardProgram_SceneEffectsComposite,
+			eVitaGxmForwardStage_Fragment, "uDistortionAlpha",
+			eVitaGxmForwardValueShape_Float2,
+			"fused composite packs the authored wave and zoom strengths");
+		CheckUniform(eVitaGxmForwardProgram_SceneEffectsComposite,
+			eVitaGxmForwardStage_Fragment, "uRadialBlur",
+			eVitaGxmForwardValueShape_Float2,
+			"fused composite packs radial size and start distance");
+		CheckUniform(eVitaGxmForwardProgram_ImageTrailAccum,
+			eVitaGxmForwardStage_Fragment, "uSourceAlpha",
+			eVitaGxmForwardValueShape_Float,
+			"image-trail recurrence receives a scalar source alpha");
 		const cVitaGxmForwardUniformContract *pUniform = NULL;
 		Check(!VitaGxmFindForwardUniform(eVitaGxmForwardProgram_Solid,
 			eVitaGxmForwardStage_Fragment, "uShadowActive", pUniform),
@@ -377,6 +445,9 @@ namespace
 		Check(!VitaGxmFindForwardUniform(eVitaGxmForwardProgram_SkyBox,
 			eVitaGxmForwardStage_Fragment, "uCoverage", pUniform),
 			"skybox excludes material coverage state");
+		Check(!VitaGxmFindForwardUniform(eVitaGxmForwardProgram_ShadowCaster,
+			eVitaGxmForwardStage_Fragment, "uAlphaLimit", pUniform),
+			"shadow caster excludes the scene-decal alpha cutoff ABI");
 	}
 
 	void TestReflectionValidation()
@@ -394,6 +465,38 @@ namespace
 				validation) &&
 				validation.mError == eVitaGxmForwardInterfaceError_None,
 				"complete VitaShaRK-style reflection validates for every variant");
+		}
+
+		const eVitaGxmForwardProgram alphaLimitPrograms[] = {
+			eVitaGxmForwardProgram_Solid,
+			eVitaGxmForwardProgram_SolidShadow,
+			eVitaGxmForwardProgram_SolidShadowGobo,
+			eVitaGxmForwardProgram_SolidCube,
+			eVitaGxmForwardProgram_SolidShadowCube,
+			eVitaGxmForwardProgram_Translucent
+		};
+		for(size_t i = 0; i < sizeof(alphaLimitPrograms) /
+			sizeof(alphaLimitPrograms[0]); ++i)
+		{
+			std::vector<cVitaGxmForwardReflectedParameter> cutoffParameters =
+				BuildReflection(alphaLimitPrograms[i]);
+			const size_t cutoffIndex = FindParameter(cutoffParameters,
+				"uAlphaLimit", eVitaGxmForwardStage_Fragment);
+			Check(cutoffIndex != cutoffParameters.size(),
+				"alpha-cutoff uniform is present in every affected reflection fixture");
+			if(cutoffIndex == cutoffParameters.size()) continue;
+			cutoffParameters.erase(cutoffParameters.begin() + cutoffIndex);
+			cVitaGxmForwardInterfaceValidation cutoffValidation;
+			Check(!VitaGxmValidateForwardProgramInterface(alphaLimitPrograms[i],
+				&cutoffParameters[0],
+				static_cast<uint32_t>(cutoffParameters.size()),
+				cutoffValidation) &&
+				cutoffValidation.mError ==
+					eVitaGxmForwardInterfaceError_MissingParameter &&
+				VitaGxmForwardNameEquals(cutoffValidation.mpParameterName,
+					"uAlphaLimit") &&
+				cutoffValidation.mStage == eVitaGxmForwardStage_Fragment,
+				"each affected program rejects a GXP missing the alpha-cutoff ABI");
 		}
 
 		std::vector<cVitaGxmForwardReflectedParameter> parameters =
@@ -562,9 +665,17 @@ namespace
 				std::string::npos &&
 			source.find("SetSamplerToUnit(\"uBloomMap\", 1)") !=
 				std::string::npos &&
+			source.find("SetSamplerToUnit(\"uAmpMap0\", 2)") !=
+				std::string::npos &&
+			source.find("SetSamplerToUnit(\"uAmpMap1\", 3)") !=
+				std::string::npos &&
+			source.find("SetSamplerToUnit(\"uZoomMap\", 4)") !=
+				std::string::npos &&
+			source.find("SetSamplerToUnit(\"uSepiaMap\", 5)") !=
+				std::string::npos &&
 			source.find("SetSamplerToUnit(\"uBlurMap\", 0)") !=
 				std::string::npos,
-			"renderer pins every post sampler within units zero and one");
+			"renderer pins every post sampler within units zero through five");
 		Check(source.find("SetSamplerToUnit(\"uGoboMap\"") !=
 				std::string::npos &&
 			source.find("kVitaForwardGoboTextureUnit") != std::string::npos &&

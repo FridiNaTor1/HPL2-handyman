@@ -19,6 +19,14 @@ namespace hpl {
 	// A bounded index upload prevents alignment arithmetic from wrapping and
 	// keeps one preview resource below the Vita's practical mapped-memory budget.
 	static const uint32_t kVitaGxmMaximumStaticMeshIndices = 3 * 1024 * 1024;
+
+	inline bool VitaGxmStaticMeshBatchCanAppend(uint32_t alCurrentVertexCount,
+		uint32_t alNextVertexCount)
+	{
+		return alCurrentVertexCount <= kVitaGxmMaximumStaticMeshVertices &&
+			alNextVertexCount <= kVitaGxmMaximumStaticMeshVertices -
+				alCurrentVertexCount;
+	}
 	static const uint32_t kVitaGxmTextureArenaSliceAlignment = 4 * 1024;
 	static const uint32_t kVitaGxmTextureArenaDefaultPageSize =
 		4 * 1024 * 1024;

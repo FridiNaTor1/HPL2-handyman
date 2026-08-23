@@ -66,6 +66,11 @@ namespace hpl {
 	
 	void cViewport::SetWorld(cWorld *apWorld)
 	{ 
+		// Treat every explicit assignment as a lifetime boundary. Allocators may
+		// reuse the exact address of a world that was destroyed immediately before
+		// this call, so pointer inequality is not a sufficient cache-invalidation
+		// signal for renderer-owned temporal or lighting resources.
+		if(mpRenderer) mpRenderer->OnWorldChanged();
 		if(mpWorld != NULL && mpScene->WorldExists(mpWorld))
 		{
 			mpWorld->SetIsSoundEmitter(false);

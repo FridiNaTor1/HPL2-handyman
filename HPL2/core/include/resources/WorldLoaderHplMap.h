@@ -27,6 +27,10 @@
 #include "graphics/GraphicsTypes.h"
 #include "physics/PhysicsTypes.h"
 
+#if defined(HPL2_VITA)
+#include <map>
+#endif
+
 namespace hpl {
 
 	class iEntity3D;
@@ -142,6 +146,10 @@ namespace hpl {
 		void CombineAndCreateMeshesAndPhysics(tRenderableList *apObjectList);
 		void CombineObjectsAndCreateMeshEntity(tRenderableVec &avObjects, int alFirstIdx, int alLastIdx);
 		void CombineObjectsAndCreatePhysics(std::vector<cHplMapPhysicsObject> &avObjects, int alFirstIdx, int alLastIdx);
+#if defined(HPL2_VITA)
+		void CountVitaTemporaryMeshReferences(iRenderableContainerNode *apNode);
+		void RetireVitaTemporaryMeshes(tRenderableList *apObjectList);
+#endif
 
 		void LoadEntities(cXmlElement* apXmlContents);
 		void CreateLoadedEntity(cXmlElement* apElement, tEFL_LightBillboardConnectionList *apLightBillboardList);
@@ -172,6 +180,11 @@ namespace hpl {
 		std::list<iPhysicsBody*> mlstStaticMeshBodies;
 		tHplMapShapeBodyList mlstStaticShapeBodies;
 		tMeshEntityList mlstStaticMeshEntities;
+
+#if defined(HPL2_VITA)
+		std::map<cMeshEntity*, unsigned int> mmapVitaTemporaryMeshReferences;
+		std::map<cMeshEntity*, tMeshEntityListIt> mmapVitaTemporaryMeshEntries;
+#endif
 		
 		int mlStaticMeshBodiesCreated;
 		int mlStaticMeshEntitiesCreated;

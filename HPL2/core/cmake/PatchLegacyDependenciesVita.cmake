@@ -7,12 +7,15 @@ set(_newton_types_header "${_newton_root}/core/dgTypes.h")
 set(_newton_types_source "${_newton_root}/core/dgTypes.cpp")
 set(_newton_threads_header "${_newton_root}/core/dgThreads.h")
 set(_newton_threads_source "${_newton_root}/core/dgThreads.cpp")
+set(_newton_polygon_soup_builder
+    "${_newton_root}/core/dgPolygonSoupBuilder.h")
 
 foreach(_newton_file IN ITEMS
         "${_newton_types_header}"
         "${_newton_types_source}"
         "${_newton_threads_header}"
-        "${_newton_threads_source}")
+        "${_newton_threads_source}"
+        "${_newton_polygon_soup_builder}")
     if(NOT EXISTS "${_newton_file}")
         message(FATAL_ERROR "Newton source was not found: ${_newton_file}")
     endif()
@@ -149,4 +152,24 @@ _hpl2_patch_exact(_threads_source
     1 "Vita CPU core count")
 if(NOT _threads_source STREQUAL _threads_source_original)
     file(WRITE "${_newton_threads_source}" "${_threads_source}")
+endif()
+
+# Newton 2.31 gives each of the five temporary polygon-soup arrays a 262,144
+# element growth quantum. The first triangle therefore commits about 9 MiB of
+# builder storage before the final collision tree is allocated. Keep the same
+# growable arrays and output, but use a Vita-sized quantum so dense map loads do
+# not overlap that fixed desktop-era reservation with every source mesh.
+file(READ "${_newton_polygon_soup_builder}" _polygon_soup_builder)
+set(_polygon_soup_builder_original "${_polygon_soup_builder}")
+_hpl2_patch_exact(_polygon_soup_builder
+    ":dgArray<dgTriplex>(1024 * 256, allocator)"
+    ":dgArray<dgTriplex>(1024 * 16, allocator)"
+    1 "polygon-soup vertex-array growth")
+_hpl2_patch_exact(_polygon_soup_builder
+    ":dgArray<dgInt32>(1024 * 256, allocator)"
+    ":dgArray<dgInt32>(1024 * 16, allocator)"
+    1 "polygon-soup index-array growth")
+if(NOT _polygon_soup_builder STREQUAL _polygon_soup_builder_original)
+    file(WRITE "${_newton_polygon_soup_builder}"
+        "${_polygon_soup_builder}")
 endif()

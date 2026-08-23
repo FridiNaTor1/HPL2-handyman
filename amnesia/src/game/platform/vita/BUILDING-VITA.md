@@ -1,9 +1,8 @@
 # Building and relinking the PS Vita port
 
-This document covers Release `00.50` (`AMNE00001`), the optional Debug
-Preview, and the developer-only GXM diagnostics. It also records the inputs
-needed to reproduce the GPL application and replace its statically linked LGPL
-components.
+This document covers Vita 0.9 / Release `00.90` (`AMNE00001`), optional
+diagnostic builds, reproducible source packaging, and relinking the statically
+linked LGPL components.
 
 ## Toolchain
 
@@ -30,11 +29,21 @@ directory inside the source archive.
 
 ## Build the Release VPK
 
+The host needs CMake 3.16 or newer, Ninja, Python 3, a POSIX shell, and
+`unzip`. The VitaSDK prefix needs SDL2, OpenAL Soft, Theora, Ogg/Vorbis, zlib,
+and libjpeg-turbo.
+
 From the Corresponding Source root:
 
 ```sh
 export VITASDK=/absolute/path/to/vitasdk
 export PATH="$VITASDK/bin:$PATH"
+
+vdpm install sdl2 openal-soft libtheora libogg libvorbis zlib \
+  libjpeg-turbo
+
+test -d HPL2/dependencies/OALWrapper || \
+  unzip -qo HPL2/dependencies.zip -d HPL2
 
 amnesia/src/BuildScripts/build-vita.sh
 ```
@@ -44,10 +53,10 @@ developer diagnostics disabled, selects the native GXM renderer, validates the
 complete bundled shader catalog, and produces:
 
 ```text
-build/vita/amnesia/game/Amnesia-Vita-00.50.vpk
+build/vita/amnesia/game/Amnesia-Vita-00.90.vpk
 ```
 
-The release configuration fails if any of the 22 required GXP stages is
+The release configuration fails if any of the 26 required GXP stages is
 missing, extra, stale, corrupt, or does not match its current source identity.
 The validated catalog is a direct prerequisite of the VPK target.
 
@@ -86,20 +95,25 @@ programs. Set `HPL2_VITA_GXM_SMOKE_FRAME_LIMIT=600` for an unattended run.
 The diagnostic package is not a playable Amnesia build or a substitute for
 testing the Release on physical hardware.
 
-## Renderer profiling options
+## Renderer and validation status
 
 Release enables `HPL2_VITA_FORWARD_SPOT_SHADOWS` and
 `HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS`. Maintainers can disable either option
-in a separate profiling build to measure its cost on physical hardware. The
-normal path also uses a scene-color target, quarter-resolution bloom, and one
-final gamma pass.
+in a separate profiling build to measure their cost on physical hardware. The
+bounded renderer selects at most four stable local lights per object and
+supports one 256x256 spotlight shadow, projected spotlight gobos,
+lighting-aware alpha decals, and the game's common light-fall curves. Its
+screen-effect path provides tuned quarter-resolution bloom, persistent image
+trails, gameplay distortion, five-tap radial blur, sepia, and one final gamma
+pass. Map-load and save-path fixes plus lower resource churn and peak memory
+use improve large maps and demanding Custom Stories. Unsupported desktop paths
+retain conservative Vita fallbacks.
 
-The bounded forward renderer selects at most four stable local lights per
-object and supports one spotlight shadow, one static projected 2D gobo for that
-light, analytic common falloff curves, and authored cubemap reflections.
-Animated and cube gobos, arbitrary custom falloff maps, SSAO, planar
-reflections, multi-light and point-light shadows, refraction/water distortion,
-and parallax are outside the current Vita path.
+Automated map-load and save probes pass all 33 campaign maps and all 18 tested
+map-entry targets in the demanding Simulacrum 1.1 Custom Story. This is not
+complete-playthrough coverage. Physical Vita and PS TV performance, input,
+suspend/resume, and long-session stability still require validation before
+1.0.
 
 ## Reproducible sources and relinking
 
@@ -141,7 +155,7 @@ python3 amnesia/src/BuildScripts/package-vita-source.py \
   --sdk-source-root /path/to/exact-sdk-library-sources \
   --sdk-recipes-root /path/to/vitasdk-packages-at-recorded-commit \
   --source-artifacts-dir /path/to/verified-upstream-archives \
-  --vpk /path/to/Amnesia-Vita-00.50.vpk \
+  --vpk /path/to/Amnesia-Vita-00.90.vpk \
   --elf /path/to/unstripped/Amnesia \
   --output-dir /path/to/empty-release-directory
 ```
@@ -158,8 +172,8 @@ checks a matching writable entry under
 entry is checked against its program, stage, source, profile, size, hash, GXP
 signature, and GXM program contract.
 
-Normal Release play uses only these packaged GXP programs. Startup and fallback
-from a deliberately corrupted writable entry have both been runtime-tested.
-Failure of both cache locations stops with a package-integrity error. Retail
-Amnesia data is excluded from every build and source package and may be copied
-directly from the Steam directory without a staging tool.
+Normal Release play uses only these packaged programs and needs no external
+compiler or graphics module. The complete 26-stage set passes the strict host
+validator; failure of both cache locations stops with a package-integrity
+error. Retail Amnesia data is excluded from every build and source package and
+may be copied directly from the Steam directory without a staging tool.

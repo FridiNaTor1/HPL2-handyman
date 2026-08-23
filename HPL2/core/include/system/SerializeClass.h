@@ -21,6 +21,7 @@
 #define HPL_SERIALIZE_CLASS_H
 
 #include <map>
+#include <stdio.h>
 #include "system/SystemTypes.h"
 #include "system/MemoryManager.h"
 
@@ -253,6 +254,7 @@ namespace hpl {
 	class iSerializable
 	{
 	public:
+		virtual ~iSerializable() {}
 		virtual tString Serialize_GetTopClass(){ return "";}
 	};
 
@@ -319,9 +321,19 @@ namespace hpl {
 		static void PrintMembers(iSerializable* apData);
 
 		static bool SaveToFile(iSerializable* apData, const tWString &asFile,const tString &asRoot, bool abCompressAndCRC=false);
+		// Writes the same XML save format without retaining a complete TinyXML
+		// document. This is useful on memory-constrained platforms and remains
+		// public so the streamed format can be regression-tested on host builds.
+		static bool SaveToFileStreaming(iSerializable* apData,
+			const tWString &asFile, const tString &asRoot);
 		static void SaveToElement(iSerializable* apData,const tString &asName, TiXmlElement *apParent, bool abIsPointer=false);
 
 		static bool LoadFromFile(iSerializable* apData, const tWString &asFile, bool abCompressedAndCRC=false);
+		// Resolves an interrupted streamed-save transaction without loading the
+		// document. Callers that inspect a bounded prefix can then use the exact
+		// same canonical file as LoadFromFile.
+		static bool ResolveLoadFile(const tWString &asFile,
+			tWString &asResolvedFile, bool abCompressedAndCRC=false);
 		static void LoadFromElement(iSerializable* apData, TiXmlElement *apElement, bool abIsPointer=false);
 
 		static cSerializeSavedClass * GetClass(const tString &asName);
@@ -336,6 +348,15 @@ namespace hpl {
 		static void SaveVariable(TiXmlElement *apElement, cSerializeMemberField *apField, iSerializable* apData);
 		static void SaveArray(TiXmlElement *apElement, cSerializeMemberField *apField, iSerializable* apData);
 		static void SaveContainer(TiXmlElement *apElement, cSerializeMemberField *apField, iSerializable* apData);
+
+		static bool SaveToStreamElement(iSerializable* apData,
+			const tString &asName, FILE *apFile, bool abIsPointer, int alDepth);
+		static bool SaveStreamVariable(FILE *apFile, int alDepth,
+			cSerializeMemberField *apField, iSerializable *apData);
+		static bool SaveStreamArray(FILE *apFile, int alDepth,
+			cSerializeMemberField *apField, iSerializable *apData);
+		static bool SaveStreamContainer(FILE *apFile, int alDepth,
+			cSerializeMemberField *apField, iSerializable *apData);
 
 		static void LoadVariable(TiXmlElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass);
 		static void LoadArray(TiXmlElement *apElement, iSerializable* apData,cSerializeSavedClass *apClass);

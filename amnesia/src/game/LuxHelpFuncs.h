@@ -37,13 +37,17 @@ public:
 
 //-------------------------------------
 
+class cLuxMap;
+
+//-------------------------------------
+
 class cLuxModelCache
 {
 public:
 	cLuxModelCache();
 	~cLuxModelCache();
 
-	void Create();
+	void Create(cLuxMap *apMap=NULL);
 	void Destroy();
 
 private:

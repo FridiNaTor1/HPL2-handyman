@@ -487,7 +487,7 @@ namespace hpl {
 
 	cSoundHandler::~cSoundHandler()
 	{
-		STLDeleteAll(m_lstSoundEntries);
+		ClearAll();
 	}
 
 	//-----------------------------------------------------------------------
@@ -742,6 +742,16 @@ namespace hpl {
 				pEntry->Stop();
 			}
 		}
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cSoundHandler::ClearAll()
+	{
+		// Unlike StopAll(), this is an immediate lifetime boundary. It is used
+		// when no live world may retain an entry and memory must be reclaimed
+		// before a constrained-platform save is deserialized.
+		STLDeleteAll(m_lstSoundEntries);
 	}
 
 	//-----------------------------------------------------------------------

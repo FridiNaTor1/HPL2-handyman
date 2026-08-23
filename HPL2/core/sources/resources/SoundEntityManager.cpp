@@ -18,6 +18,7 @@
  */
 
 #include "resources/SoundEntityManager.h"
+#include "resources/FileSearcherPathPolicy.h"
 
 #include "system/String.h"
 #include "sound/Sound.h"
@@ -79,7 +80,16 @@ namespace hpl {
 		
 		BeginLoad(asName);
 
-		asNewName = cString::SetFileExt(asName,"snt");
+		// Some community maps contain hundreds of redundant leading "../"
+		// components. Normalize before extension handling so a missing sound does
+		// not churn thousands of temporary strings or flood the bounded Vita log.
+		if(!FileSearcherPathPolicy::CanonicalizeResourceQuery(asName, asNewName))
+		{
+			Error("Couldn't create SoundEntity from an invalid resource path.\n");
+			EndLoad();
+			return NULL;
+		}
+		asNewName = cString::SetFileExt(asNewName,"snt");
 		
 		pSoundEntity = static_cast<cSoundEntityData*>(this->FindLoadedResource(asNewName,sPath));
 

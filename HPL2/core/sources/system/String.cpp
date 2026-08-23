@@ -1104,60 +1104,42 @@ namespace hpl {
 	///Helper
 	//returns first char in a string
 	int cString::GetFirstStringPos(const tString& aString, const tString&  aChar)
-	{	
-		int pos=-1;
-		for(int i=0;i<(int)aString.size();i++)
-		{
-			if(aString.substr(i,aChar.size())==aChar)
-			{
-				pos=i;
-				break;
-			}
-		}
-		return pos;
+	{
+		if(aString.empty()) return -1;
+		if(aChar.empty()) return 0;
+		const tString::size_type pos = aString.find(aChar);
+		return pos == tString::npos ? -1 : static_cast<int>(pos);
 	}
 
 	///Helper
 	//returns first char in a string
 	int cString::GetFirstStringPosW(const tWString& aString, const tWString&  aChar)
-	{	
-		int pos=-1;
-		for(int i=0;i<(int)aString.size();i++)
-		{
-			if(aString.substr(i,aChar.size())==aChar)
-			{
-				pos=i;
-				break;
-			}
-		}
-		return pos;
+	{
+		if(aString.empty()) return -1;
+		if(aChar.empty()) return 0;
+		const tWString::size_type pos = aString.find(aChar);
+		return pos == tWString::npos ? -1 : static_cast<int>(pos);
 	}
 
 
 	///Helper
 	//returns last char in a string
 	int cString::GetLastStringPos(const tString& aString, const tString&  aChar)
-	{	
-		int pos=-1;
-		for(int i=0;i<(int)aString.size();i++)
-		{
-			if(aString.substr(i,aChar.size())==aChar)
-				pos=i;
-		}
-		return pos;
+	{
+		if(aString.empty()) return -1;
+		if(aChar.empty()) return static_cast<int>(aString.size() - 1);
+		const tString::size_type pos = aString.rfind(aChar);
+		return pos == tString::npos ? -1 : static_cast<int>(pos);
 	}
 
 	///Helper
 	//returns last char in a string
 	int cString::GetLastStringPosW(const tWString& aString, const tWString&  aChar)
-	{	
-		int pos=-1;
-		for(int i=0;i<(int)aString.size();i++)
-		{
-			if(aString.substr(i,aChar.size())==aChar)
-				pos=i;
-		}
-		return pos;
+	{
+		if(aString.empty()) return -1;
+		if(aChar.empty()) return static_cast<int>(aString.size() - 1);
+		const tWString::size_type pos = aString.rfind(aChar);
+		return pos == tWString::npos ? -1 : static_cast<int>(pos);
 	}
 
 	//-----------------------------------------------------------------------

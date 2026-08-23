@@ -1,18 +1,17 @@
 # PS Vita and PS TV
 
-Amnesia uses a purpose-built, low-level GXM forward renderer on PS Vita. It
-runs at the Vita's native 960x544 resolution and supports both handheld systems
-and PS TV. Touch and motion controls are enabled only when the hardware
-provides them; PS TV uses a complete controller layout.
+Vita 0.9 (`00.90`) runs at the Vita's native 960x544 resolution on handheld
+systems and PS TV. It uses a purpose-built, low-level GXM forward renderer;
+touch and motion controls are enabled only on hardware that provides them, and
+PS TV has a complete controller layout. The Release VPK bundles every shader it
+needs and requires no external compiler or graphics module.
 
-The Release VPK includes the complete validated GXP shader catalog. Playing the
-game does not require a separate shader compiler or graphics runtime.
-
-This is a new, resource-constrained port. The rainy-hall intro and several
-focused rendering paths have received unattended testing, but the complete
-campaign and performance on physical Vita hardware have not yet been verified.
-Vita3K is useful for correctness testing, but its frame rate is not a measure
-of physical-Vita performance.
+Automated Vita3K map-load and save probes pass all 33 campaign maps and all 18
+tested map-entry targets in the demanding Simulacrum 1.1 Custom Story. These
+checks catch startup, map-construction, and save-path failures; they are not
+complete playthroughs. Physical Vita and PS TV performance, input,
+suspend/resume, and long-session stability still need validation before 1.0.
+Emulator frame rate is not a measure of physical-hardware performance.
 
 ## Renderer status
 
@@ -20,30 +19,25 @@ The Vita renderer currently provides:
 
 - up to four stable local lights per object;
 - one bounded 256x256 spotlight shadow;
-- a static projected 2D gobo for the selected shadow light;
-- normal, specular, alpha, emissive, and fog material paths;
-- authored cubemap reflections on `SolidDiffuse` materials;
-- analytic versions of the game's common radial and spotlight falloff curves;
-- a scene-color target, subtle quarter-resolution bloom, and one final gamma
-  pass.
+- projected spotlight gobos and the game's common light-falloff curves;
+- normal, specular, emissive, fog, and lighting-aware alpha/decal paths;
+- tuned quarter-resolution bloom and one final gamma pass;
+- gameplay distortion, persistent image trails, five-tap radial blur, and the
+  authored sepia lookup; and
+- map-load and save-path crash fixes plus lower resource churn and peak memory
+  use in large maps and demanding Custom Stories.
 
 The hardware-tuned policy is reapplied at launch. Resolution, texture policy,
 filtering, shadows, and post-processing are not exposed as player presets;
-Gamma remains adjustable. The target is a stable 60 FPS, but that target is not
-yet guaranteed in every scene.
-
-Animated and cube gobos, arbitrary custom falloff maps, SSAO, planar
-reflections, multi-light and point-light shadows, water refraction/distortion,
-and parallax are not implemented. Translucency and water use conservative
-fallbacks. This bounded forward path should not be described as identical to
-the desktop or Android high-quality renderer.
+Gamma remains adjustable. This is a bounded forward path designed for Vita's
+hardware limits, so unsupported desktop effects use conservative fallbacks.
 
 ## Install the game
 
 The VPK contains the engine but no copyrighted retail assets. You need a legal
 copy of *Amnesia: The Dark Descent*; only the Steam version has been tested.
 
-1. Install `Amnesia-Vita-00.50.vpk` with VitaShell.
+1. Install `Amnesia-Vita-00.90.vpk` with VitaShell.
 2. Create `ux0:data/Amnesia/game/`.
 3. Use VitaShell USB or FTP to copy either the contents of the Steam game
    directory into `game`, or copy the complete directory itself.
@@ -60,9 +54,11 @@ ux0:data/Amnesia/game/Amnesia The Dark Descent/resources.cfg
 ux0:data/Amnesia/game/Amnesia The Dark Descent/config/main_init.cfg
 ```
 
-The game locates exactly one complete retail root at startup. It stops with an
-error if duplicate complete copies are present rather than choosing one
-silently. No conversion or Python staging step is required.
+On first launch the game locates exactly one complete retail root and
+normalizes its internal data-root selection. It does not rewrite the retail
+files. Startup stops with an error if duplicate complete copies are present
+rather than choosing one silently. No conversion or Python staging step is
+required.
 
 Save data, settings, logs, and user-installed custom stories live below:
 
@@ -83,55 +79,39 @@ See
 for the full layout, optional desktop validation, controls, PS TV behavior,
 and crash-report files.
 
-## Shader catalog
+## Bundled shaders
 
-Release validates and loads its bundled 11-program, 22-stage shader catalog
-from `app0:/gxm-shader-cache-v1`. A matching validated entry under
-`ux0:data/Amnesia/gxm-shader-cache-v1` may override a bundled entry. If an
-override is missing or corrupt, Release falls back to the bundled copy. If
-neither copy validates, it reports a package-integrity error and stops.
-
-Every playable shader is packaged as a validated GXP program. Developers
-changing the catalog must regenerate and validate every affected GXP before
-packaging; the reproducibility and provenance records are kept with the
-corresponding source release.
+Release validates its bundled 13-program, 26-stage shader catalog. An optional
+validated writable cache may override individual entries; a missing or corrupt
+override falls back to the packaged copy. If neither copy validates, startup
+reports a package-integrity error. Normal play needs no external module.
 
 ## Build a Release VPK
 
-Install CMake 3.16 or newer, Ninja, a POSIX shell, `unzip`, and VitaSDK. The
-VitaSDK installation needs SDL2, OpenAL Soft, Theora, Ogg/Vorbis, zlib, and
-libjpeg-turbo:
+The exact host and VitaSDK dependencies, verified toolchain revisions, offline
+rebuild procedure, diagnostic variants, relink instructions, and release-set
+creation are in
+[BUILDING-VITA.md](../amnesia/src/game/platform/vita/BUILDING-VITA.md). With
+those prerequisites installed, run from the source root:
 
 ```sh
 export VITASDK=/absolute/path/to/vitasdk
 export PATH="$VITASDK/bin:$PATH"
 
-vdpm install sdl2 openal-soft libtheora libogg libvorbis zlib \
-  libjpeg-turbo
-```
-
-From the repository root, extract the development dependencies when needed and
-run the build wrapper:
-
-```sh
 test -d HPL2/dependencies/OALWrapper || \
   unzip -qo HPL2/dependencies.zip -d HPL2
 
 ./amnesia/src/BuildScripts/build-vita.sh
 ```
 
-Release is the default. It uses optimized package settings, disables developer
-diagnostics, validates the exact bundled shader catalog, and creates:
+Release is the default and creates:
 
 ```text
-build/vita/amnesia/game/Amnesia-Vita-00.50.vpk
+build/vita/amnesia/game/Amnesia-Vita-00.90.vpk
 ```
 
 The first configure needs network access unless the matching Corresponding
-Source archive supplies the pinned `third-party/` sources. Exact toolchain
-revisions, offline rebuild details, developer Preview and GXM diagnostic
-variants, and release-set creation are documented in
-[BUILDING-VITA.md](../amnesia/src/game/platform/vita/BUILDING-VITA.md).
+Source archive supplies the pinned `third-party/` sources.
 
 ## Vita3K troubleshooting
 

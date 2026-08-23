@@ -1565,9 +1565,8 @@ void cLuxMainMenu_Options::SetInputValues(cResourceVarsObject& aObj)
 		SetGammaLabelString(fGamma);
 #if defined(HPL2_VITA)
 		UpdateVitaGammaPreview(GetGamma());
-		// The Vita forward renderer has no source texture for the deferred
-		// post chain and deliberately omits the other advanced passes. Keep the
-		// hidden backing widgets honest even when loading an older profile.
+		// The Vita renderer owns a fixed, bounded post path. Keep hidden backing
+		// widgets honest even when loading an older desktop profile.
 		SetVitaFixedGraphicsWidgets();
 #endif
 	}
@@ -1926,7 +1925,7 @@ void cLuxMainMenu_Options::ApplyChanges()
 		pCfgHdr->mbOcclusionTestLights = false;
 		pCfgHdr->mbForceShaderModel3And4Off = false;
 #elif defined(HPL2_VITA)
-		// These are backend invariants for the direct-to-display Vita path, not
+		// These are backend invariants for the native Vita path, not
 		// user quality choices. Persist them again whenever Options is applied so
 		// an imported desktop config cannot resurrect unsupported passes.
 		gpBase->mpMainConfig->SetBool("Graphics", "OcclusionTestLights",

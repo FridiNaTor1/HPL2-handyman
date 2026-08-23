@@ -51,12 +51,12 @@ namespace hpl {
 
 	void cBitmapData::SetData(const unsigned char* apData, int alSize)
 	{
-		if(mpData && mlSize != alSize) hplDelete( mpData );
-		
+		unsigned char *pNewData = hplNewArray(unsigned char, alSize);
+		memcpy(pNewData, apData, alSize);
+
+		if(mpData) hplDeleteArray(mpData);
+		mpData = pNewData;
 		mlSize = alSize;
-		mpData = hplNewArray(unsigned char, mlSize);
-        
-		memcpy(mpData, apData, mlSize);
 	}
 
 	//-----------------------------------------------------------------------

@@ -30,27 +30,31 @@ namespace
 	const cExpectedIdentity gvExpected
 		[hpl::eVitaGxmForwardProgram_Count][2] = {
 		{ { 9408u, UINT64_C(0x5a1254b86658551c) },
-		  { 13701u, UINT64_C(0x685b9060a90a6daa) } },
+		  { 13768u, UINT64_C(0xd5ed5d84b848b355) } },
 		{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-		  { 15634u, UINT64_C(0x5636b6fd300e7864) } },
+		  { 15701u, UINT64_C(0xaaed07491d6ba287) } },
 		{ { 8798u, UINT64_C(0x533657a0f4aadf1f) },
 		  { 9098u, UINT64_C(0xf21244a9f276da4c) } },
 		{ { 9408u, UINT64_C(0x5a1254b86658551c) },
-		  { 14425u, UINT64_C(0xf92b792276f420f7) } },
+		  { 14492u, UINT64_C(0xb189dcb65cbd2236) } },
 		{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-		  { 15713u, UINT64_C(0x8d80ce48ba615e73) } },
+		  { 15780u, UINT64_C(0x9d6351db19b34680) } },
 		{ { 8950u, UINT64_C(0x8a141fc03593ffe8) },
-		  { 9838u, UINT64_C(0xff69be82ac72b14e) } },
+		  { 9897u, UINT64_C(0xc0b0b3d6db70e2c0) } },
 		{ { 280u, UINT64_C(0x42eb10507178fca0) },
 		  { 311u, UINT64_C(0x0cca8995969ce5ab) } },
 		{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-		  { 605u, UINT64_C(0x72fd14bb9bd42665) } },
+		  { 477u, UINT64_C(0xb33be309f521ec1c) } },
 		{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-		  { 513u, UINT64_C(0x23c6a364667bc0a8) } },
+		  { 441u, UINT64_C(0x704c30eed36980b0) } },
 		{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-		  { 445u, UINT64_C(0xd8f271ec3104cf30) } },
+		  { 495u, UINT64_C(0x83116fd1a6bc2be4) } },
 		{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-		  { 15884u, UINT64_C(0x2cb92b62f8517cf3) } }
+		  { 15951u, UINT64_C(0xbd0f9fa583aee548) } },
+		{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
+		  { 2779u, UINT64_C(0x726877ebc1673bb4) } },
+		{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
+		  { 1337u, UINT64_C(0x7b9883cb6a9cfbfa) } }
 	};
 
 	bool StartsWith(const hpl::cVitaGxmForwardShaderSourceView& aView,
@@ -103,7 +107,7 @@ namespace
 					: eVitaGxmForwardStage_Fragment;
 				cVitaGxmForwardShaderSourceView view;
 				Check(VitaGxmGetForwardShaderSource(program, stage, view),
-					"all twenty-two program stages reconstruct successfully");
+					"all twenty-six program stages reconstruct successfully");
 				if(view.mpSource == NULL) continue;
 
 				const cExpectedIdentity& expected =
@@ -138,7 +142,9 @@ namespace
 					program == eVitaGxmForwardProgram_SkyBox ||
 					program == eVitaGxmForwardProgram_BloomThreshold ||
 					program == eVitaGxmForwardProgram_BloomBlur ||
-					program == eVitaGxmForwardProgram_SceneComposite;
+					program == eVitaGxmForwardProgram_SceneComposite ||
+					program == eVitaGxmForwardProgram_SceneEffectsComposite ||
+					program == eVitaGxmForwardProgram_ImageTrailAccum;
 				if(directlyAuthored)
 				{
 					const char *pDirectPrefix = stageIndex == 0
@@ -201,6 +207,7 @@ namespace
 		cVitaGxmForwardShaderSourceView thresholdVertex;
 		cVitaGxmForwardShaderSourceView blurVertex;
 		cVitaGxmForwardShaderSourceView compositeVertex;
+		cVitaGxmForwardShaderSourceView effectsCompositeVertex;
 		Check(VitaGxmGetForwardShaderSource(
 			eVitaGxmForwardProgram_BloomThreshold,
 			eVitaGxmForwardStage_Vertex, thresholdVertex) &&
@@ -209,8 +216,12 @@ namespace
 			VitaGxmGetForwardShaderSource(
 				eVitaGxmForwardProgram_SceneComposite,
 				eVitaGxmForwardStage_Vertex, compositeVertex) &&
+			VitaGxmGetForwardShaderSource(
+				eVitaGxmForwardProgram_SceneEffectsComposite,
+				eVitaGxmForwardStage_Vertex, effectsCompositeVertex) &&
 			thresholdVertex.mpSource == blurVertex.mpSource &&
-			thresholdVertex.mpSource == compositeVertex.mpSource,
+			thresholdVertex.mpSource == compositeVertex.mpSource &&
+			thresholdVertex.mpSource == effectsCompositeVertex.mpSource,
 			"all renderer-owned post passes share one exact vertex source");
 
 		cVitaGxmForwardShaderSourceView invalid;
@@ -415,6 +426,8 @@ namespace
 		cVitaGxmForwardShaderSourceView threshold;
 		cVitaGxmForwardShaderSourceView blur;
 		cVitaGxmForwardShaderSourceView composite;
+		cVitaGxmForwardShaderSourceView effectsComposite;
+		cVitaGxmForwardShaderSourceView imageTrailAccum;
 		Check(VitaGxmGetForwardShaderSource(
 			eVitaGxmForwardProgram_BloomThreshold,
 			eVitaGxmForwardStage_Fragment, threshold) &&
@@ -422,33 +435,106 @@ namespace
 				eVitaGxmForwardStage_Fragment, blur) &&
 			VitaGxmGetForwardShaderSource(
 				eVitaGxmForwardProgram_SceneComposite,
-				eVitaGxmForwardStage_Fragment, composite),
-			"all three renderer-owned post fragments are available");
+				eVitaGxmForwardStage_Fragment, composite) &&
+			VitaGxmGetForwardShaderSource(
+				eVitaGxmForwardProgram_SceneEffectsComposite,
+				eVitaGxmForwardStage_Fragment, effectsComposite) &&
+			VitaGxmGetForwardShaderSource(
+				eVitaGxmForwardProgram_ImageTrailAccum,
+				eVitaGxmForwardStage_Fragment, imageTrailAccum),
+			"all five renderer-owned post fragments are available");
 		if(threshold.mpSource == NULL || blur.mpSource == NULL ||
-			composite.mpSource == NULL)
+			composite.mpSource == NULL || effectsComposite.mpSource == NULL ||
+			imageTrailAccum.mpSource == NULL)
 			return;
 		const std::string thresholdSource(threshold.mpSource,
 			threshold.mlSourceSize);
 		const std::string blurSource(blur.mpSource, blur.mlSourceSize);
 		const std::string compositeSource(composite.mpSource,
 			composite.mlSourceSize);
+		const std::string effectsSource(effectsComposite.mpSource,
+			effectsComposite.mlSourceSize);
+		const std::string imageTrailSource(imageTrailAccum.mpSource,
+			imageTrailAccum.mlSourceSize);
 		Check(CountOccurrences(thresholdSource, "tex2D(uSceneMap") == 4 &&
 			thresholdSource.find("uSceneMap : TEXUNIT0") !=
 				std::string::npos &&
 			thresholdSource.find("uSourceTexel") != std::string::npos &&
-			thresholdSource.find("uThreshold") != std::string::npos,
-			"threshold pins unit zero and performs a four-tap downsample");
+			thresholdSource.find("sampleOffset=uSourceTexel") !=
+				std::string::npos &&
+			thresholdSource.find("uThreshold") == std::string::npos &&
+			thresholdSource.find("peak") == std::string::npos,
+			"bloom pins unit zero and performs an unthresholded four-tap quarter-resolution downsample");
 		Check(CountOccurrences(blurSource, "tex2D(uBlurMap") == 5 &&
 			blurSource.find("uBlurMap : TEXUNIT0") != std::string::npos &&
-			blurSource.find("uTexelStep") != std::string::npos,
-			"blur pins unit zero and uses a bounded separable five-tap kernel");
+			blurSource.find("uTexelStep*2.5f") != std::string::npos &&
+			blurSource.find("uTexelStep*0.75f") != std::string::npos &&
+			CountOccurrences(blurSource, ".rgb*0.25f") == 2 &&
+			CountOccurrences(blurSource, ".rgb*0.3f") == 2 &&
+			CountOccurrences(blurSource, ".rgb*0.5f") == 1 &&
+			blurSource.find("color/1.6f") != std::string::npos,
+			"blur pins unit zero and reproduces the normalized retail separable five-tap kernel");
 		Check(compositeSource.find("uSceneMap : TEXUNIT0") !=
 				std::string::npos &&
 			compositeSource.find("uBloomMap : TEXUNIT1") !=
 				std::string::npos &&
+			compositeSource.find(
+				"bloom*=bloom*dot(bloom,float3(0.3f,0.58f,0.12f));") !=
+					std::string::npos &&
 			compositeSource.find("pow(linearColor,float3(uInverseGamma))") !=
 				std::string::npos,
-			"final composite pins two samplers and applies the sole gamma transfer");
+			"final composite pins two samplers, reproduces the retail bloom combine and applies the sole gamma transfer");
+		Check(effectsSource.find("uAmpMap0 : TEXUNIT2") !=
+				std::string::npos &&
+			effectsSource.find("uAmpMap1 : TEXUNIT3") !=
+				std::string::npos &&
+			effectsSource.find("uZoomMap : TEXUNIT4") !=
+				std::string::npos &&
+			effectsSource.find("uSepiaMap : TEXUNIT5") !=
+				std::string::npos &&
+			CountOccurrences(effectsSource, "SampleScene(") == 7 &&
+			effectsSource.find("uDistortionAlpha") != std::string::npos &&
+			effectsSource.find("if(uDistortionAlpha.x>0.0001f||") !=
+				std::string::npos &&
+			effectsSource.find("uRadialBlur") != std::string::npos &&
+			effectsSource.find("if(uRadialBlur.x>0.0001f)") !=
+				std::string::npos &&
+			CountOccurrences(effectsSource, "ResolveSceneUv(") == 7 &&
+			effectsSource.find(
+				"ResolveSceneUv(vTexCoord-blurStep,") !=
+					std::string::npos &&
+			effectsSource.find(
+				"ResolveSceneUv(vTexCoord,safeMin,safeMax)") !=
+					std::string::npos &&
+			effectsSource.find("uSepiaAmount") != std::string::npos &&
+			effectsSource.find("if(uSepiaAmount>0.0001f)") !=
+				std::string::npos &&
+			CountOccurrences(effectsSource, "tex2D(uSepiaMap") == 3 &&
+			effectsSource.find(
+				"bloom*=bloom*dot(bloom,float3(0.3f,0.58f,0.12f));") !=
+					std::string::npos &&
+			effectsSource.find("float3(uInverseGamma)") != std::string::npos,
+			"fused composite evaluates authored distortion independently at every radial tap, retains sepia/gamma and bypasses inactive texture work");
+		Check(imageTrailSource.find("uSceneMap : TEXUNIT0") !=
+				std::string::npos &&
+			imageTrailSource.find("uBloomMap : TEXUNIT1") !=
+				std::string::npos &&
+			imageTrailSource.find("uAmpMap0 : TEXUNIT2") !=
+				std::string::npos &&
+			imageTrailSource.find("uAmpMap1 : TEXUNIT3") !=
+				std::string::npos &&
+			imageTrailSource.find("uZoomMap : TEXUNIT4") !=
+				std::string::npos &&
+			imageTrailSource.find("uSourceAlpha") != std::string::npos &&
+			imageTrailSource.find("saturate(uSourceAlpha)") !=
+				std::string::npos &&
+			imageTrailSource.find(
+				"bloom*=bloom*dot(bloom,float3(0.3f,0.58f,0.12f));") !=
+					std::string::npos &&
+			imageTrailSource.find("uInverseGamma") == std::string::npos &&
+			imageTrailSource.find("uRadialBlur") == std::string::npos &&
+			imageTrailSource.find("uSepiaMap") == std::string::npos,
+			"image-trail accumulation stores bloom and insanity in linear history before radial, sepia and gamma");
 	}
 }
 

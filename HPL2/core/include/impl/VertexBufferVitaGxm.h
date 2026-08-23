@@ -92,6 +92,12 @@ namespace hpl {
 		unsigned int GetNativeVertexCountForPreview() const;
 		unsigned int GetNativeIndexCountForPreview() const;
 		bool IsCompiledForPreview() const;
+		/**
+		 * Release CPU vertex arrays after an immutable combined world mesh has
+		 * finished bounds/physics construction. Native vertices and CPU indices
+		 * remain valid for rendering and element-prefix selection.
+		 */
+		bool ReleaseStaticCpuVertexData();
 
 	private:
 		struct cElementArray
@@ -120,6 +126,7 @@ namespace hpl {
 		bool RebuildPackedData(tVertexElementFlag aTypes,
 			bool abIndices, bool abFullRebuild);
 		bool UploadStaticData();
+		void ReleaseStaticPackedStaging();
 		void AdvanceSourceRevision();
 		unsigned int GetDrawIndexCount() const;
 		bool HasNativeAllocation() const;
@@ -137,6 +144,7 @@ namespace hpl {
 		bool mbRejectedInput;
 		bool mbHasShadowDouble;
 		bool mbUseTransientUpload;
+		bool mbCpuVertexSourceReleased;
 		unsigned int mlSourceRevision;
 		unsigned int mlPackedRevision;
 

@@ -113,9 +113,10 @@ namespace hpl {
 		  mpVitaGraphics(apLowLevelGraphics),
 		  mpContext(apLowLevelGraphics != NULL ?
 			&apLowLevelGraphics->GetGxmContextForPreview() : NULL),
-		  mbCompiled(false), mbRejectedInput(false),
-		  mbHasShadowDouble(false), mbUseTransientUpload(false),
-		  mlSourceRevision(1), mlPackedRevision(0)
+			  mbCompiled(false), mbRejectedInput(false),
+			  mbHasShadowDouble(false), mbUseTransientUpload(false),
+			  mbCpuVertexSourceReleased(false),
+			  mlSourceRevision(1), mlPackedRevision(0)
 	{
 		mbTangents = false;
 		if(alReserveIdxSize > 0 &&
@@ -146,7 +147,13 @@ namespace hpl {
 
 	bool cVertexBufferVitaGxm::CanMutate(const char* apOperation)
 	{
-		(void)apOperation;
+		if(mbCpuVertexSourceReleased)
+		{
+			Error("[vita-gxm-vb] %s rejected for immutable combined mesh %p; "
+				"its CPU vertex source has been released.\n", apOperation,
+				static_cast<void*>(this));
+			return false;
+		}
 		// CPU arrays remain the source of truth for every usage class. A later
 		// Compile/UpdateData repacks them and mutable buffers are renamed through
 		// the current frame's upload arena instead of overwriting in-flight data.
@@ -599,6 +606,18 @@ namespace hpl {
 		return true;
 	}
 
+	void cVertexBufferVitaGxm::ReleaseStaticPackedStaging()
+	{
+		// CreateForwardMesh copies both packed streams into owned, mapped GXM
+		// storage. While the persistent mesh is selected, Draw and every native
+		// preview getter read mNativeMesh rather than these staging vectors.
+		// Keep the semantic arrays and mvIndexArray as the source of truth: a later
+		// mutation advances the revision and RebuildPackedData recreates both
+		// staging streams before the buffer switches to transient upload.
+		std::vector<cVitaGxmForwardVertex>().swap(mvPackedVertices);
+		std::vector<uint16_t>().swap(mvPackedIndices);
+	}
+
 	bool cVertexBufferVitaGxm::UploadStaticData()
 	{
 		if(mType != eVertexBufferType_Hardware ||
@@ -632,11 +651,15 @@ namespace hpl {
 			return false;
 		}
 		mbUseTransientUpload = false;
+		ReleaseStaticPackedStaging();
 		return true;
 	}
 
 	bool cVertexBufferVitaGxm::Compile(tVertexCompileFlag aFlags)
 	{
+		if(mbCpuVertexSourceReleased)
+			return ReportCompileFailure(
+				"an immutable combined mesh cannot be recompiled after releasing its CPU vertices.");
 		if((aFlags & ~static_cast<tVertexCompileFlag>(
 			eVertexCompileFlag_CreateTangents)) != 0)
 			return ReportCompileFailure("unknown compile flags were requested.");
@@ -675,6 +698,12 @@ namespace hpl {
 		tVertexElementFlag aTypes, bool abIndices)
 	{
 		if(aTypes == 0 && !abIndices) return;
+		if(mbCpuVertexSourceReleased)
+		{
+			Error("[vita-gxm-vb] UpdateData rejected for immutable combined "
+				"mesh %p.\n", static_cast<void*>(this));
+			return;
+		}
 		AdvanceSourceRevision();
 		if(!RebuildPackedData(aTypes, abIndices, false))
 		{
@@ -881,6 +910,12 @@ namespace hpl {
 		eVertexBufferType aType, eVertexBufferUsageType aUsageType,
 		tVertexElementFlag alVtxToCopy)
 	{
+		if(mbCpuVertexSourceReleased)
+		{
+			Error("[vita-gxm-vb] CreateCopy rejected for immutable combined "
+				"mesh %p.\n", static_cast<void*>(this));
+			return NULL;
+		}
 		if(alVtxToCopy == eFlagBit_All) alVtxToCopy = mVertexFlags;
 		cVertexBufferVitaGxm* pCopy = new cVertexBufferVitaGxm(
 			mpVitaGraphics, aType, mDrawType, aUsageType,
@@ -984,6 +1019,8 @@ namespace hpl {
 
 	int cVertexBufferVitaGxm::GetVertexNum()
 	{
+		if(mbCpuVertexSourceReleased && mNativeMesh.IsValid())
+			return static_cast<int>(mNativeMesh.GetVertexCount());
 		const cElementArray* pPosition =
 			GetElementArray(eVertexBufferElement_Position);
 		if(pPosition == NULL || pPosition->mlElementNum <= 0) return 0;
@@ -1086,6 +1123,27 @@ namespace hpl {
 		return mbCompiled && mlPackedRevision == mlSourceRevision &&
 			(mNativeMesh.IsValid() ||
 			 (!mvPackedVertices.empty() && !mvPackedIndices.empty()));
+	}
+
+	bool cVertexBufferVitaGxm::ReleaseStaticCpuVertexData()
+	{
+		if(mbCpuVertexSourceReleased) return true;
+		if(mType != eVertexBufferType_Hardware ||
+			mUsageType != eVertexBufferUsageType_Static ||
+			!IsCompiledForPreview() || mbUseTransientUpload ||
+			!mNativeMesh.IsValid())
+		{
+			return false;
+		}
+
+		for(int element = 0; element < eVertexBufferElement_LastEnum;
+			++element)
+		{
+			tFloatVec empty;
+			mvElements[element].mvValues.swap(empty);
+		}
+		mbCpuVertexSourceReleased = true;
+		return true;
 	}
 }
 

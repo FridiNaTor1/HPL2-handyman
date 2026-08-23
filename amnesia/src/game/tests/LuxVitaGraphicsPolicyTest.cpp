@@ -3,7 +3,10 @@
  * GPL-3.0-or-later
  */
 
+#include "LuxVitaAudioPolicy.h"
 #include "LuxVitaGraphicsPolicy.h"
+#include "LuxVitaMemoryPolicy.h"
+#include "LuxMapPathPolicy.h"
 
 #include <cmath>
 #include <iostream>
@@ -21,6 +24,38 @@ namespace
 
 int main()
 {
+	if(!Expect(
+		LuxComposeMapPath("maps/main/ch01/", "01_old_archives.map") ==
+			"maps/main/ch01/01_old_archives.map" &&
+		LuxComposeMapPath("maps/main/ch01/",
+			"maps/main/ch01/01_old_archives.map") ==
+			"maps/main/ch01/01_old_archives.map" &&
+		LuxComposeMapPath("maps\\main\\ch01\\",
+			"maps/main/ch01/01_old_archives.map") ==
+			"maps/main/ch01/01_old_archives.map" &&
+		LuxComposeMapPath("maps/main/ch01/",
+			"maps/main/ch010/duplicate.map") ==
+			"maps/main/ch01/maps/main/ch010/duplicate.map",
+		"map loading must qualify bare names exactly once and keep path-component boundaries"))
+	{
+		return 1;
+	}
+	if(!Expect(LuxVitaNewlibHeapSizeBytes() == 192u * 1024u * 1024u,
+		"Vita must reserve the bounded extended-memory newlib heap"))
+	{
+		return 1;
+	}
+
+	const cLuxVitaAudioSettings audioSettings =
+		LuxVitaFixedAudioSettings();
+	if(!Expect(audioSettings.mlStreamBufferCount == 2 &&
+		audioSettings.mlStreamBufferSize == 64 * 1024 &&
+		audioSettings.mbScriptSoundPreloadEnabled == false,
+		"Vita streaming audio must use the bounded two-buffer policy"))
+	{
+		return 1;
+	}
+
 	if(!Expect(LuxVitaTextureQualityOverride() == 1,
 		"the production Vita texture-quality default must remain half-resolution"))
 	{

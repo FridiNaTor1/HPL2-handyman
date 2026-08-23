@@ -94,6 +94,7 @@ namespace hpl {
 	private:
 		void OnSetActive(bool abX);
 		void OnSetParams();
+		void SyncVitaRenderer();
 		iPostEffectParams *GetTypeSpecificParams() { return &mParams; }
 		
 		iTexture* RenderEffect(iTexture *apInputTexture, iFrameBuffer *apFinalTempBuffer);

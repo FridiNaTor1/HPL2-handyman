@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace
 {
@@ -51,6 +52,17 @@ namespace
 	asINT64 NativeWideMath(asINT64 alFirst, int alSecond, double afScale)
 	{
 		return alFirst + static_cast<asINT64>(alSecond * afScale);
+	}
+
+	CScriptString* NativeOwnedString(std::string& asValue)
+	{
+		return new CScriptString(asValue);
+	}
+
+	CScriptString* NativeOwnedSubstring(std::string& asValue,
+		int alStart, int alCount)
+	{
+		return new CScriptString(asValue.substr(alStart, alCount));
 	}
 
 	void MessageCallback(const asSMessageInfo* apMessage, void*)
@@ -121,6 +133,16 @@ int main()
 		pEngine->RegisterGlobalFunction(
 			"int64 NativeWideMath(int64, int, double)",
 			asFUNCTION(NativeWideMath), asCALL_CDECL), "NativeWideMath");
+	bRegistrationSucceeded &= CheckRegistration(
+		pEngine->RegisterGlobalFunction(
+			"string@ NativeOwnedString(string &in)",
+			asFUNCTION(NativeOwnedString), asCALL_CDECL),
+		"NativeOwnedString");
+	bRegistrationSucceeded &= CheckRegistration(
+		pEngine->RegisterGlobalFunction(
+			"string@ NativeOwnedSubstring(string &in, int, int)",
+			asFUNCTION(NativeOwnedSubstring), asCALL_CDECL),
+		"NativeOwnedSubstring");
 
 	bRegistrationSucceeded &= CheckRegistration(
 		pEngine->RegisterObjectType("Accumulator", 0, asOBJ_REF),
@@ -156,6 +178,22 @@ int main()
 	}
 
 	const char* pScript =
+		"uint LegacyParseStringUIntStep(uint output, int digit)\n"
+		"{\n"
+		"    output = (digit != -1)?(10*output+digit):(output);\n"
+		"    return output;\n"
+		"}\n"
+		"\n"
+		"int LegacyConditionalArmType(int value)\n"
+		"{\n"
+		"    return 1;\n"
+		"}\n"
+		"\n"
+		"int LegacyConditionalArmType(uint value)\n"
+		"{\n"
+		"    return 2;\n"
+		"}\n"
+		"\n"
 		"int Run()\n"
 		"{\n"
 		"    accumulator.Reset();\n"
@@ -167,6 +205,24 @@ int main()
 		"    if(join(split(\"aarch64\", \"64\"), \"-\") != \"aarch-\") return -40;\n"
 		"    string@[] empty;\n"
 		"    if(join(empty, \",\") != \"\") return -50;\n"
+		"    string@ first = NativeOwnedString(\"first\");\n"
+		"    string@ second = NativeOwnedString(\"second\");\n"
+		"    if(first != \"first\" || second != \"second\") return -60;\n"
+		"    @second = NativeOwnedString(\"replacement\");\n"
+		"    if(first != \"first\" || second != \"replacement\") return -61;\n"
+		"    string@ slice = NativeOwnedSubstring(\"abcdef\", 1, 3);\n"
+		"    if(slice != \"bcd\") return -62;\n"
+		"    string source = \"copied\";\n"
+		"    string@ retained = NativeOwnedString(source);\n"
+		"    source = \"changed\";\n"
+		"    if(retained != \"copied\") return -63;\n"
+		"    string direct = NativeOwnedString(\"direct\");\n"
+		"    if(direct != \"direct\") return -64;\n"
+		"    if(\"pre\" + NativeOwnedString(\"fix\") != \"prefix\") return -65;\n"
+		"    if(LegacyParseStringUIntStep(7, 3) != 73) return -66;\n"
+		"    if(LegacyParseStringUIntStep(73, -1) != 73) return -67;\n"
+		"    if(LegacyConditionalArmType(true ? int(1) : uint(2)) != 1) return -68;\n"
+		"    if(LegacyConditionalArmType(true ? uint(1) : int(2)) != 2) return -69;\n"
 		"    return accumulator.Get();\n"
 		"}\n";
 

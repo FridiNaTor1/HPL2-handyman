@@ -240,9 +240,10 @@ namespace hpl {
 		char text[4096];
 		va_list ap;	
 		if (fmt == NULL)
-			return;	
+			fmt = "Unknown fatal error.\n";
 		va_start(ap, fmt);
-		vsprintf(text, fmt, ap);
+		vsnprintf(text, sizeof(text), fmt, ap);
+		text[sizeof(text) - 1] = '\0';
 		va_end(ap);
 
 		tString sMess = "FATAL ERROR: ";
@@ -271,7 +272,8 @@ namespace hpl {
 		if (fmt == NULL)
 			return;	
 		va_start(ap, fmt);
-		vsprintf(text, fmt, ap);
+		vsnprintf(text, sizeof(text), fmt, ap);
+		text[sizeof(text) - 1] = '\0';
 		va_end(ap);
 
 		tString sMess = "ERROR: ";
@@ -291,7 +293,8 @@ namespace hpl {
 		if (fmt == NULL)
 			return;	
 		va_start(ap, fmt);
-		vsprintf(text, fmt, ap);
+		vsnprintf(text, sizeof(text), fmt, ap);
+		text[sizeof(text) - 1] = '\0';
 		va_end(ap);
 
 		tString sMess = "WARNING: ";
@@ -311,7 +314,8 @@ namespace hpl {
 		if (fmt == NULL)
 			return;	
 		va_start(ap, fmt);
-		vsprintf(text, fmt, ap);
+		vsnprintf(text, sizeof(text), fmt, ap);
+		text[sizeof(text) - 1] = '\0';
 		va_end(ap);
 
 		tString sMess = "";
@@ -357,7 +361,8 @@ namespace hpl {
 		if (fmt == NULL)
 			return;	
 		va_start(ap, fmt);
-		vsprintf(text, fmt, ap);
+		vsnprintf(text, sizeof(text), fmt, ap);
+		text[sizeof(text) - 1] = '\0';
 		va_end(ap);
 
 		tString sMess = "";

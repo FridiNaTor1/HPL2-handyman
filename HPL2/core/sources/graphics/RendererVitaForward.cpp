@@ -20,9 +20,11 @@
 #include "graphics/MaterialType.h"
 #include "graphics/MaterialType_BasicSolid.h"
 #include "graphics/MaterialType_BasicTranslucent.h"
+#include "graphics/PostEffect_ImageTrail.h"
 #include "graphics/RenderList.h"
 #include "graphics/Renderable.h"
 #include "graphics/Texture.h"
+#include "graphics/VitaForwardDecalPolicy.h"
 #include "graphics/VitaForwardShadowPolicy.h"
 #include "graphics/VertexBuffer.h"
 
@@ -55,8 +57,6 @@ namespace hpl {
 
 	namespace
 	{
-
-
 		float MaxLightChannel(const cColor& aColor)
 		{
 			return cMath::Max(aColor.r, cMath::Max(aColor.g, aColor.b));
@@ -256,7 +256,8 @@ namespace hpl {
 
 	cRendererVitaForward::cForwardProgramVars::cForwardProgramVars()
 		: mlHasDiffuse(-1), mlHasNormal(-1), mlHasSpecular(-1),
-		  mlAuxMode(-1), mlIlluminationAmount(-1), mlCoverage(-1),
+		  mlAuxMode(-1), mlAlphaLimit(-1), mlIlluminationAmount(-1),
+		  mlCoverage(-1),
 		  mlEmissionOnly(-1), mlUvMatrix(-1), mlBoxAmbient(-1),
 		  mlFogEnabled(-1), mlFogStartLength(-1), mlFogColor(-1),
 		  mlFogFalloff(-1), mlInverseGamma(-1), mlLightFalloffModes(-1)
@@ -278,7 +279,8 @@ namespace hpl {
 	}
 
 	cRendererVitaForward::cTransProgramVars::cTransProgramVars()
-		: mlHasDiffuse(-1), mlAlpha(-1), mlBlendMode(-1), mlCoverage(-1),
+		: mlHasDiffuse(-1), mlAlpha(-1), mlBlendMode(-1), mlAlphaLimit(-1),
+		  mlCoverage(-1),
 		  mlFogEnabled(-1), mlFogStartLength(-1), mlFogColor(-1),
 		  mlFogFalloff(-1), mlInverseGamma(-1)
 	{
@@ -291,7 +293,7 @@ namespace hpl {
 
 	cRendererVitaForward::cBloomThresholdProgramVars::
 		cBloomThresholdProgramVars()
-		: mlSourceTexel(-1), mlThreshold(-1)
+		: mlSourceTexel(-1)
 	{
 	}
 
@@ -303,6 +305,22 @@ namespace hpl {
 	cRendererVitaForward::cSceneCompositeProgramVars::
 		cSceneCompositeProgramVars()
 		: mlBloomIntensity(-1), mlInverseGamma(-1)
+	{
+	}
+
+	cRendererVitaForward::cSceneEffectsCompositeProgramVars::
+		cSceneEffectsCompositeProgramVars()
+		: mlBloomIntensity(-1), mlInverseGamma(-1), mlSceneTexel(-1),
+		  mlDistortionTimeBlend(-1), mlDistortionAlpha(-1),
+		  mlRadialBlur(-1), mlSepiaAmount(-1)
+	{
+	}
+
+	cRendererVitaForward::cImageTrailAccumProgramVars::
+		cImageTrailAccumProgramVars()
+		: mlBloomIntensity(-1), mlSceneTexel(-1),
+		  mlDistortionTimeBlend(-1), mlDistortionAlpha(-1),
+		  mlSourceAlpha(-1)
 	{
 	}
 
@@ -338,10 +356,26 @@ namespace hpl {
 		  mpBloomBlurVertexShader(NULL), mpBloomBlurFragmentShader(NULL),
 		  mpSceneCompositeProgram(NULL),
 		  mpSceneCompositeVertexShader(NULL),
-		  mpSceneCompositeFragmentShader(NULL), mpSceneColorTexture(NULL),
+		  mpSceneCompositeFragmentShader(NULL),
+		  mpSceneEffectsCompositeProgram(NULL),
+		  mpSceneEffectsCompositeVertexShader(NULL),
+		  mpSceneEffectsCompositeFragmentShader(NULL),
+		  mpImageTrailAccumProgram(NULL),
+		  mpImageTrailAccumVertexShader(NULL),
+		  mpImageTrailAccumFragmentShader(NULL),
+		  mpInsanityZoomMap(NULL), mpSepiaColorMap(NULL),
+		  mfInsanityTime(0.0f),
+		  mfInsanityAnimationBlend(0.0f), mfInsanityWaveAlpha(0.0f),
+		  mfInsanityZoomAlpha(0.0f), mfRadialBlurSize(0.0f),
+		  mfRadialBlurStartDistance(0.0f), mfSepiaAmount(0.0f),
+		  mfImageTrailAmount(0.0f), mfImageTrailPendingFrameTime(0.0f),
+		  mbImageTrailHistoryNeedsClear(true),
+		  mpImageTrailWorld(NULL),
+		  mpSceneColorTexture(NULL),
 		  mpSceneFrameBuffer(NULL), mpSceneDepthBuffer(NULL),
 		  mpScenePostQuad(NULL), mbScenePostResourcesReady(false),
 		  mbScenePostFrameActive(false), mbLoggedScenePostFailure(false),
+		  mbSkipImageTrailAccumulationThisFrame(false),
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 		  mpForwardShadowProgram(NULL), mpForwardShadowVertexShader(NULL),
 		  mpForwardShadowFragmentShader(NULL),
@@ -354,6 +388,7 @@ namespace hpl {
 		  mpShadowWorld(NULL), mlLastShadowRenderFrame(-1000),
 		  mlShadowTransitionStartFrame(-1),
 		  mbShadowResourcesReady(false), mbFrameShadowReady(false),
+		  mbShadowRefreshWonPreviousImageTrailFrame(false),
 #endif
 #if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
 		  mpForwardCubeProgram(NULL), mpForwardCubeVertexShader(NULL),
@@ -371,10 +406,14 @@ namespace hpl {
 		  mbLoggedFallback(false), mbLoggedUnsupportedMaterials(false),
 		  mbLoggedFirstVisibleScene(false)
 	{
+		mpInsanityAmpMap[0] = NULL;
+		mpInsanityAmpMap[1] = NULL;
 		mpBloomTextures[0] = NULL;
 		mpBloomTextures[1] = NULL;
 		mpBloomFrameBuffers[0] = NULL;
 		mpBloomFrameBuffers[1] = NULL;
+		mpImageTrailHistoryTexture = NULL;
+		mpImageTrailHistoryFrameBuffer = NULL;
 		mpActiveForwardProgram = mpForwardProgram;
 		mpActiveForwardVars = &mForwardVars;
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
@@ -382,6 +421,7 @@ namespace hpl {
 		mShadowCache.mpTexture = NULL;
 		mShadowCache.mpBuffer = NULL;
 		mShadowCache.mlFrameCount = -1;
+		mtxCapturedShadowViewProjection = cMatrixf::Identity;
 #endif
 		mbSetFrameBufferAtBeginRendering = true;
 		mbClearFrameBufferAtBeginRendering = true;
@@ -450,13 +490,22 @@ namespace hpl {
 #endif
 
 		Log("Vita forward renderer: native scene color, subtle quarter-resolution "
-			"bloom and one final gamma composite; up to four stable "
+			"bloom, fused gameplay distortion, persistent image trails, "
+			"radial-blur/sepia and one final gamma composite; up to four stable "
 			"strongest local lights per object, box-light ambient, "
 			"texture-free authored light falloff, normal/specular/alpha/emissive "
 			"materials and distance fog.\n");
 		Log("Vita forward renderer omissions: SSAO, planar world reflections, "
-			"refraction/water distortion, parallax, point/cubemap "
-			"light gobos, fog volumes and deferred-only outline effects.\n");
+			"material refraction/water distortion, parallax, point/cubemap "
+			"light gobos, fog volumes and deferred object outline/flash "
+			"highlights.\n");
+		if(mpSceneEffectsCompositeProgram == NULL)
+			Warning("Vita fused gameplay screen effects are unavailable; bloom and "
+				"gamma remain active.\n");
+		if(mpImageTrailAccumProgram == NULL ||
+			mpImageTrailHistoryFrameBuffer == NULL)
+			Warning("Vita temporal image trails are unavailable; other fused "
+				"screen effects remain active.\n");
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 		if(mbShadowResourcesReady)
 			Log("Vita bounded forward spotlight shadows: one stable authored "
@@ -476,9 +525,94 @@ namespace hpl {
 		return true;
 	}
 
+	void cRendererVitaForward::SetInsanityPostEffect(iTexture *apAmpMap0,
+		iTexture *apAmpMap1, iTexture *apZoomMap, float afTime,
+		float afAnimationBlend, float afWaveAlpha, float afZoomAlpha)
+	{
+		mpInsanityAmpMap[0] = apAmpMap0;
+		mpInsanityAmpMap[1] = apAmpMap1;
+		mpInsanityZoomMap = apZoomMap;
+		mfInsanityTime = afTime;
+		mfInsanityAnimationBlend = cMath::Clamp(afAnimationBlend, 0.0f, 1.0f);
+		const bool bTexturesReady = apAmpMap0 != NULL && apAmpMap1 != NULL &&
+			apZoomMap != NULL;
+		mfInsanityWaveAlpha = bTexturesReady
+			? cMath::Clamp(afWaveAlpha, 0.0f, 1.0f) : 0.0f;
+		mfInsanityZoomAlpha = bTexturesReady
+			? cMath::Clamp(afZoomAlpha, 0.0f, 1.0f) : 0.0f;
+	}
+
+	void cRendererVitaForward::SetRadialBlurPostEffect(float afSize,
+		float afStartDistance)
+	{
+		mfRadialBlurSize = cMath::Clamp(afSize, 0.0f,
+			kVitaForwardMaximumRadialBlurSize);
+		mfRadialBlurStartDistance = cMath::Clamp(afStartDistance, 0.0f, 2.0f);
+	}
+
+	void cRendererVitaForward::SetImageTrailPostEffect(float afAmount)
+	{
+		mfImageTrailAmount = cMath::Max(afAmount, 0.0f);
+	}
+
+	void cRendererVitaForward::ResetImageTrailPostEffect()
+	{
+		mfImageTrailAmount = 0.0f;
+		InvalidateImageTrailHistory();
+	}
+
+	void cRendererVitaForward::InvalidateImageTrailHistory()
+	{
+		mbImageTrailHistoryNeedsClear = true;
+		mfImageTrailPendingFrameTime = 0.0f;
+	}
+
+	void cRendererVitaForward::InvalidateWorldCaches()
+	{
+		InvalidateImageTrailHistory();
+		mpImageTrailWorld = NULL;
+		mvFrameLocalLights.clear();
+		mvFrameLocalLightBroadPhase.clear();
+		mvLightBroadPhaseScratch.clear();
+		mvFrameBoxLights.clear();
+		mLightSlotCache.clear();
+		mpLightSlotWorld = NULL;
+		mlLastLightSlotPruneFrame = -1000;
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		mbFrameShadowReady = false;
+		mpFrameShadowLight = NULL;
+		mpShadowWorld = NULL;
+		mShadowCache.mlFrameCount = -1;
+		mShadowCache.mCache = cShadowMapLightCache();
+		mlLastShadowRenderFrame = -1000;
+		mlShadowTransitionStartFrame = -1;
+		mbShadowRefreshWonPreviousImageTrailFrame = false;
+		mtxCapturedShadowViewProjection = cMatrixf::Identity;
+#endif
+	}
+
+	void cRendererVitaForward::OnWorldChanged()
+	{
+		InvalidateWorldCaches();
+	}
+
+	void cRendererVitaForward::SetSepiaPostEffect(iTexture *apColorMap,
+		float afAmount)
+	{
+		mpSepiaColorMap = apColorMap;
+		mfSepiaAmount = apColorMap != NULL
+			? cMath::Clamp(afAmount, 0.0f, 1.0f) : 0.0f;
+	}
+
 	void cRendererVitaForward::DestroyData()
 	{
 		DestroyScenePostResources();
+		DestroyInlineProgram(mpImageTrailAccumProgram,
+			mpImageTrailAccumVertexShader,
+			mpImageTrailAccumFragmentShader);
+		DestroyInlineProgram(mpSceneEffectsCompositeProgram,
+			mpSceneEffectsCompositeVertexShader,
+			mpSceneEffectsCompositeFragmentShader);
 		DestroyInlineProgram(mpSceneCompositeProgram,
 			mpSceneCompositeVertexShader, mpSceneCompositeFragmentShader);
 		DestroyInlineProgram(mpBloomBlurProgram, mpBloomBlurVertexShader,
@@ -516,6 +650,8 @@ namespace hpl {
 		mbSkyBoxProgramReady = false;
 		mbScenePostFrameActive = false;
 		mvFrameLocalLights.clear();
+		mvFrameLocalLightBroadPhase.clear();
+		mvLightBroadPhaseScratch.clear();
 		mvFrameBoxLights.clear();
 		mvLightSelectionScratch.clear();
 		mLightSlotCache.clear();
@@ -693,6 +829,33 @@ namespace hpl {
 			mpSceneCompositeProgram->SetSamplerToUnit("uSceneMap", 0);
 			mpSceneCompositeProgram->SetSamplerToUnit("uBloomMap", 1);
 		}
+
+		mpSceneEffectsCompositeProgram = CreateInlineProgram(
+			"VitaForwardSceneEffectsComposite",
+			&mpSceneEffectsCompositeVertexShader,
+			&mpSceneEffectsCompositeFragmentShader);
+		if(mpSceneEffectsCompositeProgram)
+		{
+			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uSceneMap", 0);
+			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uBloomMap", 1);
+			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uAmpMap0", 2);
+			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uAmpMap1", 3);
+			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uZoomMap", 4);
+			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uSepiaMap", 5);
+		}
+
+		mpImageTrailAccumProgram = CreateInlineProgram(
+			"VitaForwardImageTrailAccum",
+			&mpImageTrailAccumVertexShader,
+			&mpImageTrailAccumFragmentShader);
+		if(mpImageTrailAccumProgram)
+		{
+			mpImageTrailAccumProgram->SetSamplerToUnit("uSceneMap", 0);
+			mpImageTrailAccumProgram->SetSamplerToUnit("uBloomMap", 1);
+			mpImageTrailAccumProgram->SetSamplerToUnit("uAmpMap0", 2);
+			mpImageTrailAccumProgram->SetSamplerToUnit("uAmpMap1", 3);
+			mpImageTrailAccumProgram->SetSamplerToUnit("uZoomMap", 4);
+		}
 		ResolvePostProgramVariables();
 
 		return mpForwardProgram != NULL && mpTransProgram != NULL;
@@ -798,6 +961,7 @@ namespace hpl {
 		aVars.mlHasNormal = apProgram->GetVariableId("uHasNormal");
 		aVars.mlHasSpecular = apProgram->GetVariableId("uHasSpecular");
 		aVars.mlAuxMode = apProgram->GetVariableId("uAuxMode");
+		aVars.mlAlphaLimit = apProgram->GetVariableId("uAlphaLimit");
 		aVars.mlIlluminationAmount =
 			apProgram->GetVariableId("uIlluminationAmount");
 		aVars.mlCoverage = apProgram->GetVariableId("uCoverage");
@@ -853,6 +1017,8 @@ namespace hpl {
 		mTransVars.mlHasDiffuse = mpTransProgram->GetVariableId("uHasDiffuse");
 		mTransVars.mlAlpha = mpTransProgram->GetVariableId("uAlpha");
 		mTransVars.mlBlendMode = mpTransProgram->GetVariableId("uBlendMode");
+		mTransVars.mlAlphaLimit =
+			mpTransProgram->GetVariableId("uAlphaLimit");
 		mTransVars.mlCoverage = mpTransProgram->GetVariableId("uCoverage");
 		mTransVars.mlFogEnabled = mpTransProgram->GetVariableId("uFogEnabled");
 		mTransVars.mlFogStartLength = mpTransProgram->GetVariableId("uFogStartLength");
@@ -875,8 +1041,6 @@ namespace hpl {
 		{
 			mBloomThresholdVars.mlSourceTexel =
 				mpBloomThresholdProgram->GetVariableId("uSourceTexel");
-			mBloomThresholdVars.mlThreshold =
-				mpBloomThresholdProgram->GetVariableId("uThreshold");
 		}
 		if(mpBloomBlurProgram)
 		{
@@ -890,6 +1054,38 @@ namespace hpl {
 			mSceneCompositeVars.mlInverseGamma =
 				mpSceneCompositeProgram->GetVariableId("uInverseGamma");
 		}
+		if(mpSceneEffectsCompositeProgram)
+		{
+			mSceneEffectsCompositeVars.mlBloomIntensity =
+				mpSceneEffectsCompositeProgram->GetVariableId("uBloomIntensity");
+			mSceneEffectsCompositeVars.mlInverseGamma =
+				mpSceneEffectsCompositeProgram->GetVariableId("uInverseGamma");
+			mSceneEffectsCompositeVars.mlSceneTexel =
+				mpSceneEffectsCompositeProgram->GetVariableId("uSceneTexel");
+			mSceneEffectsCompositeVars.mlDistortionTimeBlend =
+				mpSceneEffectsCompositeProgram->GetVariableId(
+					"uDistortionTimeBlend");
+			mSceneEffectsCompositeVars.mlDistortionAlpha =
+				mpSceneEffectsCompositeProgram->GetVariableId("uDistortionAlpha");
+			mSceneEffectsCompositeVars.mlRadialBlur =
+				mpSceneEffectsCompositeProgram->GetVariableId("uRadialBlur");
+			mSceneEffectsCompositeVars.mlSepiaAmount =
+				mpSceneEffectsCompositeProgram->GetVariableId("uSepiaAmount");
+		}
+		if(mpImageTrailAccumProgram)
+		{
+			mImageTrailAccumVars.mlBloomIntensity =
+				mpImageTrailAccumProgram->GetVariableId("uBloomIntensity");
+			mImageTrailAccumVars.mlSceneTexel =
+				mpImageTrailAccumProgram->GetVariableId("uSceneTexel");
+			mImageTrailAccumVars.mlDistortionTimeBlend =
+				mpImageTrailAccumProgram->GetVariableId(
+					"uDistortionTimeBlend");
+			mImageTrailAccumVars.mlDistortionAlpha =
+				mpImageTrailAccumProgram->GetVariableId("uDistortionAlpha");
+			mImageTrailAccumVars.mlSourceAlpha =
+				mpImageTrailAccumProgram->GetVariableId("uSourceAlpha");
+		}
 	}
 
 	//////////////////////////////////////////////////////////////////////////
@@ -902,7 +1098,7 @@ namespace hpl {
 		if(mpLowLevelGraphics->GetCaps(eGraphicCaps_MaxTextureImageUnits) <=
 			kVitaForwardPostMaximumTextureUnit)
 		{
-			Error("Vita scene post: fragment texture units zero and one are "
+			Error("Vita scene post: fragment texture units zero through five are "
 				"required.\n");
 			return false;
 		}
@@ -982,6 +1178,45 @@ namespace hpl {
 			}
 		}
 
+		mpImageTrailHistoryTexture = mpGraphics->CreateTexture(
+			"VitaForwardImageTrailHistory", eTextureType_2D,
+			eTextureUsage_RenderTarget);
+		if(mpImageTrailHistoryTexture != NULL &&
+			mpImageTrailHistoryTexture->CreateFromRawData(
+				cVector3l(kVitaForwardSceneWidth,
+					kVitaForwardSceneHeight, 1), ePixelFormat_RGBA, NULL))
+		{
+			mpImageTrailHistoryTexture->SetFilter(eTextureFilter_Bilinear);
+			mpImageTrailHistoryTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
+			mpImageTrailHistoryFrameBuffer = mpGraphics->CreateFrameBuffer(
+				"VitaForwardImageTrailHistoryBuffer");
+			if(mpImageTrailHistoryFrameBuffer != NULL)
+			{
+				mpImageTrailHistoryFrameBuffer->SetTexture2D(0,
+					mpImageTrailHistoryTexture);
+				if(!mpImageTrailHistoryFrameBuffer->CompileAndValidate())
+				{
+					mpGraphics->DestroyFrameBuffer(
+						mpImageTrailHistoryFrameBuffer);
+					mpImageTrailHistoryFrameBuffer = NULL;
+				}
+			}
+		}
+		if(mpImageTrailHistoryTexture == NULL ||
+			mpImageTrailHistoryFrameBuffer == NULL)
+		{
+			if(mpImageTrailHistoryFrameBuffer)
+				mpGraphics->DestroyFrameBuffer(
+					mpImageTrailHistoryFrameBuffer);
+			if(mpImageTrailHistoryTexture)
+				mpGraphics->DestroyTexture(mpImageTrailHistoryTexture);
+			mpImageTrailHistoryFrameBuffer = NULL;
+			mpImageTrailHistoryTexture = NULL;
+			Warning("Vita scene post: image-trail history allocation failed; "
+				"temporal trails are disabled.\n");
+		}
+		InvalidateImageTrailHistory();
+
 		mpScenePostQuad = mpLowLevelGraphics->CreateVertexBuffer(
 			eVertexBufferType_Hardware, eVertexBufferDrawType_Quad,
 			eVertexBufferUsageType_Static);
@@ -1026,6 +1261,8 @@ namespace hpl {
 	{
 		mbScenePostFrameActive = false;
 		mbScenePostResourcesReady = false;
+		InvalidateImageTrailHistory();
+		mpImageTrailWorld = NULL;
 		if(mpScenePostQuad) hplDelete(mpScenePostQuad);
 		mpScenePostQuad = NULL;
 		for(int i = 0; i < 2; ++i)
@@ -1037,6 +1274,10 @@ namespace hpl {
 			mpBloomFrameBuffers[i] = NULL;
 			mpBloomTextures[i] = NULL;
 		}
+		if(mpImageTrailHistoryFrameBuffer)
+			mpGraphics->DestroyFrameBuffer(mpImageTrailHistoryFrameBuffer);
+		if(mpImageTrailHistoryTexture)
+			mpGraphics->DestroyTexture(mpImageTrailHistoryTexture);
 		if(mpSceneFrameBuffer)
 			mpGraphics->DestroyFrameBuffer(mpSceneFrameBuffer);
 		if(mpSceneDepthBuffer)
@@ -1046,6 +1287,8 @@ namespace hpl {
 		mpSceneFrameBuffer = NULL;
 		mpSceneDepthBuffer = NULL;
 		mpSceneColorTexture = NULL;
+		mpImageTrailHistoryFrameBuffer = NULL;
+		mpImageTrailHistoryTexture = NULL;
 	}
 
 	bool cRendererVitaForward::SetScenePostFrameBuffer(
@@ -1058,6 +1301,12 @@ namespace hpl {
 	bool cRendererVitaForward::BeginScenePostProcess()
 	{
 		mbScenePostFrameActive = false;
+		mbSkipImageTrailAccumulationThisFrame = false;
+		if(mpImageTrailWorld != mpCurrentWorld)
+		{
+			mpImageTrailWorld = mpCurrentWorld;
+			InvalidateImageTrailHistory();
+		}
 		if(!mbScenePostResourcesReady || mpCurrentRenderTarget == NULL ||
 			mpCurrentSettings == NULL)
 			return false;
@@ -1103,22 +1352,137 @@ namespace hpl {
 		SetVertexBuffer(mpScenePostQuad);
 	}
 
-	void cRendererVitaForward::DrawSceneComposite(float afBloomIntensity)
+	void cRendererVitaForward::DrawSceneComposite(float afBloomIntensity,
+		iTexture *apSceneTexture)
 	{
+		iTexture *pSceneTexture = apSceneTexture != NULL
+			? apSceneTexture : mpSceneColorTexture;
 		SetupScenePostDraw(mpSceneCompositeProgram);
 		mpSceneCompositeProgram->SetFloat(
 			mSceneCompositeVars.mlBloomIntensity, afBloomIntensity);
 		mpSceneCompositeProgram->SetFloat(mSceneCompositeVars.mlInverseGamma,
 			VitaForwardCompositeInverseGamma(
 				mpLowLevelGraphics->GetGammaCorrection()));
-		SetTexture(0, mpSceneColorTexture);
+		SetTexture(0, pSceneTexture);
 		// The recovery composite must never sample a bloom target whose pass
 		// failed to begin. Scene color is known-valid here and contributes
 		// exactly zero when bloom intensity is disabled.
 		SetTexture(1, afBloomIntensity > 0.0f ? mpBloomTextures[0] :
-			mpSceneColorTexture);
+			pSceneTexture);
 		SetTextureRange(NULL, 2);
 		DrawCurrent();
+		SetTextureRange(NULL, 0);
+		SetVertexBuffer(NULL);
+		SetProgram(NULL);
+		SetCullActive(true);
+		SetDepthTest(true);
+		SetDepthWrite(true);
+		SetNormalFrustumProjection();
+	}
+
+	bool cRendererVitaForward::HasVisibleSceneEffects() const
+	{
+		return mpSceneEffectsCompositeProgram != NULL &&
+			(mfInsanityWaveAlpha > 0.0001f ||
+			 mfInsanityZoomAlpha > 0.0001f ||
+			 mfRadialBlurSize > 0.0001f || mfSepiaAmount > 0.0001f);
+	}
+
+	bool cRendererVitaForward::HasVisibleImageTrail() const
+	{
+		return mpImageTrailAccumProgram != NULL &&
+			mpImageTrailHistoryTexture != NULL &&
+			mpImageTrailHistoryFrameBuffer != NULL &&
+			mfImageTrailAmount > 0.0001f;
+	}
+
+	void cRendererVitaForward::DrawSceneEffectsComposite(
+		float afBloomIntensity, iTexture *apSceneTexture,
+		bool abApplyDistortion)
+	{
+		iTexture *pSceneTexture = apSceneTexture != NULL
+			? apSceneTexture : mpSceneColorTexture;
+		SetupScenePostDraw(mpSceneEffectsCompositeProgram);
+		mpSceneEffectsCompositeProgram->SetFloat(
+			mSceneEffectsCompositeVars.mlBloomIntensity, afBloomIntensity);
+		mpSceneEffectsCompositeProgram->SetFloat(
+			mSceneEffectsCompositeVars.mlInverseGamma,
+			VitaForwardCompositeInverseGamma(
+				mpLowLevelGraphics->GetGammaCorrection()));
+		mpSceneEffectsCompositeProgram->SetVec2f(
+			mSceneEffectsCompositeVars.mlSceneTexel,
+			1.0f / (float)kVitaForwardSceneWidth,
+			1.0f / (float)kVitaForwardSceneHeight);
+		mpSceneEffectsCompositeProgram->SetVec2f(
+			mSceneEffectsCompositeVars.mlDistortionTimeBlend,
+			mfInsanityTime, mfInsanityAnimationBlend);
+		mpSceneEffectsCompositeProgram->SetVec2f(
+			mSceneEffectsCompositeVars.mlDistortionAlpha,
+			abApplyDistortion ? mfInsanityWaveAlpha : 0.0f,
+			abApplyDistortion ? mfInsanityZoomAlpha : 0.0f);
+		mpSceneEffectsCompositeProgram->SetVec2f(
+			mSceneEffectsCompositeVars.mlRadialBlur,
+			mfRadialBlurSize, mfRadialBlurStartDistance);
+		mpSceneEffectsCompositeProgram->SetFloat(
+			mSceneEffectsCompositeVars.mlSepiaAmount, mfSepiaAmount);
+		SetTexture(0, pSceneTexture);
+		SetTexture(1, afBloomIntensity > 0.0f ? mpBloomTextures[0] :
+			pSceneTexture);
+		// GXM fragment samplers must always reference valid storage even when a
+		// uniform branch makes the authored distortion maps unnecessary.  Missing
+		// game data already forces both distortion alphas to zero in the setter;
+		// the resolved scene is therefore a safe, deterministic fallback.
+		SetTexture(2, mpInsanityAmpMap[0] != NULL ? mpInsanityAmpMap[0] :
+			mpSceneColorTexture);
+		SetTexture(3, mpInsanityAmpMap[1] != NULL ? mpInsanityAmpMap[1] :
+			mpSceneColorTexture);
+		SetTexture(4, mpInsanityZoomMap != NULL ? mpInsanityZoomMap :
+			mpSceneColorTexture);
+		SetTexture(5, mpSepiaColorMap != NULL ? mpSepiaColorMap :
+			mpSceneColorTexture);
+		SetTextureRange(NULL, 6);
+		DrawCurrent();
+		SetTextureRange(NULL, 0);
+		SetVertexBuffer(NULL);
+		SetProgram(NULL);
+		SetCullActive(true);
+		SetDepthTest(true);
+		SetDepthWrite(true);
+		SetNormalFrustumProjection();
+	}
+
+	void cRendererVitaForward::DrawImageTrailAccumulation(
+		float afBloomIntensity, float afSourceAlpha)
+	{
+		SetupScenePostDraw(mpImageTrailAccumProgram);
+		mpImageTrailAccumProgram->SetFloat(
+			mImageTrailAccumVars.mlBloomIntensity, afBloomIntensity);
+		mpImageTrailAccumProgram->SetVec2f(
+			mImageTrailAccumVars.mlSceneTexel,
+			1.0f / (float)kVitaForwardSceneWidth,
+			1.0f / (float)kVitaForwardSceneHeight);
+		mpImageTrailAccumProgram->SetVec2f(
+			mImageTrailAccumVars.mlDistortionTimeBlend,
+			mfInsanityTime, mfInsanityAnimationBlend);
+		mpImageTrailAccumProgram->SetVec2f(
+			mImageTrailAccumVars.mlDistortionAlpha,
+			mfInsanityWaveAlpha, mfInsanityZoomAlpha);
+		mpImageTrailAccumProgram->SetFloat(
+			mImageTrailAccumVars.mlSourceAlpha,
+			cMath::Clamp(afSourceAlpha, 0.0f, 1.0f));
+		SetTexture(0, mpSceneColorTexture);
+		SetTexture(1, afBloomIntensity > 0.0f ? mpBloomTextures[0] :
+			mpSceneColorTexture);
+		SetTexture(2, mpInsanityAmpMap[0] != NULL ? mpInsanityAmpMap[0] :
+			mpSceneColorTexture);
+		SetTexture(3, mpInsanityAmpMap[1] != NULL ? mpInsanityAmpMap[1] :
+			mpSceneColorTexture);
+		SetTexture(4, mpInsanityZoomMap != NULL ? mpInsanityZoomMap :
+			mpSceneColorTexture);
+		SetTextureRange(NULL, 5);
+		SetBlendMode(eMaterialBlendMode_Alpha);
+		DrawCurrent();
+		SetBlendMode(eMaterialBlendMode_None);
 		SetTextureRange(NULL, 0);
 		SetVertexBuffer(NULL);
 		SetProgram(NULL);
@@ -1152,7 +1516,7 @@ namespace hpl {
 
 		if(!SetScenePostFrameBuffer(mpBloomFrameBuffers[0], false))
 		{
-			FailScenePostProcess("bloom threshold", true);
+			FailScenePostProcess("bloom downsample", true);
 			return;
 		}
 		SetupScenePostDraw(mpBloomThresholdProgram);
@@ -1160,8 +1524,6 @@ namespace hpl {
 			mBloomThresholdVars.mlSourceTexel,
 			1.0f / (float)kVitaForwardSceneWidth,
 			1.0f / (float)kVitaForwardSceneHeight);
-		mpBloomThresholdProgram->SetFloat(mBloomThresholdVars.mlThreshold,
-			kVitaForwardBloomThreshold);
 		SetTexture(0, mpSceneColorTexture);
 		SetTextureRange(NULL, 1);
 		DrawCurrent();
@@ -1190,12 +1552,54 @@ namespace hpl {
 		SetTextureRange(NULL, 1);
 		DrawCurrent();
 
+		const bool bImageTrail = mbScenePostFrameActive &&
+			HasVisibleImageTrail();
+		if(bImageTrail)
+			mfImageTrailPendingFrameTime += cMath::Max(mfCurrentFrameTime, 0.0f);
+		else
+			mfImageTrailPendingFrameTime = 0.0f;
+		const bool bAccumulateImageTrail = bImageTrail &&
+			!mbSkipImageTrailAccumulationThisFrame;
+		if(bAccumulateImageTrail)
+		{
+			if(!SetScenePostFrameBuffer(mpImageTrailHistoryFrameBuffer, false))
+			{
+				InvalidateImageTrailHistory();
+				FailScenePostProcess("image-trail accumulation", true);
+				return;
+			}
+			const bool bClearHistory = mbImageTrailHistoryNeedsClear;
+			if(bClearHistory)
+			{
+				mpLowLevelGraphics->SetClearColor(cColor(0.0f, 0.0f,
+					0.0f, 0.0f));
+				ClearFrameBuffer(eClearFrameBufferFlag_Color, false);
+			}
+			const float fSourceAlpha = bClearHistory ? 1.0f :
+				PostEffectImageTrailSourceAlpha(mfImageTrailAmount,
+					mfImageTrailPendingFrameTime);
+			DrawImageTrailAccumulation(kVitaForwardBloomIntensity,
+				fSourceAlpha);
+			mbImageTrailHistoryNeedsClear = false;
+			mfImageTrailPendingFrameTime = 0.0f;
+		}
+		const bool bImageTrailHistoryReady = bImageTrail &&
+			!mbImageTrailHistoryNeedsClear;
+
 		if(!SetScenePostFrameBuffer(NULL, true))
 		{
 			FailScenePostProcess("final display composite", false);
 			return;
 		}
-		DrawSceneComposite(kVitaForwardBloomIntensity);
+		if(bImageTrailHistoryReady && mpSceneEffectsCompositeProgram != NULL)
+			DrawSceneEffectsComposite(0.0f,
+				mpImageTrailHistoryTexture, false);
+		else if(bImageTrailHistoryReady)
+			DrawSceneComposite(0.0f, mpImageTrailHistoryTexture);
+		else if(HasVisibleSceneEffects())
+			DrawSceneEffectsComposite(kVitaForwardBloomIntensity);
+		else
+			DrawSceneComposite(kVitaForwardBloomIntensity);
 		mbScenePostFrameActive = false;
 	}
 
@@ -1335,14 +1739,17 @@ namespace hpl {
 		}
 
 		mvFrameLocalLights.resize(0);
+		mvFrameLocalLightBroadPhase.resize(0);
 		mvFrameBoxLights.resize(0);
 		const int lLightCount = (int)mpCurrentWorld->GetLightList()->size();
 		mvFrameLocalLights.reserve(lLightCount);
+		mvFrameLocalLightBroadPhase.reserve(lLightCount);
 		mvFrameBoxLights.reserve(lLightCount);
 		// Capacity is established once per frame, before any renderable enters the
 		// per-object selection hot path. Every object's crowded candidate list can
 		// therefore reuse this storage without allocating.
 		mvLightSelectionScratch.reserve(lLightCount);
+		mvLightBroadPhaseScratch.reserve(lLightCount);
 
 		// Use the world's stable light order rather than the camera-frustum light
 		// list. Rotating the camera must not replace a light across an entire
@@ -1357,11 +1764,25 @@ namespace hpl {
 
 			if(pLight->GetLightType() == eLightType_Box)
 				mvFrameBoxLights.push_back(static_cast<cLightBox*>(pLight));
-			else if((pLight->GetLightType() == eLightType_Point ||
-				pLight->GetLightType() == eLightType_Spot) &&
-				LightPotentialRadius(pLight) > 0.0001f)
+			else if(pLight->GetLightType() == eLightType_Point ||
+				pLight->GetLightType() == eLightType_Spot)
+			{
+				const float fPotentialRadius = LightPotentialRadius(pLight);
+				if(fPotentialRadius <= 0.0001f) continue;
+				const unsigned int lStableOrder =
+					static_cast<unsigned int>(mvFrameLocalLights.size());
 				mvFrameLocalLights.push_back(pLight);
+				const cVector3f& vPosition = pLight->GetWorldPosition();
+				mvFrameLocalLightBroadPhase.push_back(
+					VitaForwardMakeLightBroadPhaseEntry(pLight,
+						vPosition.x, vPosition.y, vPosition.z,
+						fPotentialRadius, lStableOrder));
+			}
 		}
+
+		std::sort(mvFrameLocalLightBroadPhase.begin(),
+			mvFrameLocalLightBroadPhase.end(),
+			cVitaForwardLightBroadPhaseMinXLess());
 
 		std::stable_sort(mvFrameBoxLights.begin(), mvFrameBoxLights.end(),
 			[](const cLightBox *apA, const cLightBox *apB)
@@ -1452,13 +1873,38 @@ namespace hpl {
 		}
 
 		cBoundingVolume *pObjectBounds = apObject->GetBoundingVolume();
+		const cVector3f& vObjectMin = pObjectBounds->GetMin();
+		const cVector3f& vObjectMax = pObjectBounds->GetMax();
+		mvLightBroadPhaseScratch.clear();
+		for(size_t i = 0; i < mvFrameLocalLightBroadPhase.size(); ++i)
+		{
+			const cVitaForwardLightBroadPhaseEntry& entry =
+				mvFrameLocalLightBroadPhase[i];
+			if(VitaForwardLightBroadPhaseStartsAfterObject(entry,
+				vObjectMax.x))
+				break;
+			if(!VitaForwardLightBroadPhaseMayIntersectObject(entry,
+				vObjectMin.x, vObjectMax.x, vObjectMin.y, vObjectMax.y,
+				vObjectMin.z, vObjectMax.z))
+				continue;
+			mvLightBroadPhaseScratch.push_back(&entry);
+		}
+		// Broad-phase sorting is spatial, but every exact test, accumulation and
+		// tie-break below must retain the world's authored order byte-for-byte.
+		std::sort(mvLightBroadPhaseScratch.begin(),
+			mvLightBroadPhaseScratch.end(),
+			cVitaForwardLightBroadPhaseStableOrderLess());
+
 		cColor omittedPointAmbient(0.0f, 0.0f, 0.0f, 1.0f);
 		cLightSlotCandidate directCandidates[kMaxForwardLights];
 		unsigned int lCandidateCount = 0;
 		mvLightSelectionScratch.clear();
-		for(size_t i = 0; i < mvFrameLocalLights.size(); ++i)
+		for(size_t i = 0; i < mvLightBroadPhaseScratch.size(); ++i)
 		{
-			iLight *pLight = mvFrameLocalLights[i];
+			const cVitaForwardLightBroadPhaseEntry *pBroadPhaseEntry =
+				mvLightBroadPhaseScratch[i];
+			iLight *pLight = static_cast<iLight*>(
+				pBroadPhaseEntry->mpStableId);
 			if(!LightSelectionIntersects(pLight, apObject)) continue;
 			if(pLight->GetLightType() == eLightType_Point &&
 				pLight->IsVisible())
@@ -1475,7 +1921,7 @@ namespace hpl {
 			const cLightSlotCandidate candidate(pLight,
 				GameplayLightPriority(pLight),
 				CalculateLightScore(pLight, pObjectBounds),
-				static_cast<unsigned int>(i));
+				pBroadPhaseEntry->mlStableOrder);
 			if(lCandidateCount < kMaxForwardLights)
 			{
 				directCandidates[lCandidateCount] = candidate;
@@ -1735,6 +2181,8 @@ namespace hpl {
 		mShadowCache.mpBuffer = NULL;
 		mShadowCache.mlFrameCount = -1;
 		mShadowCache.mCache = cShadowMapLightCache();
+		mbShadowRefreshWonPreviousImageTrailFrame = false;
+		mtxCapturedShadowViewProjection = cMatrixf::Identity;
 	}
 
 	void cRendererVitaForward::SelectFrameShadowLight()
@@ -1815,7 +2263,27 @@ namespace hpl {
 	void cRendererVitaForward::RenderFrameShadowMap()
 	{
 		SelectFrameShadowLight();
-		if(mpFrameShadowLight == NULL) return;
+		if(mpFrameShadowLight == NULL)
+		{
+			mbShadowRefreshWonPreviousImageTrailFrame = false;
+			return;
+		}
+		const bool bImageTrail = mbScenePostFrameActive &&
+			HasVisibleImageTrail();
+		if(!bImageTrail)
+			mbShadowRefreshWonPreviousImageTrailFrame = false;
+		if(bImageTrail && !VitaForwardShadowRefreshWinsTrailFrame(
+			mbShadowRefreshWonPreviousImageTrailFrame))
+		{
+			// The immediately following frame always belongs to the trail
+			// recurrence, even for a caster whose authored animation would make a
+			// refresh due every frame. Check shadow invalidation again next frame;
+			// do not let its cache observe changes that have not been rendered yet.
+			mbShadowRefreshWonPreviousImageTrailFrame = false;
+			mbFrameShadowReady = mShadowCache.mlFrameCount >= 0 &&
+				mShadowCache.mCache.mpLight == mpFrameShadowLight;
+			return;
+		}
 
 		// SetupShadowMapRendering normally fills this vector. Clearing first also
 		// makes the unsupported occlusion-query shortcut fail closed rather than
@@ -1852,12 +2320,30 @@ namespace hpl {
 		const bool bBoundedRefresh =
 			VitaForwardSpotShadowRefreshDue(lFrame,
 				mlLastShadowRenderFrame, lRefreshFrames);
-		if(bCacheChanged || bBoundedRefresh)
+		const bool bRefreshDue = bCacheChanged || bBoundedRefresh;
+		if(bRefreshDue)
 		{
+			// A refresh already consumes scenes seven and eight. Preserve the
+			// previous trail history on this frame, then resume accumulation on the
+			// next one. This updates dynamic shadows throughout long trail effects
+			// without ever opening a ninth GXM scene.
+			if(bImageTrail)
+				mbSkipImageTrailAccumulationThisFrame = true;
+			mbShadowRefreshWonPreviousImageTrailFrame = bImageTrail;
 			RenderShadowCastersToColor(mpFrameShadowLight);
-			if(!mbShadowResourcesReady) return;
+			if(!mbShadowResourcesReady)
+			{
+				mbShadowRefreshWonPreviousImageTrailFrame = false;
+				return;
+			}
 			mlLastShadowRenderFrame = lFrame;
 			mShadowCache.mlFrameCount = lFrame;
+			mtxCapturedShadowViewProjection =
+				mpFrameShadowLight->GetViewProjMatrix();
+		}
+		else
+		{
+			mbShadowRefreshWonPreviousImageTrailFrame = false;
 		}
 		mbFrameShadowReady = true;
 	}
@@ -2017,15 +2503,16 @@ namespace hpl {
 			apProjectionLight == NULL)
 			return;
 
+		const bool bShadowProjection = abUseShadow && mbFrameShadowReady &&
+			apProjectionLight == mpFrameShadowLight;
 		const cMatrixf mtxInverseView = cMath::MatrixInverse(
 			mpCurrentFrustum->GetViewMatrix());
 		// GetViewProjMatrix already includes LightSpot's texture-unit fix
 		// (clip xyz * 0.5 + 0.5). The vertex shader starts from camera-view
 		// coordinates, hence only the inverse camera view is appended here.
 		const cMatrixf mtxShadowViewProjection = cMath::MatrixMul(
-			apProjectionLight->GetViewProjMatrix(), mtxInverseView);
-		const bool bShadowProjection = abUseShadow && mbFrameShadowReady &&
-			apProjectionLight == mpFrameShadowLight;
+			bShadowProjection ? mtxCapturedShadowViewProjection :
+				apProjectionLight->GetViewProjMatrix(), mtxInverseView);
 		mpActiveForwardProgram->SetFloat(mpActiveForwardVars->mlShadowActive,
 			bShadowProjection ? VitaForwardSpotShadowTransitionStrength(
 				GetRenderFrameCount(), mlShadowTransitionStartFrame) : 0.0f);
@@ -2049,6 +2536,8 @@ namespace hpl {
 		mpActiveForwardProgram = apProgram;
 		mpActiveForwardVars = apVars;
 		SetProgram(apProgram);
+		if(apProgram != NULL && apVars != NULL && apVars->mlAlphaLimit >= 0)
+			apProgram->SetFloat(apVars->mlAlphaLimit, 0.0f);
 	}
 
 #if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
@@ -2160,6 +2649,8 @@ namespace hpl {
 			mpCurrentWorld->GetFogFalloffExp());
 		mpTransProgram->SetFloat(mTransVars.mlInverseGamma,
 			GetSceneInverseGamma());
+		if(mTransVars.mlAlphaLimit >= 0)
+			mpTransProgram->SetFloat(mTransVars.mlAlphaLimit, 0.0f);
 	}
 
 	void cRendererVitaForward::SetupMaterialUv(cMaterial *apMaterial)
@@ -2434,6 +2925,105 @@ namespace hpl {
 			0.0f);
 	}
 
+	void cRendererVitaForward::RenderLitDecal(iRenderable *apObject,
+		cMaterial *apMaterial)
+	{
+		cSelectedLight selectedLights[kMaxForwardLights];
+		int lSelectedLightCount = 0;
+		cColor boxAmbient;
+		SelectLightsForObject(apObject, selectedLights,
+			lSelectedLightCount, boxAmbient);
+
+		iGpuProgram *pProgram = mpForwardProgram;
+		cForwardProgramVars *pVars = &mForwardVars;
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		const int lShadowLightIndex = FindSelectedShadowLight(
+			selectedLights, lSelectedLightCount);
+		const bool bUseShadow = lShadowLightIndex >= 0 &&
+			mpForwardShadowProgram != NULL;
+		int lGoboLightIndex = -1;
+		iTexture *pProjectedGobo = FindSelectedSpotGobo(selectedLights,
+			lSelectedLightCount, bUseShadow ? lShadowLightIndex : -1,
+			lGoboLightIndex);
+		const bool bUseGobo = pProjectedGobo != NULL;
+		if(bUseGobo)
+		{
+			pProgram = mpForwardShadowGoboProgram;
+			pVars = &mForwardShadowGoboVars;
+		}
+		else if(bUseShadow)
+		{
+			pProgram = mpForwardShadowProgram;
+			pVars = &mForwardShadowVars;
+		}
+#endif
+
+		ActivateForwardProgram(pProgram, pVars);
+		// Desktop/Android fog the combined albedo and lighting after decals.
+		// Fogging both the forward-lit destination and source before alpha
+		// composition is algebraically equivalent and prevents distant blood from
+		// floating above the room fog.
+		SetupForwardFog();
+		const eVitaForwardDecalBlendBehavior blendBehavior =
+			VitaForwardDecalBlendBehaviorFromMaterialBlendMode(
+				apMaterial->GetBlendMode());
+		if(blendBehavior == eVitaForwardDecalBlendBehavior_Add ||
+			blendBehavior ==
+				eVitaForwardDecalBlendBehavior_PremultipliedAlpha)
+		{
+			// An additive source must fade toward zero, not add a second copy of
+			// the fog colour already present in the destination. The same
+			// conservative rule avoids a bright fog halo for the uncommon
+			// premultiplied decal case.
+			pProgram->SetColor4f(pVars->mlFogColor,
+				cColor(0.0f, 0.0f, 0.0f,
+					mpCurrentWorld->GetFogColor().a));
+		}
+
+		iTexture *pDiffuse =
+			apMaterial->GetTexture(eMaterialTexture_Diffuse);
+		SetTexture(0, pDiffuse);
+		SetTexture(1, NULL);
+		SetTexture(2, NULL);
+		SetTexture(3, NULL);
+		SetTextureRange(NULL, 4);
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		if(bUseShadow)
+			SetTexture(kVitaForwardShadowTextureUnit, mpShadowColorTexture);
+		if(bUseGobo)
+			SetTexture(kVitaForwardGoboTextureUnit, pProjectedGobo);
+#endif
+
+		pProgram->SetFloat(pVars->mlHasDiffuse, pDiffuse ? 1.0f : 0.0f);
+		pProgram->SetFloat(pVars->mlHasNormal, 0.0f);
+		pProgram->SetFloat(pVars->mlHasSpecular, 0.0f);
+		pProgram->SetFloat(pVars->mlAuxMode, 0.0f);
+		pProgram->SetFloat(pVars->mlAlphaLimit,
+			VitaForwardDecalAlphaCutoff());
+		pProgram->SetFloat(pVars->mlIlluminationAmount, 0.0f);
+		pProgram->SetFloat(pVars->mlCoverage,
+			cMath::Clamp(apObject->GetCoverageAmount(), 0.0f, 1.0f));
+		pProgram->SetFloat(pVars->mlEmissionOnly, 0.0f);
+		SetupMaterialUv(apMaterial);
+		UploadObjectLights(selectedLights, lSelectedLightCount, boxAmbient);
+#if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
+		if(bUseGobo)
+		{
+			cLightSpot *pProjectionLight = static_cast<cLightSpot *>(
+				selectedLights[lGoboLightIndex].mpLight);
+			UploadObjectSpotProjection(pProjectionLight, lGoboLightIndex,
+				bUseShadow);
+		}
+		else if(bUseShadow)
+			UploadObjectSpotProjection(mpFrameShadowLight,
+				lShadowLightIndex, true);
+#endif
+
+		SetMatrix(apObject->GetModelMatrixPtr());
+		SetVertexBuffer(apObject->GetVertexBuffer());
+		DrawCurrent();
+	}
+
 	void cRendererVitaForward::RenderDecals()
 	{
 		if(!mpCurrentRenderList->ArrayHasObjects(eRenderListType_Decal)) return;
@@ -2448,8 +3038,8 @@ namespace hpl {
 		{
 			SetProgram(mpTransProgram);
 			SetupTransFog();
-			// Desktop decals are not distance-fogged in the transparent shader.
-			mpTransProgram->SetFloat(mTransVars.mlFogEnabled, 0.0f);
+			mpTransProgram->SetFloat(mTransVars.mlAlphaLimit,
+				VitaForwardDecalAlphaCutoff());
 		}
 
 		cRenderableVecIterator objectIt =
@@ -2460,6 +3050,14 @@ namespace hpl {
 			cMaterial *pMaterial = pObject->GetMaterial();
 			if(pMaterial == NULL) continue;
 			SetBlendMode(pMaterial->GetBlendMode());
+			if(mbForwardProgramReady &&
+				VitaForwardDecalUsesExplicitLighting(
+					VitaForwardDecalBlendBehaviorFromMaterialBlendMode(
+						pMaterial->GetBlendMode())))
+			{
+				RenderLitDecal(pObject, pMaterial);
+				continue;
+			}
 
 			if(!mbTransProgramReady)
 			{
@@ -2467,6 +3065,12 @@ namespace hpl {
 				continue;
 			}
 
+			// RenderLitDecal may have selected the solid, shadow, or gobo program
+			// for the preceding object. Multiplicative decals inherit lighting from
+			// the destination, so restore their translucent program before updating
+			// its uniforms and drawing. SetTextureRange below also clears any stale
+			// shadow/gobo bindings left by the lit path.
+			SetProgram(mpTransProgram);
 			iTexture *pDiffuse = pMaterial->GetTexture(eMaterialTexture_Diffuse);
 			SetTexture(0, pDiffuse);
 			SetTextureRange(NULL, 1);

@@ -22,5 +22,5 @@ Build it with:
     amnesia/src/BuildScripts/build-vita.sh
 
 This is a renderer bring-up test, not a playable Amnesia package. It contains
-no retail game data, vitaGL, vitaShaRK, or proprietary shader compiler module.
-Do not redistribute the VPK without preserving its exact corresponding source.
+no retail game data or proprietary shader-compiler module. Do not redistribute
+the VPK without preserving its exact corresponding source.

@@ -151,7 +151,7 @@ class BuildVitaVariantTest(unittest.TestCase):
         self.assertIn(
             "<-DHPL2_VITA_RUNTIME_SHADER_COMPILER=OFF>", arguments
         )
-        self.assertIn("<Amnesia-Vita-00.50.vpk-vpk>", arguments)
+        self.assertIn("<Amnesia-Vita-00.90.vpk-vpk>", arguments)
 
     def test_preview_keeps_runtime_shader_compiler(self) -> None:
         library_directory = self.sdk / "arm-vita-eabi/lib"

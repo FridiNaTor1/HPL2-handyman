@@ -149,8 +149,6 @@ public:
 	cContainerList<int> mlstUnbrokenItemContainers;
 	cContainerList<int> mlstBrokenContainersWithActiveItem;
 	cContainerList<int> mlstUnlitLamps;
-private:
-	bool EntitySaveDataExists(int alID);
 };
 
 //----------------------------------------------

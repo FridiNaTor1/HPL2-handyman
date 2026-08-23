@@ -8,29 +8,19 @@ separate directory on the memory card.
 
 - App name: `Amnesia: The Dark Descent`
 - Title ID: `AMNE00001`
-- Package version: `00.50`
+- Package version: `00.90`
 - LiveArea icon source: `sce_sys/icon0.png` (128x128, opaque PNG)
 
-The VPK root contains `eboot.bin`, generated `sce_sys/param.sfo`, the project
-icon, applicable open-source license/source notices, and the exact validated
-`gxm-shader-cache-v1` catalog. Retail game data never belongs in the VPK.
+The VPK contains the engine, metadata, license/source notices, and its complete
+validated shader catalog. Retail game data never belongs in the VPK.
 
 ## Shader catalog
 
-The native GXM renderer first checks an exact validated writable cache:
-
-```text
-ux0:data/Amnesia/gxm-shader-cache-v1
-```
-
-It then checks the matching Release-bundled catalog at
-`app0:/gxm-shader-cache-v1`. Entries are accepted only when their
-program, stage, textual source, profile, size, hash, GXP signature, and GXM
-program validation all agree. The current Release ships all eleven program
-variants (22 stages) and 33 validated sampler contracts. App0-only startup and
-recovery from a one-byte-corrupt writable entry have both been runtime-tested.
-Release treats both locations as read-only; if both fail validation, startup
-stops with an actionable package-integrity error.
+Release contains a complete validated 13-program, 26-stage shader catalog. An
+optional cache under `ux0:data/Amnesia/gxm-shader-cache-v1` may override a
+matching bundled entry. Invalid or absent overrides use the packaged copy; if
+neither validates, startup reports a package-integrity error. No external
+module is required.
 
 ## Memory-card layout
 
@@ -70,14 +60,15 @@ available as an optional preflight check.
 ## Copying retail data
 
 No staging or conversion step is required. Install
-`Amnesia-Vita-00.50.vpk`, create `ux0:data/Amnesia/game`, and use VitaShell USB
+`Amnesia-Vita-00.90.vpk`, create `ux0:data/Amnesia/game`, and use VitaShell USB
 or FTP to transfer either:
 
 - the contents of the Steam `Amnesia The Dark Descent` directory directly into
   `game`; or
 - that complete directory itself into `game`.
 
-At launch the selected path is written to the log. Exactly one candidate must
+On first launch the selected path is validated, normalized for the engine, and
+written to the log; retail files are not rewritten. Exactly one candidate must
 contain representative complete retail files. This permits a straight Steam
 folder transfer without making a second multi-gigabyte copy on the Vita.
 
@@ -113,28 +104,9 @@ only Gamma. Resolution is fixed at 960x544, V-sync and the 60 FPS ceiling are
 enabled, and texture quality/filtering use the port's memory-aware values.
 These are compile-time/runtime policy choices rather than player presets.
 
-The purpose-built forward renderer selects up to four stable local lights per
-object. It supports one bounded 256x256 spotlight shadow, one static
-projected 2D spotlight gobo coupled to that selected shadow light, and authored
-environment-cubemap reflections on `SolidDiffuse` materials. For that selected
-light, a valid static gobo replaces the analytic spotlight falloff and
-modulates its combined diffuse and specular contribution. The scene renders to
-an offscreen color target, feeds a subtle quarter-resolution bloom chain, and
-applies gamma exactly once in the final display composite. These paths fall
-back cleanly when their resources cannot be created.
-
-The acceptance target is a stable 60 FPS, but the current release does not
-promise that every retail scene already reaches that target. Animated and cube
-gobos, authored radial and spotlight falloff maps, SSAO, planar/world
-reflections, the complete multi-light and point-light shadow paths, refraction
-and water distortion, and parallax remain unavailable. Translucency and water
-use conservative basic fallbacks. The opt-in Debug Preview variant adds an FPS
-counter to make remaining bottlenecks visible on real hardware.
-
-The rainy-hall intro has received unattended no-input comparison testing, but
-the complete campaign and performance on physical Vita hardware have not yet
-been verified. Vita3K results are useful for correctness checks and are not a
-physical-hardware performance measurement.
+Renderer features, automated coverage, and remaining physical-hardware
+validation are summarized in
+[the Vita guide](../../../../../docs/VITA.md).
 
 ## Default controls
 
@@ -186,8 +158,10 @@ ux0:data/Amnesia/local_resources/custom_stories/<Story Name>/
 
 `custom_story_settings.cfg` must be directly inside `<Story Name>`, must be
 valid XML with a `Main` section, and its referenced start map must be present.
-Apply the same exact-case, no-link, no-collision, and path-length rules used for
-retail data. Archives are not opened by the Vita game.
+Preserve the names from the extracted archive. A unique case-only mismatch in
+`MapsFolder` or `StartMap` is resolved automatically, while ambiguous
+case-colliding paths are rejected. The retail no-link, no-collision, and
+path-length rules still apply. Archives are not opened by the Vita game.
 
 ## Debug-build diagnostics
 

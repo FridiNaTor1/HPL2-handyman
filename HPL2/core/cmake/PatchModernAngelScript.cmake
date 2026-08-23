@@ -7,6 +7,63 @@ if(NOT DEFINED HPL2_MODERN_ANGELSCRIPT_TARGET)
         "HPL2_MODERN_ANGELSCRIPT_TARGET was not provided")
 endif()
 
+set(_angelscript_compiler
+    "${HPL2_MODERN_ANGELSCRIPT_SOURCE_DIR}/sdk/angelscript/source/as_compiler.cpp")
+if(NOT EXISTS "${_angelscript_compiler}")
+    message(FATAL_ERROR
+        "AngelScript compiler source was not found: ${_angelscript_compiler}")
+endif()
+
+# AngelScript 2.19 chose the true expression's type when the two arms of a
+# conditional expression had equally ranked conversions. AngelScript 2.35.1
+# deliberately reports that case as ambiguous. Old HPL scripts rely on the
+# former behaviour for int/uint expressions, so restore only that exact case:
+# equal-cost, opposite-signed, 32-bit integer arms are resolved left-to-right.
+file(READ "${_angelscript_compiler}" _angelscript_compiler_contents)
+string(CONCAT _old_conditional_ambiguity_tail
+    "\t\t\t\t// If the cost for conversion is the same in both directions we have an ambigious situation, \n"
+    "\t\t\t\t// which we do not resolve. In that case the script need to perform an explicit conversion")
+string(CONCAT _new_conditional_ambiguity_tail
+    "\t\t\t\t// HPL2 compatibility: AngelScript 2.19 resolved equally ranked\n"
+    "\t\t\t\t// int/uint conditional arms to the true arm's type.\n"
+    "\t\t\t\telse if (costAtoB == costBtoA && costAtoB == asCC_SIGNED_CONV &&\n"
+    "\t\t\t\t\t((le.type.dataType.GetTokenType() == ttInt &&\n"
+    "\t\t\t\t\t  re.type.dataType.GetTokenType() == ttUInt) ||\n"
+    "\t\t\t\t\t (le.type.dataType.GetTokenType() == ttUInt &&\n"
+    "\t\t\t\t\t  re.type.dataType.GetTokenType() == ttInt)))\n"
+    "\t\t\t\t{\n"
+    "\t\t\t\t\tDereference(&re, true);\n"
+    "\t\t\t\t\tImplicitConversion(&re, le.type.dataType, cexpr->next->next, asIC_IMPLICIT_CONV, true);\n"
+    "\t\t\t\t}\n"
+    "\n"
+    "\t\t\t\t// Other equally ranked conversions remain ambiguous and require\n"
+    "\t\t\t\t// an explicit conversion, as in unmodified AngelScript 2.35.1.")
+
+string(FIND "${_angelscript_compiler_contents}"
+    "${_new_conditional_ambiguity_tail}" _new_conditional_compat_position)
+if(_new_conditional_compat_position EQUAL -1)
+    string(FIND "${_angelscript_compiler_contents}"
+        "${_old_conditional_ambiguity_tail}" _old_conditional_compat_position)
+    if(_old_conditional_compat_position EQUAL -1)
+        message(FATAL_ERROR
+            "AngelScript's conditional conversion block no longer matches the pinned source")
+    endif()
+    string(REPLACE
+        "${_old_conditional_ambiguity_tail}"
+        "${_new_conditional_ambiguity_tail}"
+        _angelscript_compiler_contents "${_angelscript_compiler_contents}")
+    file(WRITE "${_angelscript_compiler}" "${_angelscript_compiler_contents}")
+endif()
+
+file(READ "${_angelscript_compiler}" _patched_angelscript_compiler_contents)
+string(FIND "${_patched_angelscript_compiler_contents}"
+    "HPL2 compatibility: AngelScript 2.19 resolved equally ranked"
+    _conditional_compat_marker_position)
+if(_conditional_compat_marker_position EQUAL -1)
+    message(FATAL_ERROR
+        "AngelScript's HPL2 conditional conversion patch was not applied")
+endif()
+
 set(_angelscript_config
     "${HPL2_MODERN_ANGELSCRIPT_SOURCE_DIR}/sdk/angelscript/source/as_config.h")
 if(NOT EXISTS "${_angelscript_config}")
@@ -196,7 +253,7 @@ elseif(HPL2_MODERN_ANGELSCRIPT_TARGET STREQUAL "VITA")
        _vita_hardfp_position EQUAL -1)
         message(FATAL_ERROR "AngelScript's VitaSDK hard-float patch was not applied")
     endif()
-else()
+elseif(NOT HPL2_MODERN_ANGELSCRIPT_TARGET STREQUAL "GENERIC")
     message(FATAL_ERROR
         "Unsupported HPL2_MODERN_ANGELSCRIPT_TARGET: ${HPL2_MODERN_ANGELSCRIPT_TARGET}")
 endif()

@@ -218,6 +218,7 @@ namespace hpl {
 		bool StopAllExcept(const tString& asName);
 		
 		void StopAll(tFlag mTypes);
+		void ClearAll();
 		void PauseAll(tFlag mTypes);
 		void ResumeAll(tFlag mTypes);
 		void FadeOutAll(tFlag mTypes,float afFadeSpeed, bool abDisableStop);

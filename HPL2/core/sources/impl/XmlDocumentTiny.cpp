@@ -23,6 +23,7 @@
 #include "system/Platform.h"
 #include "system/String.h"
 
+#include "impl/TinyXmlFileLoader.h"
 #include "impl/tinyXML/tinyxml.h"
 #include <stdio.h>
 
@@ -84,11 +85,15 @@ namespace hpl {
 	bool cXmlDocumentTiny::LoadDataFromFile(const tWString& asPath)
 	{
 		TiXmlDocument *pXmlDoc = hplNew( TiXmlDocument, () );
-		if(CreateTinyXMLFromFile(pXmlDoc,asPath)==false)
+		char vInputError[256];
+		vInputError[0] = '\0';
+		if(CreateTinyXMLFromFile(pXmlDoc, asPath, vInputError,
+			sizeof(vInputError))==false)
 		{
-			tString sErrorDesc = tString(pXmlDoc->ErrorDesc());
-			int lErrorRow = pXmlDoc->ErrorRow();
-			int lErrorCol = pXmlDoc->ErrorCol();
+			tString sErrorDesc = vInputError[0] != '\0' ?
+				tString(vInputError) : tString(pXmlDoc->ErrorDesc());
+			int lErrorRow = pXmlDoc->Error() ? pXmlDoc->ErrorRow() : 0;
+			int lErrorCol = pXmlDoc->Error() ? pXmlDoc->ErrorCol() : 0;
 
 			SaveErrorInfo(sErrorDesc, lErrorRow, lErrorCol);
 	
@@ -176,16 +181,39 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	bool cXmlDocumentTiny::CreateTinyXMLFromFile(TiXmlDocument* pDoc,const tWString& asPath)
+	bool cXmlDocumentTiny::CreateTinyXMLFromFile(TiXmlDocument* pDoc,
+		const tWString& asPath, char *apError, size_t alErrorCapacity)
 	{
+		if(apError != NULL && alErrorCapacity > 0) apError[0] = '\0';
+		if(pDoc == NULL)
+		{
+			if(apError != NULL && alErrorCapacity > 0)
+				snprintf(apError, alErrorCapacity, "invalid TinyXML document");
+			return false;
+		}
+#if defined(HPL2_VITA)
+		return LoadTinyXmlDocumentFile(*pDoc, asPath,
+			apError, alErrorCapacity);
+#else
 		FILE *pFile = cPlatform::OpenFile(asPath, _W("rb"));
-		if(pFile==NULL) return false;
+		if(pFile==NULL)
+		{
+			if(apError != NULL && alErrorCapacity > 0)
+				snprintf(apError, alErrorCapacity, "could not open XML file");
+			return false;
+		}
 		
 		bool bRet = pDoc->LoadFile(pFile);
 
 		if(pFile) fclose(pFile);
+		if(!bRet && apError != NULL && alErrorCapacity > 0)
+		{
+			snprintf(apError, alErrorCapacity, "%s", pDoc->ErrorDesc());
+			apError[alErrorCapacity - 1] = '\0';
+		}
 
 		return bRet;
+#endif
 	}
 
 	//-----------------------------------------------------------------------

@@ -27,6 +27,9 @@
 #include "graphics/Texture.h"
 #include "graphics/GPUProgram.h"
 #include "graphics/GPUShader.h"
+#if defined(HPL2_VITA)
+#include "graphics/RendererVitaForward.h"
+#endif
 
 #include "system/PreprocessParser.h"
 
@@ -106,12 +109,41 @@ namespace hpl {
 
 	void cPostEffect_RadialBlur::Reset()
 	{
+#if defined(HPL2_VITA)
+		mParams.mfSize = 0.0f;
+		mParams.mfBlurStartDist = 0.0f;
+		static_cast<cRendererVitaForward *>(
+			mpGraphics->GetRenderer(eRenderer_Main))->
+			SetRadialBlurPostEffect(0.0f, 0.0f);
+#endif
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cPostEffect_RadialBlur::OnSetActive(bool abX)
+	{
+		(void)abX;
+		SyncVitaRenderer();
 	}
 
 	//-----------------------------------------------------------------------
 
 	void cPostEffect_RadialBlur::OnSetParams()
-	{	
+	{
+		SyncVitaRenderer();
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cPostEffect_RadialBlur::SyncVitaRenderer()
+	{
+#if defined(HPL2_VITA)
+		static_cast<cRendererVitaForward *>(
+			mpGraphics->GetRenderer(eRenderer_Main))->
+			SetRadialBlurPostEffect(VitaForwardPublishedEffectAmount(
+				mbActive, mParams.mfSize),
+				mParams.mfBlurStartDist);
+#endif
 	}
 	
 	

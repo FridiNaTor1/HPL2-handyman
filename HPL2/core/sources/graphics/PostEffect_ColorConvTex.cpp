@@ -28,6 +28,9 @@
 #include "graphics/Texture.h"
 #include "graphics/GPUProgram.h"
 #include "graphics/GPUShader.h"
+#if defined(HPL2_VITA)
+#include "graphics/RendererVitaForward.h"
+#endif
 
 #include "resources/TextureManager.h"
 
@@ -121,9 +124,41 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	void cPostEffect_ColorConvTex::Reset()
+	{
+#if defined(HPL2_VITA)
+		mParams.mfFadeAlpha = 0.0f;
+		static_cast<cRendererVitaForward *>(
+			mpGraphics->GetRenderer(eRenderer_Main))->SetSepiaPostEffect(
+				mpColorConvTex, 0.0f);
+#endif
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cPostEffect_ColorConvTex::OnSetActive(bool abX)
+	{
+		(void)abX;
+		SyncVitaRenderer();
+	}
+
+	//-----------------------------------------------------------------------
+
 	void cPostEffect_ColorConvTex::OnSetParams()
 	{
 #ifdef HPL2_VITA
+		if(mParams.msTextureFile != "")
+		{
+			if(mpColorConvTex)
+				mpResources->GetTextureManager()->Destroy(mpColorConvTex);
+			// GXM exposes this authored 256x1 lookup through a normal height-one
+			// 2D texture; the native backend intentionally has no logical 1D type.
+			mpColorConvTex = mpResources->GetTextureManager()->Create2D(
+				mParams.msTextureFile, false);
+			if(mpColorConvTex)
+				mpColorConvTex->SetWrapSTR(eTextureWrap_ClampToEdge);
+		}
+		SyncVitaRenderer();
 		return;
 #endif
 		if(mParams.msTextureFile == "") return;
@@ -135,6 +170,19 @@ namespace hpl {
 
 		mpColorConvTex = mpResources->GetTextureManager()->Create1D(mParams.msTextureFile,false);
 		mpColorConvTex->SetWrapSTR(eTextureWrap_ClampToEdge);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cPostEffect_ColorConvTex::SyncVitaRenderer()
+	{
+#ifdef HPL2_VITA
+		static_cast<cRendererVitaForward *>(
+			mpGraphics->GetRenderer(eRenderer_Main))->
+			SetSepiaPostEffect(mpColorConvTex,
+				VitaForwardPublishedEffectAmount(
+					mbActive, mParams.mfFadeAlpha));
+#endif
 	}
 
 	//-----------------------------------------------------------------------

@@ -122,8 +122,8 @@ namespace
 				++roundTrips;
 			}
 		}
-		Check(roundTrips == 22,
-			"the cache policy round-trips exactly eleven two-stage catalog programs");
+		Check(roundTrips == 26,
+			"the cache policy round-trips exactly thirteen two-stage catalog programs");
 	}
 
 	void TestEnvelopeFailsClosed()

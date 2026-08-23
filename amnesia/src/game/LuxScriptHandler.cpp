@@ -44,6 +44,10 @@
 #include "LuxCredits.h"
 #include "LuxDemoEnd.h"
 
+#if defined(HPL2_VITA)
+#include "LuxVitaAudioPolicy.h"
+#endif
+
 #include "LuxProp_Object.h"
 #include "LuxProp_SwingDoor.h"
 #include "LuxProp_Lamp.h"
@@ -74,9 +78,6 @@
 //////////////////////////////////////////////////////////////////////////
 
 int cLuxScriptHandler::mlRopeIdCount =0;
-
-
-string gsScriptNull="";
 
 //-----------------------------------------------------------------------
 
@@ -380,7 +381,7 @@ void cLuxScriptHandler::InitScriptFunctions()
 	AddFunc("float RandFloat(float afMin, float afMax)",(void *)RandFloat);
 	AddFunc("int RandInt(int alMin, int alMax)",(void *)RandInt);
 	AddFunc("bool StringContains(string &in asString, string &in asSubString)", (void *)StringContains);
-	AddFunc("string& StringSub(string &in asString, int alStart, int alCount)", (void *)StringSub);
+	AddFunc("string@ StringSub(string &in asString, int alStart, int alCount)", (void *)StringSub);
 
 	AddFunc("void AddTimer(string &in asName, float afTime, string &in asFunction)",(void *)AddTimer);
 	AddFunc("void RemoveTimer(string &in asName)",(void *)RemoveTimer);
@@ -396,7 +397,7 @@ void cLuxScriptHandler::InitScriptFunctions()
 
 	AddFunc("int GetLocalVarInt(string &in asName)",(void *)GetLocalVarInt);
 	AddFunc("float GetLocalVarFloat(string &in asName)",(void *)GetLocalVarFloat);
-	AddFunc("string& GetLocalVarString(string &in asName)",(void *)GetLocalVarString);
+	AddFunc("string@ GetLocalVarString(string &in asName)",(void *)GetLocalVarString);
 
 	AddFunc("void SetGlobalVarInt(string &in asName, int alVal)",(void *)SetGlobalVarInt);
 	AddFunc("void SetGlobalVarFloat(string &in asName, float afVal)",(void *)SetGlobalVarFloat);
@@ -408,7 +409,7 @@ void cLuxScriptHandler::InitScriptFunctions()
 
 	AddFunc("int GetGlobalVarInt(string &in asName)",(void *)GetGlobalVarInt);
 	AddFunc("float GetGlobalVarFloat(string &in asName)",(void *)GetGlobalVarFloat);
-	AddFunc("string& GetGlobalVarString(string &in asName)",(void *)GetGlobalVarString);
+	AddFunc("string@ GetGlobalVarString(string &in asName)",(void *)GetGlobalVarString);
 
 	AddFunc("void StartCredits(string &in asMusic, bool abLoopMusic, string &in asTextCat, string &in asTextEntry, int alEndNum)",(void *)StartCredits);
 	AddFunc("void AddKeyPart(int alKeyPart)", (void *)AddKeyPart);
@@ -646,7 +647,7 @@ void cLuxScriptHandler::InitScriptFunctions()
 	AddFunc("void SetTeslaPigSoundDisabled(string&in asName, bool abX)",(void *)SetTeslaPigSoundDisabled);
 	AddFunc("void SetTeslaPigEasyEscapeDisabled(string&in asName, bool abX)",(void *)SetTeslaPigEasyEscapeDisabled);
 	AddFunc("void ForceTeslaPigSighting(string&in asName)",(void *)ForceTeslaPigSighting);
-	AddFunc("string& GetEnemyStateName(string &in asName)",(void *)GetEnemyStateName);
+	AddFunc("string@ GetEnemyStateName(string &in asName)",(void *)GetEnemyStateName);
 
 	AddFunc("void SetPropHealth(string &in asName, float afHealth)",(void *)SetPropHealth);
 	AddFunc("void AddPropHealth(string &in asName, float afHealth)",(void *)AddPropHealth);
@@ -753,12 +754,9 @@ bool __stdcall cLuxScriptHandler::StringContains(string& asString, string& asSub
 
 //-----------------------------------------------------------------------
 
-string gsGlobalTemp="";
-
-string& __stdcall cLuxScriptHandler::StringSub(string& asString, int alStart, int alCount)
+CScriptString* __stdcall cLuxScriptHandler::StringSub(string& asString, int alStart, int alCount)
 {
-	gsGlobalTemp = cString::Sub(asString, alStart, alCount);
-	return gsGlobalTemp;
+	return new CScriptString(cString::Sub(asString, alStart, alCount));
 }
 
 //-----------------------------------------------------------------------
@@ -866,9 +864,23 @@ void __stdcall cLuxScriptHandler::AddLocalVarString(string& asName, string& asVa
 
 //-----------------------------------------------------------------------
 
+static string GetLocalVarStringValue(const string& asName)
+{
+	cLuxMap *pMap = gpBase->mpMapHandler->GetCurrentMap();
+	if(pMap==NULL) return "";
+
+	cLuxScriptVar* pVar = pMap->GetVar(asName);
+	if(pVar==NULL)
+	{
+		Error("Couldn't find local var '%s'\n",asName.c_str());
+		return "";
+	}
+	return pVar->msVal;
+}
+
 int __stdcall cLuxScriptHandler::GetLocalVarInt(string& asName)
 {
-	string sVal = GetLocalVarString(asName);
+	const string sVal = GetLocalVarStringValue(asName);
 	if(sVal=="") return 0;
 
 	return cString::ToInt(sVal.c_str(),0);
@@ -876,25 +888,15 @@ int __stdcall cLuxScriptHandler::GetLocalVarInt(string& asName)
 
 float __stdcall cLuxScriptHandler::GetLocalVarFloat(string& asName)
 {
-	string sVal = GetLocalVarString(asName);
+	const string sVal = GetLocalVarStringValue(asName);
 	if(sVal=="") return 0;
 
 	return cString::ToFloat(sVal.c_str(),0);
 }
 
-string gsGetLocalVarNullString = "";
-string& __stdcall cLuxScriptHandler::GetLocalVarString(string& asName)
+CScriptString* __stdcall cLuxScriptHandler::GetLocalVarString(string& asName)
 {
-	cLuxMap *pMap = gpBase->mpMapHandler->GetCurrentMap();
-	if(pMap==NULL) return gsGetLocalVarNullString;
-
-	cLuxScriptVar* pVar = pMap->GetVar(asName);
-	if(pVar==NULL)
-	{
-		Error("Couldn't find local var '%s'\n",asName.c_str());
-		return gsScriptNull;
-	}
-	return pVar->msVal;
+	return new CScriptString(GetLocalVarStringValue(asName));
 }
 
 //-----------------------------------------------------------------------
@@ -958,9 +960,20 @@ void __stdcall cLuxScriptHandler::AddGlobalVarString(string& asName, string& asV
 
 //-----------------------------------------------------------------------
 
+static string GetGlobalVarStringValue(const string& asName)
+{
+	cLuxScriptVar* pVar = gpBase->mpGlobalDataHandler->GetVar(asName);
+	if(pVar==NULL)
+	{
+		Error("Couldn't find global var '%s'\n",asName.c_str());
+		return "";
+	}
+	return pVar->msVal;
+}
+
 int __stdcall cLuxScriptHandler::GetGlobalVarInt(string& asName)
 {
-	string sVal = GetGlobalVarString(asName);
+	const string sVal = GetGlobalVarStringValue(asName);
 	if(sVal=="") return 0;
 
 	return cString::ToInt(sVal.c_str(),0);
@@ -968,21 +981,15 @@ int __stdcall cLuxScriptHandler::GetGlobalVarInt(string& asName)
 
 float __stdcall cLuxScriptHandler::GetGlobalVarFloat(string& asName)
 {
-	string sVal = GetGlobalVarString(asName);
+	const string sVal = GetGlobalVarStringValue(asName);
 	if(sVal=="") return 0;
 
 	return cString::ToFloat(sVal.c_str(),0);
 }
 
-string& __stdcall cLuxScriptHandler::GetGlobalVarString(string& asName)
+CScriptString* __stdcall cLuxScriptHandler::GetGlobalVarString(string& asName)
 {
-	cLuxScriptVar* pVar = gpBase->mpGlobalDataHandler->GetVar(asName);
-	if(pVar==NULL)
-	{
-		Error("Couldn't find global var '%s'\n",asName.c_str());
-		return gsScriptNull;
-	}
-	return pVar->msVal;
+	return new CScriptString(GetGlobalVarStringValue(asName));
 }
 
 //-----------------------------------------------------------------------
@@ -1936,6 +1943,13 @@ void __stdcall cLuxScriptHandler::PreloadParticleSystem(string& asPSFile)
 
 void __stdcall cLuxScriptHandler::PreloadSound(string& asSoundFile)
 {
+#if defined(HPL2_VITA)
+	// Custom stories commonly use this optional hint for long, non-streaming
+	// clips. Decoding several of those clips after a dense world is resident can
+	// consume tens of MiB and exceed Vita's heap. Sound entities still load on
+	// first playback, so ignoring the hint changes only first-use latency.
+	if(LuxVitaFixedAudioSettings().mbScriptSoundPreloadEnabled == false) return;
+#endif
 	cResources *pResources = gpBase->mpEngine->GetResources();
 	pResources->GetSoundEntityManager()->Preload(asSoundFile);
 }
@@ -3217,16 +3231,16 @@ void __stdcall cLuxScriptHandler::ForceTeslaPigSighting(string& asName)
 
 //-----------------------------------------------------------------------
 
-string& __stdcall cLuxScriptHandler::GetEnemyStateName(string& asName)
+CScriptString* __stdcall cLuxScriptHandler::GetEnemyStateName(string& asName)
 {
 	iLuxEnemy *pEnemy = ToEnemy(GetEntity(asName, eLuxEntityType_Enemy, -1));
 	if( pEnemy==NULL )
 	{
 		Error("Can't find enemy '%s'!\n", asName.c_str());
-		return gsScriptNull;
+		return new CScriptString("");
 	}
 
-	return pEnemy->GetCurrentEnemyStateName();
+	return new CScriptString(pEnemy->GetCurrentEnemyStateName());
 }
 
 //-----------------------------------------------------------------------
@@ -3686,5 +3700,3 @@ bool __stdcall cLuxScriptHandler::ScriptStringToBool(string& asString)
 
 
 //-----------------------------------------------------------------------
-
-

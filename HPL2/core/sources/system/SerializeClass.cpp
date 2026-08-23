@@ -29,13 +29,29 @@
 #include "math/MathTypes.h"
 #include "system/Container.h"
 
+#include "impl/TinyXmlFileLoader.h"
+#include "impl/TinyXmlInputPolicy.h"
 #include "impl/tinyXML/tinyxml.h"
 
 #include "resources/BinaryBuffer.h"
 
 #define ZLIB_WINAPI
 #include <zlib.h>
+#include <new>
 #include <stdio.h>
+
+#if defined(_WIN32)
+	#ifndef WIN32_LEAN_AND_MEAN
+		#define WIN32_LEAN_AND_MEAN
+	#endif
+	#ifndef NOMINMAX
+		#define NOMINMAX
+	#endif
+	#include <windows.h>
+#elif defined(HPL2_VITA)
+	#include <psp2/io/fcntl.h>
+	#include <unistd.h>
+#endif
 
 namespace hpl {
 
@@ -153,6 +169,270 @@ namespace hpl {
 	static int glTabs=0;
 	static tString gsTabString="";
 
+	namespace
+	{
+		class cContainerIteratorGuard
+		{
+		public:
+			explicit cContainerIteratorGuard(iContainerIterator *apIterator)
+				: mpIterator(apIterator)
+			{
+			}
+
+			~cContainerIteratorGuard()
+			{
+				if(mpIterator != NULL) hplDelete(mpIterator);
+			}
+
+		private:
+			cContainerIteratorGuard(const cContainerIteratorGuard&);
+			cContainerIteratorGuard& operator=(const cContainerIteratorGuard&);
+
+			iContainerIterator *mpIterator;
+		};
+
+		class cFileGuard
+		{
+		public:
+			explicit cFileGuard(FILE *apFile) : mpFile(apFile) {}
+			~cFileGuard()
+			{
+				if(mpFile != NULL) fclose(mpFile);
+			}
+
+			FILE *Get() const { return mpFile; }
+			void Close()
+			{
+				if(mpFile == NULL) return;
+				fclose(mpFile);
+				mpFile = NULL;
+			}
+
+		private:
+			cFileGuard(const cFileGuard&);
+			cFileGuard& operator=(const cFileGuard&);
+
+			FILE *mpFile;
+		};
+
+		bool StreamWriteIndent(FILE *apFile, int alDepth)
+		{
+			for(int i = 0; i < alDepth; ++i)
+			{
+				if(fputs("    ", apFile) == EOF) return false;
+			}
+			return true;
+		}
+
+		bool StreamWriteElementStart(FILE *apFile,
+			const TiXmlElement &aElement, int alDepth)
+		{
+			if(StreamWriteIndent(apFile, alDepth) == false) return false;
+			if(fprintf(apFile, "<%s", aElement.Value()) < 0) return false;
+			for(const TiXmlAttribute *pAttribute = aElement.FirstAttribute();
+				pAttribute != NULL; pAttribute = pAttribute->Next())
+			{
+				if(fputc(' ', apFile) == EOF) return false;
+				pAttribute->Print(apFile, alDepth);
+				if(ferror(apFile)) return false;
+			}
+			return fputs(">\n", apFile) != EOF;
+		}
+
+		bool StreamWriteElementEnd(FILE *apFile,
+			const char *apName, int alDepth)
+		{
+			if(StreamWriteIndent(apFile, alDepth) == false) return false;
+			return fprintf(apFile, "</%s>\n", apName) >= 0;
+		}
+
+		bool StreamWriteLeaf(FILE *apFile,
+			const TiXmlElement &aElement, int alDepth)
+		{
+			aElement.Print(apFile, alDepth);
+			if(ferror(apFile)) return false;
+			return fputc('\n', apFile) != EOF;
+		}
+
+		bool StreamFlushFile(FILE *apFile)
+		{
+			if(fflush(apFile) != 0) return false;
+		#if defined(HPL2_VITA)
+			// Vita newlib's fsync() translates the libc descriptor to its
+			// underlying SceUID and calls sceIoSyncByFd(). Do this while the
+			// temporary file is still open so a published path never names
+			// data which only existed in stdio or filesystem caches.
+			return fsync(fileno(apFile)) == 0;
+		#else
+			return true;
+		#endif
+		}
+
+	#if defined(HPL2_VITA)
+		tWString StreamBackupFileName(const tWString &asDestination)
+		{
+			// Keep the original extension so the save-file scanner can still
+			// discover and load the backup if power is lost between two renames.
+			const size_t lSlash = asDestination.find_last_of(_W("/\\"));
+			const size_t lDot = asDestination.find_last_of(_W('.'));
+			if(lDot != tWString::npos &&
+				(lSlash == tWString::npos || lDot > lSlash))
+			{
+				return asDestination.substr(0, lDot) + _W(".bak") +
+					asDestination.substr(lDot);
+			}
+			return asDestination + _W(".bak");
+		}
+
+		bool StreamOriginalFileName(const tWString &asBackup,
+			tWString &asOriginal)
+		{
+			const tWString sMarker = _W(".bak");
+			const size_t lSlash = asBackup.find_last_of(_W("/\\"));
+			const size_t lDot = asBackup.find_last_of(_W('.'));
+			if(lDot == tWString::npos || lDot < sMarker.size()) return false;
+			const size_t lMarker = lDot - sMarker.size();
+			if((lSlash != tWString::npos && lMarker <= lSlash) ||
+				asBackup.compare(lMarker, sMarker.size(), sMarker) != 0)
+			{
+				return false;
+			}
+			asOriginal = asBackup.substr(0, lMarker) + asBackup.substr(lDot);
+			return true;
+		}
+
+		bool StreamRenameFile(const tWString &asSource,
+			const tWString &asDestination)
+		{
+			// All callers first make sure the destination is absent. Vita
+			// newlib can therefore provide relative-path normalization without
+			// triggering its destructive replace behavior.
+			return rename(cString::To8Char(asSource).c_str(),
+				cString::To8Char(asDestination).c_str()) == 0;
+		}
+
+		bool StreamSyncDevice(const tWString &asPath)
+		{
+			const tString sPath = cString::To8Char(asPath);
+			const size_t lDeviceEnd = sPath.find(':');
+			if(lDeviceEnd == tString::npos) return true;
+			const tString sDevice = sPath.substr(0, lDeviceEnd + 1);
+			return sceIoSync(sDevice.c_str(), 0) >= 0;
+		}
+
+		bool StreamRecoverFile(const tWString &asDestination)
+		{
+			const tWString sTemporary = asDestination + _W(".tmp");
+			const tWString sBackup = StreamBackupFileName(asDestination);
+			if(cPlatform::FileExists(asDestination))
+			{
+				// A published destination always wins. These files can only be
+				// remnants from an interrupted or just-completed replacement.
+				// Its contents were synced before publication; make the directory
+				// entry durable before discarding the rollback copy.
+				cPlatform::RemoveFile(sTemporary);
+				if(cPlatform::FileExists(sBackup))
+				{
+					if(!StreamSyncDevice(asDestination)) return false;
+					cPlatform::RemoveFile(sBackup);
+					if(cPlatform::FileExists(sBackup)) return false;
+					(void)StreamSyncDevice(asDestination);
+				}
+				return true;
+			}
+
+			if(cPlatform::FileExists(sBackup))
+			{
+				// Never promote .tmp: a process interruption can leave it only
+				// partly flushed. Restore the last published save instead.
+				cPlatform::RemoveFile(sTemporary);
+				if(!StreamRenameFile(sBackup, asDestination)) return false;
+				return StreamSyncDevice(asDestination);
+			}
+
+			cPlatform::RemoveFile(sTemporary);
+			return true;
+		}
+
+		bool StreamPrepareLoadFile(const tWString &asRequested,
+			tWString &asResolved)
+		{
+			asResolved = asRequested;
+			tWString sOriginal;
+			if(StreamOriginalFileName(asRequested, sOriginal) &&
+				(cPlatform::FileExists(sOriginal) ||
+				 cPlatform::FileExists(sOriginal + _W(".tmp"))))
+			{
+				// The save scanner deliberately sees extension-preserving
+				// backups. If it selected one during recovery, reconcile the
+				// canonical transaction rather than treating the backup as an
+				// unrelated save and leaving its large .tmp orphaned.
+				if(!StreamRecoverFile(sOriginal)) return false;
+				asResolved = sOriginal;
+				return true;
+			}
+			return StreamRecoverFile(asRequested);
+		}
+	#endif
+
+		bool StreamReplaceFile(const tWString &asTemporary,
+			const tWString &asDestination)
+		{
+		#if defined(HPL2_VITA)
+			// Vita newlib implements rename() by removing an existing target
+			// before calling sceIoRename(). Keep the prior save recoverable if
+			// that second operation fails or the application is interrupted.
+			if(!StreamSyncDevice(asTemporary)) return false;
+			const tWString sBackup = StreamBackupFileName(asDestination);
+			bool bHaveBackup = cPlatform::FileExists(sBackup);
+			if(cPlatform::FileExists(asDestination))
+			{
+				if(bHaveBackup)
+				{
+					cPlatform::RemoveFile(sBackup);
+					bHaveBackup = cPlatform::FileExists(sBackup);
+					if(bHaveBackup) return false;
+				}
+				if(!StreamRenameFile(asDestination, sBackup)) return false;
+				bHaveBackup = true;
+				if(!StreamSyncDevice(asDestination))
+				{
+					if(!cPlatform::FileExists(asDestination))
+						(void)StreamRenameFile(sBackup, asDestination);
+					(void)StreamSyncDevice(asDestination);
+					return false;
+				}
+			}
+
+			if(!StreamRenameFile(asTemporary, asDestination))
+			{
+				if(bHaveBackup && !cPlatform::FileExists(asDestination))
+				{
+					(void)StreamRenameFile(sBackup, asDestination);
+					(void)StreamSyncDevice(asDestination);
+				}
+				return false;
+			}
+			// The temporary data was fsynced before either rename. Keep the old
+			// save until the new destination entry is durable as well.
+			if(!StreamSyncDevice(asDestination)) return false;
+			if(bHaveBackup)
+			{
+				cPlatform::RemoveFile(sBackup);
+				if(cPlatform::FileExists(sBackup)) return false;
+				(void)StreamSyncDevice(asDestination);
+			}
+			return true;
+		#elif defined(_WIN32)
+			return MoveFileExW(asTemporary.c_str(), asDestination.c_str(),
+				MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+		#else
+			return rename(cString::To8Char(asTemporary).c_str(),
+				cString::To8Char(asDestination).c_str()) == 0;
+		#endif
+		}
+	}
+
     const char*	GetTabs()
 	{
 		gsTabString ="";
@@ -205,6 +485,15 @@ namespace hpl {
 
 	bool cSerializeClass::SaveToFile(iSerializable* apData, const tWString &asFile,const tString &asRoot, bool abCompressAndCrc)
 	{
+	#if defined(HPL2_VITA)
+		// TinyXML's retained save DOM can be tens of MiB for entity-dense maps,
+		// on top of both the live world and its save-data snapshot. The normal
+		// Vita save format is uncompressed XML, so write that same structure as
+		// a bounded stream instead of keeping a third complete representation.
+		if(abCompressAndCrc == false)
+			return SaveToFileStreaming(apData, asFile, asRoot);
+	#endif
+
 		SetUpData();
 
 		glTabs=0;
@@ -278,6 +567,123 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	bool cSerializeClass::SaveToFileStreaming(iSerializable* apData,
+		const tWString &asFile, const tString &asRoot)
+	{
+		SetUpData();
+		glTabs = 0;
+	#if defined(HPL2_VITA)
+		if(!StreamRecoverFile(asFile))
+		{
+			Error("Couldn't recover the previous streamed save '%s'.\n",
+				cString::To8Char(asFile).c_str());
+			return false;
+		}
+	#endif
+		const tWString sTemporaryFile = asFile + _W(".tmp");
+		cPlatform::RemoveFile(sTemporaryFile);
+
+		FILE *pFile = cPlatform::OpenFile(sTemporaryFile, _W("w+"));
+		if(pFile == NULL)
+		{
+			Error("Unable to open temporary streamed serialized file '%s' as w+! "
+				"Invalid filepointer returned!\n",
+				cString::To8Char(sTemporaryFile).c_str());
+			return false;
+		}
+
+		char buffer[8 * 1024];
+		setvbuf(pFile, buffer, _IOFBF, sizeof(buffer));
+
+		bool bRet = false;
+		try
+		{
+			TiXmlElement rootElement(asRoot.c_str());
+			bRet = StreamWriteElementStart(pFile, rootElement, 0) &&
+				SaveToStreamElement(apData, "", pFile, false, 1) &&
+				StreamWriteElementEnd(pFile, asRoot.c_str(), 0) &&
+				ferror(pFile) == 0;
+		}
+		catch(const std::bad_alloc&)
+		{
+			bRet = false;
+		}
+		catch(...)
+		{
+			bRet = false;
+		}
+
+		if(bRet && !StreamFlushFile(pFile)) bRet = false;
+		if(fclose(pFile) != 0) bRet = false;
+		if(bRet)
+		{
+			try
+			{
+				bRet = StreamReplaceFile(sTemporaryFile, asFile);
+			}
+			catch(...)
+			{
+				bRet = false;
+			}
+		}
+		if(!bRet)
+		{
+			cPlatform::RemoveFile(sTemporaryFile);
+			Error("Couldn't stream serialized data; the temporary file was removed.\n");
+		}
+		return bRet;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cSerializeClass::SaveToStreamElement(iSerializable* apData,
+		const tString &asName, FILE *apFile, bool abIsPointer, int alDepth)
+	{
+		SetUpData();
+		if(apData == NULL) return true;
+
+		TiXmlElement classElement(abIsPointer ? "class_ptr" : "class");
+		classElement.SetAttribute("type",
+			apData->Serialize_GetTopClass().c_str());
+		classElement.SetAttribute("name", asName.c_str());
+		if(StreamWriteElementStart(apFile, classElement, alDepth) == false)
+			return false;
+
+		if(gbLog)
+			Log("---Streaming class '%s' Begin---\n",
+				apData->Serialize_GetTopClass().c_str());
+
+		cSerializeMemberFieldIterator classIt = GetMemberFieldIterator(apData);
+		while(classIt.HasNext())
+		{
+			cSerializeMemberField *pField = classIt.GetNext();
+			bool bFieldSaved = true;
+			switch(pField->mMainType)
+			{
+			case eSerializeMainType_Variable:
+				bFieldSaved = SaveStreamVariable(apFile, alDepth + 1,
+					pField, apData);
+				break;
+			case eSerializeMainType_Array:
+				bFieldSaved = SaveStreamArray(apFile, alDepth + 1,
+					pField, apData);
+				break;
+			case eSerializeMainType_Container:
+				bFieldSaved = SaveStreamContainer(apFile, alDepth + 1,
+					pField, apData);
+				break;
+			}
+			if(bFieldSaved == false) return false;
+		}
+
+		if(gbLog)
+			Log("---Done streaming class '%s' ---\n",
+				apData->Serialize_GetTopClass().c_str());
+		return StreamWriteElementEnd(apFile,
+			abIsPointer ? "class_ptr" : "class", alDepth);
+	}
+
+	//-----------------------------------------------------------------------
 
 	void cSerializeClass::SaveToElement(iSerializable* apData,const tString &asName, TiXmlElement *apParent,
 										bool abIsPointer)
@@ -343,90 +749,146 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	bool cSerializeClass::ResolveLoadFile(const tWString &asFile,
+		tWString &asResolvedFile, bool abCompressedAndCrc)
+	{
+		asResolvedFile = asFile;
+	#if defined(HPL2_VITA)
+		if(!abCompressedAndCrc)
+			return StreamPrepareLoadFile(asFile, asResolvedFile);
+	#else
+		(void)abCompressedAndCrc;
+	#endif
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
 	bool cSerializeClass::LoadFromFile(iSerializable* apData, const tWString &asFile, bool abCompressedAndCrc)
 	{
-		SetUpData();
-
-		glTabs=0;
-
-		//Load document
-		TiXmlDocument* pXmlDoc = hplNew( TiXmlDocument,() );
-
-		///////////////////////////////
-		//Normal Load
-		if(abCompressedAndCrc==false)
+		if(apData == NULL) return false;
+		try
 		{
-			#ifdef WIN32
-				FILE *pFile = _wfopen(asFile.c_str(),_W("rb"));
+			SetUpData();
+			tWString sLoadFile;
+			if(!ResolveLoadFile(asFile, sLoadFile, abCompressedAndCrc))
+			{
+				Error("Couldn't recover the previous streamed save '%s'.\n",
+					cString::To8Char(asFile).c_str());
+				return false;
+			}
+			glTabs=0;
+			// Keep the document scoped so an allocation failure in TinyXML or
+			// reflected materialization cannot leak the partial DOM.
+			TiXmlDocument xmlDoc;
+
+			///////////////////////////////
+			//Normal Load
+			if(abCompressedAndCrc==false)
+			{
+			#if defined(HPL2_VITA)
+				char vXmlInputError[256];
+				const bool bXmlLoaded = LoadTinyXmlFileFromKernelScratch(
+					xmlDoc, sLoadFile,
+					TinyXmlInputPolicy::kMaximumSaveXmlFileBytes,
+					vXmlInputError, sizeof(vXmlInputError));
+				if(!bXmlLoaded)
+				{
+					Error("Couldn't load saved class file '%s': %s.\n",
+						cString::To8Char(sLoadFile).c_str(), vXmlInputError);
+					return false;
+				}
 			#else
-				FILE *pFile = fopen(cString::To8Char(asFile).c_str(),"rb");
+			#ifdef WIN32
+				FILE *pFile = _wfopen(sLoadFile.c_str(),_W("rb"));
+			#else
+				FILE *pFile = fopen(cString::To8Char(sLoadFile).c_str(),"rb");
 			#endif
 
-			if(pFile==NULL)
+				if(pFile==NULL)
+				{
+					Error("Unable to open serialized file '%s' as rb! Invalid filepointer returned!\n", cString::To8Char(sLoadFile).c_str());
+					return false;
+				}
+				cFileGuard fileGuard(pFile);
+				const bool bXmlLoaded = xmlDoc.LoadFile(fileGuard.Get());
+				if(bXmlLoaded==false)
+				{
+					Error("Couldn't load saved class file '%s' from %s!\n",
+						cString::To8Char(sLoadFile).c_str(),
+						xmlDoc.ErrorDesc());
+					return false;
+				}
+				fileGuard.Close();
+			#endif
+			}
+			///////////////////////////////
+			//Compressed Load
+			else
 			{
-				Error("Unable to open serialized file '%s' as rb! Invalid filepointer returned!\n", cString::To8Char(asFile).c_str());
+				////////////////////////////////
+				// Get compressed data
+				cBinaryBuffer compBuffer;
+				if(compBuffer.Load(sLoadFile)==false)
+				{
+					Error("Unable to open serialized file '%s'!\n", cString::To8Char(sLoadFile).c_str());
+					return false;
+				}
+
+				////////////////////////////////
+				// Check CRC
+				if(compBuffer.CheckInternalCRC(kSavedDataCRCKey)==false)
+				{
+					Error("CRC check for serialized file '%s' failed!\n", cString::To8Char(sLoadFile).c_str());
+					return false;
+				}
+
+				////////////////////////////////
+				// Uncompress data
+				cBinaryBuffer textBuffer;
+				if(textBuffer.DecompressAndAddFromBuffer(&compBuffer, false)==false)
+				{
+					Error("Unable to decompress serialized data '%s'!\n", cString::To8Char(sLoadFile).c_str());
+					return false;
+				}
+
+				////////////////////
+				//Load xml
+				xmlDoc.Parse(textBuffer.GetDataPointer());
+			}
+
+			//Get root
+			TiXmlElement* pRootElem = xmlDoc.RootElement();
+			if(pRootElem == NULL)
+			{
+				Error("Serialized file '%s' has no XML root element!\n",
+					cString::To8Char(sLoadFile).c_str());
 				return false;
 			}
-			if(pXmlDoc->LoadFile(pFile)==false)
+
+			//Get first, there should only be ONE class at the root.
+			TiXmlElement* pClassElem = pRootElem->FirstChildElement("class");
+			if(pClassElem == NULL)
 			{
-				Error("Couldn't load saved class file '%s' from %s!\n",
-										cString::To8Char(asFile).c_str(),
-										pXmlDoc->ErrorDesc());
-				if(pFile) fclose(pFile);
-				hplDelete(pXmlDoc);
+				Error("Serialized file '%s' has no root class element!\n",
+					cString::To8Char(sLoadFile).c_str());
 				return false;
 			}
-			if(pFile) fclose(pFile);
+
+			LoadFromElement(apData,pClassElem);
+			xmlDoc.Clear();
+			return true;
 		}
-		///////////////////////////////
-		//Compressed Load
-		else
+		catch(const std::bad_alloc&)
 		{
-			////////////////////////////////
-			// Get compressed data
-			cBinaryBuffer compBuffer;
-			if(compBuffer.Load(asFile)==false)
-			{
-				hplDelete(pXmlDoc);	
-				Error("Unable to open serialized file '%s'!\n", cString::To8Char(asFile).c_str());
-				return false;
-			}
-
-			////////////////////////////////
-			// Check CRC
-			if(compBuffer.CheckInternalCRC(kSavedDataCRCKey)==false)
-			{
-				hplDelete(pXmlDoc);	
-				Error("CRC check for serialized file '%s' failed!\n", cString::To8Char(asFile).c_str());
-				return false;
-			}
-
-			////////////////////////////////
-			// Uncompress data
-			cBinaryBuffer textBuffer;
-			if(textBuffer.DecompressAndAddFromBuffer(&compBuffer, false)==false)
-			{
-				hplDelete(pXmlDoc);
-				Error("Unable to decompress serialized data '%s'!\n", cString::To8Char(asFile).c_str());
-				return false;
-			}
-
-			////////////////////
-			//Load xml
-			pXmlDoc->Parse(textBuffer.GetDataPointer());
+			Error("Out of memory while loading serialized data.\n");
+			return false;
 		}
-
-
-		//Get root
-		TiXmlElement* pRootElem = pXmlDoc->RootElement();
-
-		//Get first, there should only be ONE class at the root.
-		TiXmlElement* pClassElem = pRootElem->FirstChildElement("class");
-
-		LoadFromElement(apData,pClassElem);
-
-		hplDelete(pXmlDoc);
-		return true;
+		catch(...)
+		{
+			Error("Unexpected failure while loading serialized data.\n");
+			return false;
+		}
 	}
 
 	//-----------------------------------------------------------------------
@@ -434,6 +896,7 @@ namespace hpl {
 	void cSerializeClass::LoadFromElement(iSerializable* apData, TiXmlElement *apElement,
 											bool abIsPointer)
 	{
+		if(apData == NULL || apElement == NULL) return;
 		SetUpData();
 
 		cSerializeSavedClass *pClass = GetClass(apData->Serialize_GetTopClass());
@@ -893,6 +1356,8 @@ namespace hpl {
 		iContainer* pCont = (iContainer*)ValuePointer(apData,apField->mlOffset);
 
 		iContainerIterator* pContIt = pCont->CreateIteratorPtr();
+		if(pContIt == NULL) return;
+		cContainerIteratorGuard iteratorGuard(pContIt);
 
 		TiXmlElement XmlArrayElem("container");
 		TiXmlElement* pArrayElem = static_cast<TiXmlElement*>(apElement->InsertEndChild(XmlArrayElem));
@@ -936,9 +1401,155 @@ namespace hpl {
 			}
 		}
 
-		hplDelete(pContIt);
 	}
 
+
+	//-----------------------------------------------------------------------
+
+	bool cSerializeClass::SaveStreamVariable(FILE *apFile, int alDepth,
+		cSerializeMemberField *apField, iSerializable *apData)
+	{
+		if(apField->mType == eSerializeType_Class)
+		{
+			void *pClassData = ValuePointer(apData, apField->mlOffset);
+			return SaveToStreamElement(static_cast<iSerializable*>(pClassData),
+				apField->msName, apFile, false, alDepth);
+		}
+		if(apField->mType == eSerializeType_ClassPointer)
+		{
+			iSerializable **pFieldData = reinterpret_cast<iSerializable**>(
+				ValuePointer(apData, apField->mlOffset));
+			return SaveToStreamElement(*pFieldData, apField->msName,
+				apFile, true, alDepth);
+		}
+
+		TiXmlElement varElement("var");
+		varElement.SetAttribute("type", static_cast<int>(apField->mType));
+		varElement.SetAttribute("name", apField->msName.c_str());
+		varElement.SetAttribute("val", ValueToString(apData,
+			apField->mlOffset, apField->mType));
+		return StreamWriteLeaf(apFile, varElement, alDepth);
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cSerializeClass::SaveStreamArray(FILE *apFile, int alDepth,
+		cSerializeMemberField *apField, iSerializable *apData)
+	{
+		void *pArrayData = ValuePointer(apData, apField->mlOffset);
+		TiXmlElement arrayElement("array");
+		arrayElement.SetAttribute("type", static_cast<int>(apField->mType));
+		arrayElement.SetAttribute("name", apField->msName.c_str());
+		arrayElement.SetAttribute("size",
+			static_cast<int>(apField->mlArraySize));
+
+		iSerializable **pClassDataPtr = NULL;
+		if(apField->mType == eSerializeType_ClassPointer)
+		{
+			pClassDataPtr = reinterpret_cast<iSerializable**>(pArrayData);
+			if(apField->mlArraySize > 0 && *pClassDataPtr != NULL)
+			{
+				arrayElement.SetAttribute("class_type",
+					(*pClassDataPtr)->Serialize_GetTopClass().c_str());
+			}
+		}
+
+		if(StreamWriteElementStart(apFile, arrayElement, alDepth) == false)
+			return false;
+
+		bool bRet = true;
+		if(apField->mType == eSerializeType_Class)
+		{
+			if(apField->mlArraySize > 0)
+			{
+				cSerializeSavedClass *pClass = GetClass(
+					static_cast<iSerializable*>(pArrayData)->Serialize_GetTopClass());
+				if(pClass == NULL) return false;
+				for(size_t i = 0; i < apField->mlArraySize && bRet; ++i)
+				{
+					bRet = SaveToStreamElement(reinterpret_cast<iSerializable*>(
+						ValuePointer(pArrayData, pClass->mlSize * i)), "",
+						apFile, false, alDepth + 1);
+				}
+			}
+		}
+		else if(apField->mType == eSerializeType_ClassPointer)
+		{
+			if(apField->mlArraySize > 0 && *pClassDataPtr == NULL)
+			{
+				Warning("Array %s is NULL!\n", apField->msName.c_str());
+			}
+			else
+			{
+				for(size_t i = 0; i < apField->mlArraySize && bRet; ++i)
+				{
+					iSerializable **pValue = reinterpret_cast<iSerializable**>(
+						ValuePointer(pArrayData, sizeof(void*) * i));
+					bRet = SaveToStreamElement(*pValue, "", apFile, true,
+						alDepth + 1);
+				}
+			}
+		}
+		else
+		{
+			for(size_t i = 0; i < apField->mlArraySize && bRet; ++i)
+			{
+				TiXmlElement varElement("var");
+				varElement.SetAttribute("val", ValueToString(pArrayData,
+					SizeOfType(apField->mType) * i, apField->mType));
+				bRet = StreamWriteLeaf(apFile, varElement, alDepth + 1);
+			}
+		}
+
+		return bRet && StreamWriteElementEnd(apFile, "array", alDepth);
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cSerializeClass::SaveStreamContainer(FILE *apFile, int alDepth,
+		cSerializeMemberField *apField, iSerializable *apData)
+	{
+		iContainer *pContainer = reinterpret_cast<iContainer*>(
+			ValuePointer(apData, apField->mlOffset));
+		iContainerIterator *pIterator = pContainer->CreateIteratorPtr();
+		if(pIterator == NULL) return false;
+		cContainerIteratorGuard iteratorGuard(pIterator);
+
+		TiXmlElement containerElement("container");
+		containerElement.SetAttribute("type", static_cast<int>(apField->mType));
+		containerElement.SetAttribute("name", apField->msName.c_str());
+		if(apField->mType == eSerializeType_Class)
+			containerElement.SetAttribute("class_type",
+				apField->msClassName.c_str());
+
+		bool bRet = StreamWriteElementStart(apFile, containerElement, alDepth);
+		while(bRet && pIterator->HasNext())
+		{
+			if(apField->mType == eSerializeType_Class)
+			{
+				iSerializable *pValue = static_cast<iSerializable*>(
+					pIterator->NextPtr());
+				bRet = SaveToStreamElement(pValue, "", apFile, false,
+					alDepth + 1);
+			}
+			else if(apField->mType == eSerializeType_ClassPointer)
+			{
+				iSerializable **pValue = reinterpret_cast<iSerializable**>(
+					pIterator->NextPtr());
+				bRet = SaveToStreamElement(*pValue, "", apFile, true,
+					alDepth + 1);
+			}
+			else
+			{
+				void *pValue = const_cast<void*>(pIterator->NextPtr());
+				TiXmlElement varElement("var");
+				varElement.SetAttribute("val",
+					ValueToString(pValue, 0, apField->mType));
+				bRet = StreamWriteLeaf(apFile, varElement, alDepth + 1);
+			}
+		}
+		return bRet && StreamWriteElementEnd(apFile, "container", alDepth);
+	}
 
 	//-----------------------------------------------------------------------
 
@@ -1085,6 +1696,12 @@ namespace hpl {
 		if(*pClassDataPtr == NULL)
 		{
 			cSerializeSavedClass* pNewClass = GetClass(sType);
+			if(pNewClass == NULL)
+			{
+				Error("Cannot deserialize unknown class pointer type '%s' for member '%s'.\n",
+					sType.c_str(), sName.c_str());
+				return;
+			}
 			*pClassDataPtr = pNewClass->mpCreateFunc();
 		}
 
@@ -1138,11 +1755,16 @@ namespace hpl {
 			if(gbLog) Log("%sClearing container and deleting elements\n",GetTabs());
 
 			iContainerIterator *pContIt = pCont->CreateIteratorPtr();
-			while(pContIt->HasNext()){
-				iSerializable *pContData = (iSerializable*)pContIt->NextPtr();
-				hplDelete(pContData);
+			if(pContIt != NULL)
+			{
+				cContainerIteratorGuard iteratorGuard(pContIt);
+				while(pContIt->HasNext())
+				{
+					iSerializable **pContData =
+						reinterpret_cast<iSerializable**>(pContIt->NextPtr());
+					if(pContData != NULL) hplDelete(*pContData);
+				}
 			}
-			hplDelete(pContIt);
             if ( pCont->Size() > 0 )
             {
 			    pCont->Clear();

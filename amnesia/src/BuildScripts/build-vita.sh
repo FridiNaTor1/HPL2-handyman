@@ -15,7 +15,7 @@ case "$vita_build_variant" in
 		vita_debug_diagnostics=OFF
 		vita_package_flavor=release
 		vita_runtime_shader_compiler=OFF
-		vita_vpk_name=Amnesia-Vita-00.50.vpk
+		vita_vpk_name=Amnesia-Vita-00.90.vpk
 		vita_cmake_source_dir="$repo_root/amnesia/src/vita"
 		vita_artifact_dir="$vita_build_dir/amnesia/game"
 		;;

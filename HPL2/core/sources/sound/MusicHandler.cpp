@@ -55,21 +55,7 @@ namespace hpl {
 
 	cMusicHandler::~cMusicHandler()
 	{
-		if(mpMainSong){
-			hplDelete(mpMainSong->mpStream);
-			hplDelete(mpMainSong);
-		}
-		
-		tMusicEntryListIt it = mlstFadingSongs.begin();
-		while(it != mlstFadingSongs.end())
-		{
-			cMusicEntry* pSong = *it;
-			hplDelete(pSong->mpStream);
-			hplDelete(pSong);
-
-			it = mlstFadingSongs.erase(it);
-			//it++;
-		}
+		ClearAll();
 
 		STLDeleteAll(mlstResumeEntries);
 	}
@@ -203,6 +189,30 @@ namespace hpl {
 			it++;
 		}
 
+		mbIsPaused = false;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cMusicHandler::ClearAll()
+	{
+		if(mpMainSong)
+		{
+			mpMainSong->mpStream->Stop();
+			hplDelete(mpMainSong->mpStream);
+			hplDelete(mpMainSong);
+			mpMainSong = NULL;
+		}
+
+		tMusicEntryListIt it = mlstFadingSongs.begin();
+		while(it != mlstFadingSongs.end())
+		{
+			cMusicEntry* pSong = *it;
+			pSong->mpStream->Stop();
+			hplDelete(pSong->mpStream);
+			hplDelete(pSong);
+			it = mlstFadingSongs.erase(it);
+		}
 		mbIsPaused = false;
 	}
 

@@ -9,15 +9,15 @@ It initializes cLowLevelGraphicsVitaGxm, first creates a fragment shader named
 _test_array_support_frag.glsl, and requires a small desktop GLSL array shader
 to be rejected by the compile admission gate before any valid compilation.
 It then obtains every textual forward vertex/fragment permutation from the
-engine catalog. All eleven source pairs are identity-checked, loaded into native
+engine catalog. All thirteen source pairs are identity-checked, loaded into native
 GXM shaders, and linked as native GXM programs before drawing begins. The
 production GXP cache is deliberately disabled in this compiler-regression
-package, so all pairs compile at runtime through the user's legally obtained
-libshacccg.suprx and the extension-free VitaShaRK build. A second unattended
-build mode enables the exact production cache path for cold/warm and
-no-compiler-module startup checks; its terminal marker records shader_cache=1.
+package, so all pairs compile through an optional, lawfully supplied local
+developer shader-compiler path. A second unattended build mode enables the
+exact production cache path for cold/warm and compiler-free startup checks; its
+terminal marker records shader_cache=1.
 After catalog creation it explicitly finalizes the compiler session just like
-production startup. The harness validates all 33 reflected
+production startup. The harness validates all 44 reflected
 sampler bindings against the renderer policy, including the non-dense
 uShadowMap/TEXUNIT4 and uCubeMap/TEXUNIT5 contracts, the cube-alpha mask shared
 with the mutually-exclusive auxiliary map on TEXUNIT3, and the bounded static
@@ -52,28 +52,34 @@ before synchronized teardown.
 Each run first truncates and removes
 ux0:data/amnesia-gxm-runtime-cg-result.txt so a crash cannot expose a stale
 success. Every orderly terminal failure rewrites it with a single RESULT FAIL
-line and the stage, code, and counts. The exact successful marker is:
+line and the stage, code, and counts. The successful-marker contract is:
 
-RESULT PASS code=0 frames=240 draws=480 offscreen_draws=240 display_draws=240 presents=240 total_frames=242 total_draws=485 total_presents=242 offscreen_copies=1 display_copies=1 probe_draws=1 probe_presents=1 active_scene_waits=1 multi_target_draws=4 multi_target_presents=1 multi_target_scenes=4 multi_target_display_scenes=2 multi_target_offscreen_scenes=2 shader_cache=0 binding_cache_null_checks=2 unsupported_shader_rejections=1 forward_variants_checked=11 forward_shaders_loaded=22 forward_programs_linked=11 forward_sampler_bindings_checked=33
+RESULT PASS code=0 frames=240 draws=480 offscreen_draws=240 display_draws=240 presents=240 total_frames=242 total_draws=485 total_presents=242 offscreen_copies=1 display_copies=1 probe_draws=1 probe_presents=1 active_scene_waits=1 multi_target_draws=4 multi_target_presents=1 multi_target_scenes=4 multi_target_display_scenes=2 multi_target_offscreen_scenes=2 shader_cache=0 binding_cache_null_checks=2 unsupported_shader_rejections=1 forward_variants_checked=13 forward_shaders_loaded=26 forward_programs_linked=13 forward_sampler_bindings_checked=44
 
 The file is flushed through sceIoSyncByFd and the ux0 device before the process
 exits, allowing an unattended host to verify the guest result without
 controller input.
 
-The package contains no libshacccg.suprx, embedded compiled/captured forward
-GXP, vitaGL, controller automation, or retail Amnesia game data. The native
-context retains only its existing redistributable clear, GUI, and bring-up
-helper GXP programs. The default package compiles every forward pair from the
-textual catalog at runtime; the cache-enabled package may instead load the
-production cache populated by an earlier cold run. The compiler module is
-located and, when explicitly supplied in ux0:data/Amnesia/libshacccg.suprx,
-installed by the same bounded VitaShaderCompilerModule path used by the
-production port.
+The expanded isolated Vita3K run compiled the new screen-effects and image-trail
+stages, passed all 13 program links and the complete reflection matrix, and
+advanced through draw/present checkpoints through stage 25. The emulator host
+faulted during teardown before the guest wrote the final result marker. This run
+therefore does not establish a clean process exit, and the harness has not been
+validated on physical Vita hardware.
+
+The package contains no proprietary shader-compiler module, embedded
+compiled/captured forward GXP, controller automation, or retail Amnesia game
+data. The native context retains only its existing redistributable clear, GUI,
+and bring-up helper GXP programs. The default package compiles every forward
+pair through the optional local developer compiler path; the cache-enabled
+package may instead load the production cache populated by an earlier lawful
+cold run. Production itself uses the fixed native GXM cache and needs no
+compiler module.
 
 Configure and build this standalone directory with the VitaSDK toolchain. Its
-own CMakeLists pins and builds VitaShaRK v.1.5 with proprietary compiler
+own CMakeLists pins the optional developer compiler bridge with proprietary
 extensions disabled. The default AMGC00001 package forces compiler coverage.
 Configure with HPL2_RUNTIME_CG_ENABLE_SHADER_CACHE=ON to build the distinct
-AMGC00002 "Amnesia GXM Cache" package. Run that package once with libshacccg
-available to populate the cache, then run it again (optionally without the
-module) to prove warm-cache startup and automatic exit.
+AMGC00002 "Amnesia GXM Cache" package. Run that package once with a lawfully
+supplied local developer compiler module to populate the cache, then run it
+again without that module to check warm-cache startup and automatic exit.

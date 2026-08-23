@@ -61,9 +61,9 @@ namespace hpl {
 		mpLogicalBlurFragmentShader = NULL;
 
 #ifdef HPL2_VITA
-		// VitaForward has no off-screen source for post effects.  Keep the type
-		// object available to game code without compiling rectangle-texture
-		// shaders that can never be rendered.
+		// VitaForward owns a bounded quarter-resolution bloom chain. Keep the
+		// legacy type object available to game code without compiling its separate
+		// rectangle-texture shader chain.
 		return;
 #endif
 

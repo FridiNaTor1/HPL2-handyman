@@ -49,7 +49,7 @@ namespace
 		cVitaForwardPostInputs inputs;
 		inputs.mlTargetWidth = 960;
 		inputs.mlTargetHeight = 544;
-		inputs.mlMaximumTextureUnits = 2;
+		inputs.mlMaximumTextureUnits = 6;
 		inputs.mbRequestedTargetIsDisplay = true;
 		cVitaForwardPostPlan plan;
 		Check(VitaForwardBuildPostPlan(inputs, plan) && plan.mbEnabled &&
@@ -57,10 +57,10 @@ namespace
 			plan.mlBloomWidth == 240 && plan.mlBloomHeight == 136,
 			"native display builds the fixed full/quarter-resolution plan");
 
-		inputs.mlMaximumTextureUnits = 1;
+		inputs.mlMaximumTextureUnits = 5;
 		Check(!VitaForwardBuildPostPlan(inputs, plan) && !plan.mbEnabled,
-			"a backend without fragment units zero and one fails closed");
-		inputs.mlMaximumTextureUnits = 2;
+			"a backend without fragment units zero through five fails closed");
+		inputs.mlMaximumTextureUnits = 6;
 		inputs.mbStandardPostChainActive = true;
 		Check(!VitaForwardBuildPostPlan(inputs, plan),
 			"the renderer-owned chain never nests in the standard post chain");
@@ -86,26 +86,40 @@ namespace
 			"bloom storage is exactly quarter resolution on both axes");
 		Check(VitaForwardPostRequiredSceneCount(false) == 6 &&
 			VitaForwardPostRequiredSceneCount(true) == 8 &&
+			VitaForwardPostRequiredSceneCount(false, true) == 7 &&
+			VitaForwardPostRequiredSceneCount(true, true) == 8 &&
 			VitaForwardPostSceneBudgetFits(false) &&
-			VitaForwardPostSceneBudgetFits(true),
-			"one shadow refresh plus four post transitions fits eight scenes");
+			VitaForwardPostSceneBudgetFits(true) &&
+			VitaForwardPostSceneBudgetFits(false, true) &&
+			VitaForwardPostSceneBudgetFits(true, true) &&
+			VitaForwardImageTrailAccumulationAllowed(false) &&
+			!VitaForwardImageTrailAccumulationAllowed(true),
+			"shadow refresh wins one frame over history accumulation and stays within eight scenes");
+		Check(VitaForwardShadowRefreshWinsTrailFrame(false) &&
+			!VitaForwardShadowRefreshWinsTrailFrame(true),
+			"continuous dynamic shadows alternate with trail accumulation instead of starving it");
 		Check(VitaForwardPresentedCaptureSceneCount() == 0 &&
 			VitaForwardPostAndPresentedCaptureSceneCount(false) == 6 &&
 			VitaForwardPostAndPresentedCaptureSceneCount(true) == 8 &&
+			VitaForwardPostAndPresentedCaptureSceneCount(false, true) == 7 &&
+			VitaForwardPostAndPresentedCaptureSceneCount(true, true) == 8 &&
 			VitaForwardPostAndPresentedCaptureBudgetFits(false) &&
-			VitaForwardPostAndPresentedCaptureBudgetFits(true),
+			VitaForwardPostAndPresentedCaptureBudgetFits(true) &&
+			VitaForwardPostAndPresentedCaptureBudgetFits(false, true),
 			"completed-display capture adds no scene even after a shadow refresh");
-		Check(kVitaForwardPostMaximumTextureUnit == 1 &&
-			kVitaForwardBloomThreshold > 0.5f &&
-			kVitaForwardBloomThreshold < 1.0f &&
-			kVitaForwardBloomIntensity > 0.0f &&
-			kVitaForwardBloomIntensity <= 0.25f,
-			"post sampling is bounded and bloom stays subtle");
+		Check(kVitaForwardPostMaximumTextureUnit == 5 &&
+			NearlyEqual(kVitaForwardMaximumRadialBlurSize, 1.0f) &&
+			NearlyEqual(kVitaForwardBloomIntensity, 1.0f),
+			"post sampling is bounded, retail radial ranges survive and bloom uses the retail unit combine scale");
 		Check(NearlyEqual(VitaForwardSceneInverseGamma(true, 2.0f), 1.0f) &&
 			NearlyEqual(VitaForwardSceneInverseGamma(false, 2.0f), 0.5f) &&
 			NearlyEqual(VitaForwardCompositeInverseGamma(2.0f), 0.5f) &&
 			NearlyEqual(VitaForwardCompositeInverseGamma(0.0f), 100.0f),
 			"scene color defers gamma exactly once while direct fallback retains it");
+		Check(NearlyEqual(VitaForwardPublishedEffectAmount(true, 0.37f),
+			0.37f) &&
+			NearlyEqual(VitaForwardPublishedEffectAmount(false, 0.37f), 0.0f),
+			"gameplay deactivation clears renderer-owned effect uniforms");
 	}
 
 	void TestRendererIntegrationSource()
@@ -126,19 +140,55 @@ namespace
 		Check(source.find("ePixelFormat_RGBA") != std::string::npos &&
 			source.find("kVitaForwardSceneWidth") != std::string::npos &&
 			source.find("kVitaForwardBloomWidth") != std::string::npos &&
-			source.find("CreateDepthStencilBuffer") != std::string::npos,
-			"renderer allocates fixed RGBA8 scene/bloom storage with scene depth");
+			source.find("CreateDepthStencilBuffer") != std::string::npos &&
+			source.find("VitaForwardImageTrailHistory") != std::string::npos &&
+			source.find("DrawImageTrailAccumulation") != std::string::npos,
+			"renderer allocates fixed RGBA8 scene/bloom/history storage with scene depth");
 		Check(source.find("CopyFrameBufferToTexure") == std::string::npos,
 			"renderer never performs a synchronous framebuffer copy");
 		Check(source.find("VitaForwardSceneInverseGamma") != std::string::npos &&
 			source.find("VitaForwardCompositeInverseGamma") != std::string::npos,
 			"renderer routes gamma through the one-transfer policy");
+		Check(source.find("kVitaForwardBloomThreshold") == std::string::npos &&
+			source.find("mlThreshold") == std::string::npos,
+			"renderer bloom downsample has no high-pass threshold state");
 		Check(source.find(
 			"afBloomIntensity > 0.0f ? mpBloomTextures[0] :") !=
 				std::string::npos &&
 			source.find("mpSceneColorTexture);") != std::string::npos,
 			"failure composite binds known-valid scene color instead of an "
 			"uninitialized bloom target");
+		Check(source.find(
+			"mpInsanityAmpMap[0] != NULL ? mpInsanityAmpMap[0] :") !=
+				std::string::npos &&
+			source.find(
+				"mpInsanityAmpMap[1] != NULL ? mpInsanityAmpMap[1] :") !=
+				std::string::npos &&
+			source.find(
+				"mpInsanityZoomMap != NULL ? mpInsanityZoomMap :") !=
+				std::string::npos &&
+			source.find(
+				"mpSepiaColorMap != NULL ? mpSepiaColorMap :") !=
+				std::string::npos,
+			"missing authored effect textures bind valid scene storage");
+		Check(source.find("PostEffectImageTrailSourceAlpha") !=
+				std::string::npos &&
+			source.find("mfImageTrailPendingFrameTime") !=
+				std::string::npos &&
+			source.find("eMaterialBlendMode_Alpha") != std::string::npos &&
+			source.find("mbImageTrailHistoryNeedsClear") != std::string::npos &&
+			source.find("mbSkipImageTrailAccumulationThisFrame") !=
+				std::string::npos &&
+			source.find(
+				"mbShadowRefreshWonPreviousImageTrailFrame") !=
+					std::string::npos &&
+			source.find("InvalidateWorldCaches") != std::string::npos &&
+			source.find("mLightSlotCache.clear();") != std::string::npos &&
+			source.find("mShadowCache.mlFrameCount = -1;") !=
+				std::string::npos &&
+			source.find("mtxCapturedShadowViewProjection") !=
+				std::string::npos,
+			"temporal recurrence clears deterministically, alpha-accumulates before display and yields one accumulation frame to a due shadow refresh");
 	}
 }
 

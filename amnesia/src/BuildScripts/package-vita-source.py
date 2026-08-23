@@ -6,8 +6,8 @@ extension-source payloads, retail game data, build directories, and unrelated
 prebuilt files. It includes the exact manifest-validated GXP cache shipped in
 the VPK, repository source, the four FetchContent trees used by the normal
 native-GXM Vita build, and the exact VitaSDK-library source trees/recipes
-supplied on the command line. Vita packages build neither vitaGL nor
-math-neon; rendering goes directly through the native GXM backend.
+supplied on the command line. Rendering goes directly through the native GXM
+backend, using only the release inputs recorded in the generated manifest.
 """
 
 from __future__ import annotations
@@ -25,8 +25,8 @@ import tempfile
 from typing import Iterable
 
 
-DEFAULT_RELEASE_STEM = "Amnesia-Vita-00.50"
-DEFAULT_RELEASE_LABEL = "Amnesia Vita 00.50"
+DEFAULT_RELEASE_STEM = "Amnesia-Vita-00.90"
+DEFAULT_RELEASE_LABEL = "Amnesia Vita 00.90"
 
 # The Vita target compiles this extracted, gitignored tree directly.  A second
 # copy also exists in the legacy dependency source bundle, but that is not a
@@ -201,10 +201,8 @@ def copy_tree(source: Path, destination: Path) -> None:
 
 
 def ignore_sdk_recipes(_directory: str, names: list[str]) -> set[str]:
-    # Keep the pinned recipe snapshot limited to dependencies that can
-    # participate in the native-GXM build/relink path.  In particular, do not
-    # carry the retired vitaGL renderer or its math-neon dependency into a
-    # release that neither builds nor links them.
+    # Keep the pinned recipe snapshot limited to dependencies that participate
+    # in the release build and relink path.
     excluded = {
         ".git",
         "SceShaccCgExt",
@@ -445,8 +443,8 @@ def write_manifest(
         status.rstrip(),
         "",
         "The source archive includes the exact validated GXP cache shipped in",
-        "the VPK, but excludes Amnesia retail data, libshacccg.suprx,",
-        "SceShaccCgExt source/archive content, .git directories, and build outputs.",
+        "the VPK, but excludes Amnesia retail data, proprietary shader-compiler",
+        "modules and extensions, .git directories, and build outputs.",
         "It also excludes the Vita-unused legacy HPL2/dependencies.zip and",
         "amnesia/src/launcher/glut32.lib prebuilt desktop dependency files.",
         "The configure-time generated/vita-shaders probe is also omitted.",

@@ -20,6 +20,17 @@
 #include "LuxBase.h"
 #include "LuxAppIcon.h"
 
+#if defined(HPL2_VITA)
+#include "LuxVitaMemoryPolicy.h"
+
+// Override Vita newlib's 128 MiB default before the runtime initializes.
+extern "C"
+{
+	unsigned int _newlib_heap_size_user =
+		LUX_VITA_NEWLIB_HEAP_SIZE_BYTES;
+}
+#endif
+
 //---------------------------------------
 #ifdef WIN32
 #define WIN32_LEAN_AND_MEAN

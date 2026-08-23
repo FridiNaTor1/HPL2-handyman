@@ -28,6 +28,7 @@
 #include <SDL_system.h>
 #endif
 #if defined(HPL2_VITA)
+#include "LuxVitaAudioPolicy.h"
 #include "LuxVitaGraphicsPolicy.h"
 #endif
 
@@ -246,6 +247,8 @@ namespace
 	{
 		const cLuxVitaGraphicsSettings settings =
 			LuxVitaFixedGraphicsSettings();
+		const cLuxVitaAudioSettings audioSettings =
+			LuxVitaFixedAudioSettings();
 
 		apConfig->SetInt("Screen", "Width", settings.mlScreenWidth);
 		apConfig->SetInt("Screen", "Height", settings.mlScreenHeight);
@@ -255,6 +258,10 @@ namespace
 		apConfig->SetBool("Screen", "AdaptiveVsync",
 			settings.mbAdaptiveVSync);
 		apConfig->SetBool("Engine", "LimitFPS", settings.mbLimitFPS);
+		apConfig->SetInt("Sound", "StreamBuffers",
+			audioSettings.mlStreamBufferCount);
+		apConfig->SetInt("Sound", "StreamBufferSize",
+			audioSettings.mlStreamBufferSize);
 
 		apConfig->SetInt("Graphics", "TextureQuality",
 			settings.mlTextureQuality);
@@ -682,6 +689,60 @@ cLuxCustomStorySettings::~cLuxCustomStorySettings()
 
 //-----------------------------------------------------------------------
 
+namespace
+{
+	bool LuxResolveCustomStoryRelativePathCase(const tWString& asRoot,
+		const tString& asRelative, bool abFinalIsFile,
+		tString& asResolvedRelative)
+	{
+		asResolvedRelative.clear();
+		tString normalized = cString::ReplaceCharTo(asRelative, "\\", "/");
+		tStringVec components;
+		tString separators = "/";
+		cString::GetStringVec(normalized, components, &separators);
+		if(components.empty()) return false;
+
+		tWString current = cString::RemoveSlashAtEndW(asRoot);
+		for(size_t i = 0; i < components.size(); ++i)
+		{
+			const bool bFile = abFinalIsFile && i + 1 == components.size();
+			const tWString requested = cString::To16Char(components[i]);
+			const tWString exact = cString::AddSlashAtEndW(current) + requested;
+			if((bFile && cPlatform::FileExists(exact)) ||
+				(!bFile && cPlatform::FolderExists(exact)))
+			{
+				current = exact;
+				if(!asResolvedRelative.empty()) asResolvedRelative += "/";
+				asResolvedRelative += components[i];
+				continue;
+			}
+
+			tWStringList entries;
+			if(bFile)
+				cPlatform::FindFilesInDir(entries, current, _W("*"));
+			else
+				cPlatform::FindFoldersInDir(entries, current, false);
+
+			const tWString wanted = cString::ToLowerCaseW(requested);
+			tWString matched;
+			for(tWStringListIt it = entries.begin(); it != entries.end(); ++it)
+			{
+				if(cString::ToLowerCaseW(*it) != wanted) continue;
+				if(!matched.empty() && matched != *it) return false;
+				matched = *it;
+			}
+			if(matched.empty()) return false;
+
+			current = cString::AddSlashAtEndW(current) + matched;
+			if(!asResolvedRelative.empty()) asResolvedRelative += "/";
+			asResolvedRelative += cString::To8Char(matched);
+		}
+		return true;
+	}
+}
+
+//-----------------------------------------------------------------------
+
 bool cLuxCustomStorySettings::CreateFromPath(const tWString& asPath)
 {
 	/////////////////////////////////////////////////////////////////
@@ -703,11 +764,26 @@ bool cLuxCustomStorySettings::CreateFromPath(const tWString& asPath)
 	{
 		msStoryRootFolder = cString::AddSlashAtEndW(asPath);
 
-		msMapsFolder = cString::To8Char(msStoryRootFolder) + pCustomStoryCfg->GetString("Main", "MapsFolder", "maps");
+		const tString sConfiguredMapsFolder =
+			pCustomStoryCfg->GetString("Main", "MapsFolder", "maps");
+		tString sResolvedMapsFolder;
+		if(!LuxResolveCustomStoryRelativePathCase(msStoryRootFolder,
+			sConfiguredMapsFolder, false, sResolvedMapsFolder))
+		{
+			sResolvedMapsFolder = sConfiguredMapsFolder;
+		}
+		msMapsFolder = cString::To8Char(msStoryRootFolder) + sResolvedMapsFolder;
 		msMapsFolder = cString::AddSlashAtEnd(msMapsFolder);
 
 		msStartMap = pCustomStoryCfg->GetString("Main", "StartMap", "");
 		msStartPos = pCustomStoryCfg->GetString("Main", "StartPos", "");
+		tString sResolvedStartMap;
+		if(!msStartMap.empty() && LuxResolveCustomStoryRelativePathCase(
+			cString::To16Char(msMapsFolder), msStartMap, true,
+			sResolvedStartMap))
+		{
+			msStartMap = sResolvedStartMap;
+		}
 
 		tWString sStartMapPath = cString::To16Char(msMapsFolder) + cString::To16Char(msStartMap);
 
@@ -965,7 +1041,7 @@ bool cLuxBase::Init(const tString &asCommandline)
 
 		//Load user config
 		if(InitUserConfig()==false) return false;
-		
+
 		//Unlock input if not in window
 		if (mpDebugHandler->GetDebugWindowActive() == false)
 		{
