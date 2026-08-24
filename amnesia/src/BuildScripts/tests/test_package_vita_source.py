@@ -39,7 +39,7 @@ class PackageVitaSourceTest(unittest.TestCase):
 
     def test_local_libpng_is_a_fetch_tree_not_an_sdk_tree(self) -> None:
         self.assertEqual(
-            "Amnesia-Vita-00.90",
+            "Amnesia-Vita-01.00",
             package_vita_source.DEFAULT_RELEASE_STEM,
         )
         self.assertNotIn(

@@ -21,6 +21,7 @@
 #include "impl/VertexBufferVitaGxm.h"
 #include "impl/VitaGxmResourcePolicy.h"
 #if !defined(HPL2_VITA_GXM_MINIMAL_TEST_RUNTIME)
+#include "impl/SDLCompat.h"
 #include "impl/SDLFontData.h"
 #endif
 
@@ -238,7 +239,8 @@ namespace hpl {
 		"cLowLevelGraphicsVitaGxm must implement the complete iLowLevelGraphics API");
 
 	cLowLevelGraphicsVitaGxm::cLowLevelGraphicsVitaGxm()
-		: mbShaderCacheEnabled(true), mbInitialized(false), mbVsync(true),
+		: mpSDLInputWindow(NULL), mbShaderCacheEnabled(true),
+		  mbInitialized(false), mbVsync(true),
 		  mbWindowGrabbed(false), mbRelativeMouse(false), mbFullscreen(true),
 		  mlMultisampling(0), mfGammaCorrection(1.0f),
 		  mGpuProgramFormat(eGpuProgramFormat_CG),
@@ -289,11 +291,24 @@ namespace hpl {
 			mShaderCompilerSession.Shutdown();
 #endif
 		}
+#if !defined(HPL2_VITA_GXM_MINIMAL_TEST_RUNTIME)
+		if(mpSDLInputWindow)
+		{
+			SDL_DestroyWindow(mpSDLInputWindow);
+			mpSDLInputWindow = NULL;
+		}
+#endif
 		mbInitialized = false;
+	}
+
+	void cLowLevelGraphicsVitaGxm::InvalidateNativeForwardState()
+	{
+		mNativeForwardStateCache.Invalidate();
 	}
 
 	void cLowLevelGraphicsVitaGxm::ResetCachedState()
 	{
+		InvalidateNativeForwardState();
 		mvClearColor[0] = 0.0f;
 		mvClearColor[1] = 0.0f;
 		mvClearColor[2] = 0.0f;
@@ -351,6 +366,7 @@ namespace hpl {
 		(void)abFullscreen;
 		(void)alMultisampling;
 		(void)avWindowPos;
+		InvalidateNativeForwardState();
 
 		msWindowCaption = asWindowCaption;
 		(void)aGpuProgramFormat;
@@ -361,6 +377,26 @@ namespace hpl {
 		mvFrameBufferSize = mvScreenSize;
 		mbFullscreen = true;
 		mlMultisampling = 0;
+
+#if !defined(HPL2_VITA_GXM_MINIMAL_TEST_RUNTIME)
+		// VITA_PumpEvents deliberately skips touch, keyboard, and mouse polling
+		// until the SDL Vita video backend has a window. The previous graphics
+		// backend created one as part of display setup; native GXM presents
+		// directly, so retain a non-rendering SDL window solely as the event
+		// target. No SDL surface or graphics context is requested.
+		if(mpSDLInputWindow == NULL)
+		{
+			mpSDLInputWindow = SDL_CreateWindow(msWindowCaption.c_str(),
+				SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+				mvScreenSize.x, mvScreenSize.y, SDL_WINDOW_SHOWN);
+			if(mpSDLInputWindow == NULL)
+			{
+				Error("Unable to create the Vita SDL input window: %s\n",
+					SDL_GetError());
+				return false;
+			}
+		}
+#endif
 
 		if(mGxmContext.IsInitialized())
 		{
@@ -661,6 +697,8 @@ namespace hpl {
 			mvFrameBufferPos = cVector2l(0);
 			mvFrameBufferSize = mvScreenSize;
 		}
+		// sceGxmBeginScene establishes a fresh native state domain.
+		InvalidateNativeForwardState();
 		if(mGxmContext.BeginFrame()) return true;
 		ReportContextFailure("BeginFrame");
 		return false;
@@ -674,6 +712,8 @@ namespace hpl {
 			eClearFrameBufferFlag_Depth |
 			eClearFrameBufferFlag_Stencil;
 		if((aFlags & recognizedFlags) == 0 || !EnsureFrameActive()) return;
+		// Native clear helpers install their own programs and raster state.
+		InvalidateNativeForwardState();
 		const cVector2l targetSize = mpCurrentFrameBuffer != NULL
 			? mpCurrentFrameBuffer->GetSize() : mvScreenSize;
 		int clearLeft = 0;
@@ -741,6 +781,8 @@ namespace hpl {
 		if(!mGxmContext.IsInitialized()) return;
 		if(mGxmContext.IsFrameActive())
 		{
+			// Synchronization submits and restarts the active native scene.
+			InvalidateNativeForwardState();
 			if(!mGxmContext.SynchronizeActiveScene())
 				ReportContextFailure("SynchronizeActiveScene");
 			return;
@@ -750,6 +792,8 @@ namespace hpl {
 
 	void cLowLevelGraphicsVitaGxm::SwapBuffers()
 	{
+		// Presentation ends the active scene even if target restoration fails.
+		InvalidateNativeForwardState();
 		if(!EnsureFrameActive()) return;
 		// Keep the low-level binding cache and the context's active surface in
 		// lockstep. EndFrame has a final fail-safe display restore, but ordinary
@@ -815,6 +859,8 @@ namespace hpl {
 			return;
 		}
 		if(!EnsureFrameActive()) return;
+		// The transfer submits and restarts the active native scene.
+		InvalidateNativeForwardState();
 		if(!mGxmContext.CopyActiveColorSurfaceToTexture(*pNativeTexture,
 			static_cast<unsigned int>(mvFrameBufferPos.x + avPos.x),
 			static_cast<unsigned int>(mvFrameBufferPos.y + avPos.y),
@@ -862,6 +908,7 @@ namespace hpl {
 				"CopyPresentedFrameBufferToTexture out-of-bounds rectangle");
 			return false;
 		}
+		InvalidateNativeForwardState();
 		if(!mGxmContext.CopyPresentedColorSurfaceToTexture(*pNativeTexture,
 			static_cast<unsigned int>(avPos.x),
 			static_cast<unsigned int>(avPos.y),
@@ -941,6 +988,8 @@ namespace hpl {
 			return;
 		}
 		if(!EnsureFrameActive()) return;
+		// Every render-target switch ends one GXM scene and begins another.
+		InvalidateNativeForwardState();
 		bool switched = false;
 		if(pNativeFrameBuffer != NULL)
 		{
@@ -1336,6 +1385,63 @@ namespace hpl {
 			mvFrameBufferSize.y <= 0)
 			return false;
 
+		cVitaGxmForwardRasterStateKey rasterState;
+		rasterState.mbDepthTestActive = mbDepthTestActive;
+		rasterState.mbDepthWriteActive =
+			mbDepthTestActive && mbDepthWriteActive;
+		rasterState.mlDepthTestFunc = mbDepthTestActive
+			? static_cast<int32_t>(mDepthTestFunc) : 0;
+		rasterState.mbCullActive = mbCullActive;
+		rasterState.mlCullMode = mbCullActive
+			? static_cast<int32_t>(mCullMode) : 0;
+		rasterState.mbPolygonOffsetActive = mbPolygonOffsetActive;
+		rasterState.mlPolygonOffsetBias = mbPolygonOffsetActive
+			? static_cast<int32_t>(mfPolygonOffsetBias) : 0;
+		rasterState.mlPolygonOffsetSlopeScaleBias = mbPolygonOffsetActive
+			? static_cast<int32_t>(mfPolygonOffsetSlopeScaleBias) : 0;
+		rasterState.mbStencilActive = mbStencilActive;
+		if(mbStencilActive)
+		{
+			rasterState.mlStencilWriteMask = mlStencilWriteMask;
+			rasterState.mFrontStencil.mlFunc =
+				static_cast<int32_t>(mFrontStencil.mFunc);
+			rasterState.mFrontStencil.mlRef = mFrontStencil.mlRef;
+			rasterState.mFrontStencil.mlReadMask = mFrontStencil.mlReadMask;
+			rasterState.mFrontStencil.mlFailOp =
+				static_cast<int32_t>(mFrontStencil.mFailOp);
+			rasterState.mFrontStencil.mlDepthFailOp =
+				static_cast<int32_t>(mFrontStencil.mDepthFailOp);
+			rasterState.mFrontStencil.mlDepthPassOp =
+				static_cast<int32_t>(mFrontStencil.mDepthPassOp);
+			rasterState.mBackStencil.mlFunc =
+				static_cast<int32_t>(mBackStencil.mFunc);
+			rasterState.mBackStencil.mlRef = mBackStencil.mlRef;
+			rasterState.mBackStencil.mlReadMask = mBackStencil.mlReadMask;
+			rasterState.mBackStencil.mlFailOp =
+				static_cast<int32_t>(mBackStencil.mFailOp);
+			rasterState.mBackStencil.mlDepthFailOp =
+				static_cast<int32_t>(mBackStencil.mDepthFailOp);
+			rasterState.mBackStencil.mlDepthPassOp =
+				static_cast<int32_t>(mBackStencil.mDepthPassOp);
+		}
+		rasterState.mlViewportX = mvFrameBufferPos.x;
+		rasterState.mlViewportY = mvFrameBufferPos.y;
+		rasterState.mlViewportWidth = mvFrameBufferSize.x;
+		rasterState.mlViewportHeight = mvFrameBufferSize.y;
+		rasterState.mbScissorActive = mbScissorActive;
+		if(mbScissorActive)
+		{
+			rasterState.mlScissorX = mvScissorPos.x;
+			rasterState.mlScissorY = mvScissorPos.y;
+			rasterState.mlScissorWidth = mvScissorSize.x;
+			rasterState.mlScissorHeight = mvScissorSize.y;
+		}
+		if(!mNativeForwardStateCache.NeedsRasterStateApply(rasterState))
+			return true;
+		// A rejected conversion can occur after earlier native setters. Do not let
+		// that partial attempt masquerade as the last successfully applied state.
+		mNativeForwardStateCache.InvalidateRasterState();
+
 		SceGxmDepthFunc depthFunc = SCE_GXM_DEPTH_FUNC_ALWAYS;
 		if(mbDepthTestActive && !ToGxmDepthFunc(mDepthTestFunc, depthFunc))
 		{
@@ -1456,6 +1562,7 @@ namespace hpl {
 					static_cast<unsigned int>(bottom - 1));
 			}
 		}
+		mNativeForwardStateCache.CommitRasterState(rasterState);
 		return true;
 	}
 
@@ -1644,8 +1751,17 @@ namespace hpl {
 
 		SceGxmContext *pContext = mGxmContext.GetNativeContext();
 		if(pContext == NULL) return false;
-		sceGxmSetVertexProgram(pContext, pProgram->GetVertexProgram());
-		sceGxmSetFragmentProgram(pContext, pFragmentProgram);
+		SceGxmVertexProgram *pVertexProgram = pProgram->GetVertexProgram();
+		if(mNativeForwardStateCache.NeedsVertexProgramBind(pVertexProgram))
+		{
+			sceGxmSetVertexProgram(pContext, pVertexProgram);
+			mNativeForwardStateCache.CommitVertexProgram(pVertexProgram);
+		}
+		if(mNativeForwardStateCache.NeedsFragmentProgramBind(pFragmentProgram))
+		{
+			sceGxmSetFragmentProgram(pContext, pFragmentProgram);
+			mNativeForwardStateCache.CommitFragmentProgram(pFragmentProgram);
+		}
 		if(!ApplyForwardPipelineState() ||
 			!UploadForwardMatrices(*pProgram) ||
 			!pProgram->PrepareUniformBuffers(pContext) ||
@@ -1892,6 +2008,8 @@ namespace hpl {
 		if(pContext == NULL || mvFrameBufferSize.x <= 0 ||
 			mvFrameBufferSize.y <= 0)
 			return false;
+		// GUI helpers own their native programs, stencil, viewport, and clip state.
+		InvalidateNativeForwardState();
 		const float viewportWidth =
 			static_cast<float>(mvFrameBufferSize.x);
 		const float viewportHeight =
@@ -2299,12 +2417,18 @@ namespace hpl {
 
 	cVitaGxmContext& cLowLevelGraphicsVitaGxm::GetGxmContextForPreview()
 	{
+		// A mutable context escape can issue native draws outside this owner.
+		InvalidateNativeForwardState();
 		return mGxmContext;
 	}
 
 	const cVitaGxmContext&
 	cLowLevelGraphicsVitaGxm::GetGxmContextForPreview() const
 	{
+		// cVitaGxmContext's const native accessor still exposes the opaque GXM
+		// context handle, so conservatively treat both preview escapes alike.
+		const_cast<cLowLevelGraphicsVitaGxm*>(this)->
+			InvalidateNativeForwardState();
 		return mGxmContext;
 	}
 

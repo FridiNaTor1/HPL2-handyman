@@ -1,6 +1,6 @@
 # Building and relinking the PS Vita port
 
-This document covers Vita 0.9 / Release `00.90` (`AMNE00001`), optional
+This document covers Vita 1.0 / Release `01.00` (`AMNE00001`), optional
 diagnostic builds, reproducible source packaging, and relinking the statically
 linked LGPL components.
 
@@ -53,7 +53,7 @@ developer diagnostics disabled, selects the native GXM renderer, validates the
 complete bundled shader catalog, and produces:
 
 ```text
-build/vita/amnesia/game/Amnesia-Vita-00.90.vpk
+build/vita/amnesia/game/Amnesia-Vita-01.00.vpk
 ```
 
 The release configuration fails if any of the 26 required GXP stages is
@@ -97,23 +97,21 @@ testing the Release on physical hardware.
 
 ## Renderer and validation status
 
-Release enables `HPL2_VITA_FORWARD_SPOT_SHADOWS` and
-`HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS`. Maintainers can disable either option
-in a separate profiling build to measure their cost on physical hardware. The
-bounded renderer selects at most four stable local lights per object and
-supports one 256x256 spotlight shadow, projected spotlight gobos,
-lighting-aware alpha decals, and the game's common light-fall curves. Its
-screen-effect path provides tuned quarter-resolution bloom, persistent image
-trails, gameplay distortion, five-tap radial blur, sepia, and one final gamma
-pass. Map-load and save-path fixes plus lower resource churn and peak memory
-use improve large maps and demanding Custom Stories. Unsupported desktop paths
+Release uses the fixed physical-hardware policy: a 360x204 3D scene resolved to
+960x544, one stable local light per object, reduced-size textures, and the
+diffuse/emissive material path. Spotlight shadows, projected gobos, cubemap
+reflections, normal/specular sampling, and bloom are disabled. Lighting-aware
+alpha decals, authored light falloff, persistent image trails, gameplay
+distortion, five-tap radial blur, sepia, and final gamma remain available.
+Map-load and save-path fixes plus lower resource churn and peak memory use
+improve large maps and demanding Custom Stories. Unsupported desktop paths
 retain conservative Vita fallbacks.
 
 Automated map-load and save probes pass all 33 campaign maps and all 18 tested
 map-entry targets in the demanding Simulacrum 1.1 Custom Story. This is not
-complete-playthrough coverage. Physical Vita and PS TV performance, input,
-suspend/resume, and long-session stability still require validation before
-1.0.
+complete-playthrough coverage. Physical Vita testing reaches gameplay, but PS
+TV coverage, suspend/resume, long-session stability, and performance across
+every level still need broader validation.
 
 ## Reproducible sources and relinking
 
@@ -155,7 +153,7 @@ python3 amnesia/src/BuildScripts/package-vita-source.py \
   --sdk-source-root /path/to/exact-sdk-library-sources \
   --sdk-recipes-root /path/to/vitasdk-packages-at-recorded-commit \
   --source-artifacts-dir /path/to/verified-upstream-archives \
-  --vpk /path/to/Amnesia-Vita-00.90.vpk \
+  --vpk /path/to/Amnesia-Vita-01.00.vpk \
   --elf /path/to/unstripped/Amnesia \
   --output-dir /path/to/empty-release-directory
 ```

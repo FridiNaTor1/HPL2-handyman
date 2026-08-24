@@ -8,7 +8,7 @@ separate directory on the memory card.
 
 - App name: `Amnesia: The Dark Descent`
 - Title ID: `AMNE00001`
-- Package version: `00.90`
+- Package version: `01.00`
 - LiveArea icon source: `sce_sys/icon0.png` (128x128, opaque PNG)
 
 The VPK contains the engine, metadata, license/source notices, and its complete
@@ -60,7 +60,7 @@ available as an optional preflight check.
 ## Copying retail data
 
 No staging or conversion step is required. Install
-`Amnesia-Vita-00.90.vpk`, create `ux0:data/Amnesia/game`, and use VitaShell USB
+`Amnesia-Vita-01.00.vpk`, create `ux0:data/Amnesia/game`, and use VitaShell USB
 or FTP to transfer either:
 
 - the contents of the Steam `Amnesia The Dark Descent` directory directly into
@@ -100,9 +100,10 @@ runtime buffer are rejected rather than copied.
 
 The Vita uses one hardware-tuned policy, reapplied at every launch so copied
 desktop settings cannot enable incompatible paths. The Graphics tab exposes
-only Gamma. Resolution is fixed at 960x544, V-sync and the 60 FPS ceiling are
-enabled, and texture quality/filtering use the port's memory-aware values.
-These are compile-time/runtime policy choices rather than player presets.
+only Gamma. The 3D scene renders at 360x204, while menus, text, touch
+coordinates, and final output remain 960x544. The policy uses one direct light,
+reduced-size textures, the diffuse/emissive material path, V-sync, and a 60 FPS
+ceiling. These are port defaults rather than player presets.
 
 Renderer features, automated coverage, and remaining physical-hardware
 validation are summarized in

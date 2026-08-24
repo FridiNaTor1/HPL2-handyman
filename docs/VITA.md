@@ -1,48 +1,22 @@
 # PS Vita and PS TV
 
-Vita 0.9 (`00.90`) runs at the Vita's native 960x544 resolution on handheld
-systems and PS TV. It uses a purpose-built, low-level GXM forward renderer;
-touch and motion controls are enabled only on hardware that provides them, and
-PS TV has a complete controller layout. The Release VPK bundles every shader it
-needs and requires no external compiler or graphics module.
+Vita 1.0 uses a native, low-level GXM renderer and ships with every shader it
+needs. No external shader compiler or graphics module is required. The port
+runs on PS Vita and PS TV under title ID `AMNE00001`.
 
-Automated Vita3K map-load and save probes pass all 33 campaign maps and all 18
-tested map-entry targets in the demanding Simulacrum 1.1 Custom Story. These
-checks catch startup, map-construction, and save-path failures; they are not
-complete playthroughs. Physical Vita and PS TV performance, input,
-suspend/resume, and long-session stability still need validation before 1.0.
-Emulator frame rate is not a measure of physical-hardware performance.
+The VPK contains only the engine. You must provide a legally owned copy of
+*Amnesia: The Dark Descent*; only the Steam release has been tested.
 
-## Renderer status
+## Install and run
 
-The Vita renderer currently provides:
-
-- up to four stable local lights per object;
-- one bounded 256x256 spotlight shadow;
-- projected spotlight gobos and the game's common light-falloff curves;
-- normal, specular, emissive, fog, and lighting-aware alpha/decal paths;
-- tuned quarter-resolution bloom and one final gamma pass;
-- gameplay distortion, persistent image trails, five-tap radial blur, and the
-  authored sepia lookup; and
-- map-load and save-path crash fixes plus lower resource churn and peak memory
-  use in large maps and demanding Custom Stories.
-
-The hardware-tuned policy is reapplied at launch. Resolution, texture policy,
-filtering, shadows, and post-processing are not exposed as player presets;
-Gamma remains adjustable. This is a bounded forward path designed for Vita's
-hardware limits, so unsupported desktop effects use conservative fallbacks.
-
-## Install the game
-
-The VPK contains the engine but no copyrighted retail assets. You need a legal
-copy of *Amnesia: The Dark Descent*; only the Steam version has been tested.
-
-1. Install `Amnesia-Vita-00.90.vpk` with VitaShell.
+1. Install `Amnesia-Vita-01.00.vpk` with VitaShell.
 2. Create `ux0:data/Amnesia/game/`.
-3. Use VitaShell USB or FTP to copy either the contents of the Steam game
-   directory into `game`, or copy the complete directory itself.
+3. Copy the Steam `Amnesia The Dark Descent` folder into `game` with VitaShell
+   USB or FTP. You may instead copy that folder's contents directly into
+   `game`.
+4. Launch **Amnesia: The Dark Descent** from LiveArea.
 
-Both layouts are accepted:
+The game accepts either layout:
 
 ```text
 ux0:data/Amnesia/game/resources.cfg
@@ -54,45 +28,62 @@ ux0:data/Amnesia/game/Amnesia The Dark Descent/resources.cfg
 ux0:data/Amnesia/game/Amnesia The Dark Descent/config/main_init.cfg
 ```
 
-On first launch the game locates exactly one complete retail root and
-normalizes its internal data-root selection. It does not rewrite the retail
-files. Startup stops with an error if duplicate complete copies are present
-rather than choosing one silently. No conversion or Python staging step is
-required.
+Do not keep both layouts at once. The game validates the selected Steam data
+on first launch without modifying it. No conversion or staging script is
+needed.
 
-Save data, settings, logs, and user-installed custom stories live below:
+Saves and settings are stored in `ux0:data/Amnesia/Main/`. To install a Custom
+Story, extract it on a computer and copy its complete directory to:
 
 ```text
-ux0:data/Amnesia/
-├── game/
-├── Main/
-├── local_resources/custom_stories/
-└── debug/
+ux0:data/Amnesia/local_resources/custom_stories/<Story Name>/
 ```
 
-Custom Story archives are not opened on Vita. Extract a story on a computer
-and copy its directory to
-`ux0:data/Amnesia/local_resources/custom_stories/<Story Name>/`.
+The Vita port does not import ZIP or TAR archives itself.
 
-See
-[README-data-layout.md](../amnesia/src/game/platform/vita/README-data-layout.md)
-for the full layout, optional desktop validation, controls, PS TV behavior,
-and crash-report files.
+## Graphics and performance
 
-## Bundled shaders
+Vita 1.0 uses one fixed hardware configuration. The 3D scene renders at
+360x204 and is presented with menus, text, and the HUD at 960x544. It uses one
+direct light per object, reduced-size textures, and a diffuse/emissive material
+path. Bloom, projected gobos, cubemap reflections, and spotlight shadows are
+disabled. Gamma remains adjustable.
 
-Release validates its bundled 13-program, 26-stage shader catalog. An optional
-validated writable cache may override individual entries; a missing or corrupt
-override falls back to the packaged copy. If neither copy validates, startup
-reports a package-integrity error. Normal play needs no external module.
+This configuration was the faster profile during testing: feedback from one
+physical Vita reported roughly 30 FPS where the previous default produced
+about 15 FPS. Performance varies by level and Custom Story, and a locked frame
+rate is not guaranteed. Vita3K is useful for compatibility testing but cannot
+accurately predict Vita performance or emulate the console's CPU/GPU clocks.
+
+## Controls
+
+- Left stick: move; right stick: look.
+- Cross: jump/accept; Circle: crouch/cancel.
+- Square: attack or throw; Triangle: lantern.
+- L: run or previous page; R: use/pick up.
+- Start: pause; Select: inventory.
+- D-pad left/right: recent text and quest log.
+- D-pad up/down: move a held object farther away or closer.
+- Hold R and move the right stick to manipulate interactive objects. Hold R
+  briefly before using the right stick to rotate a grabbed object.
+
+Front touch works in menus and inventory, and can open the Journal notification
+during play. Rear touch leans left or right; Input Options can use motion tilt
+instead. PS TV is detected automatically and uses its controller-only mapping,
+with touch and motion disabled. See
+[the data-layout reference](../amnesia/src/game/platform/vita/README-data-layout.md)
+for the full PS TV mapping.
 
 ## Build a Release VPK
 
-The exact host and VitaSDK dependencies, verified toolchain revisions, offline
-rebuild procedure, diagnostic variants, relink instructions, and release-set
-creation are in
-[BUILDING-VITA.md](../amnesia/src/game/platform/vita/BUILDING-VITA.md). With
-those prerequisites installed, run from the source root:
+The host needs CMake 3.16 or newer, Ninja, Python 3, a POSIX shell, `unzip`, and
+VitaSDK. Install these VitaSDK packages:
+
+```sh
+vdpm install sdl2 openal-soft libtheora libogg libvorbis zlib libjpeg-turbo
+```
+
+Then run from the repository root:
 
 ```sh
 export VITASDK=/absolute/path/to/vitasdk
@@ -101,26 +92,33 @@ export PATH="$VITASDK/bin:$PATH"
 test -d HPL2/dependencies/OALWrapper || \
   unzip -qo HPL2/dependencies.zip -d HPL2
 
-./amnesia/src/BuildScripts/build-vita.sh
+amnesia/src/BuildScripts/build-vita.sh
 ```
 
-Release is the default and creates:
+The release package is written to:
 
 ```text
-build/vita/amnesia/game/Amnesia-Vita-00.90.vpk
+build/vita/amnesia/game/Amnesia-Vita-01.00.vpk
 ```
 
-The first configure needs network access unless the matching Corresponding
-Source archive supplies the pinned `third-party/` sources.
+The first build needs network access for pinned source dependencies unless the
+matching Corresponding Source package supplies `third-party/`. Reproducible
+source packaging, diagnostic variants, exact toolchain revisions, and relinking
+instructions are in
+[BUILDING-VITA.md](../amnesia/src/game/platform/vita/BUILDING-VITA.md).
 
-## Vita3K troubleshooting
+## Troubleshooting
 
-Some Vita3K revisions have an early-frame Vulkan staging-buffer bug that can
-produce striped, black, or purple textures during the game's initial upload
-burst. This is an emulator-backend issue, not a guest texture-layout problem
-or expected physical-Vita behavior. Use a Vita3K revision containing the
-staging-ring fix; OpenGL is the safe workaround on older builds.
+- If retail data is rejected, make sure exactly one accepted layout exists and
+  filename capitalization matches the Steam installation.
+- Purple, striped, or black textures during Vita3K's initial upload burst can
+  indicate an old Vita3K Vulkan staging bug. Update Vita3K or try its OpenGL
+  renderer. This is not expected on physical hardware.
+- For a game problem, copy `ux0:data/Amnesia/debug/hpl.log` before launching
+  again. Include the level, reproduction steps, hardware or Vita3K revision,
+  and any matching `ux0:data/*.psp2dmp` crash dump in the report.
 
-Report remaining port issues with the game version, hardware or Vita3K
-revision, renderer selection, reproduction steps, and the contents of
-`ux0:data/Amnesia/debug/`.
+All campaign maps and demanding Custom Story map-entry tests have passed
+automated loading checks, and physical hardware reaches gameplay. Full
+playthrough, suspend/resume, long-session, and broad PS TV testing remain
+limited; issue reports and contributions are welcome.

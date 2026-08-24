@@ -22,6 +22,7 @@
 
 #include "system/SystemTypes.h"
 #include "engine/EngineTypes.h"
+#include "engine/EngineRenderFramePolicy.h"
 
 namespace hpl {
 
@@ -152,6 +153,13 @@ namespace hpl {
 		void SetLimitFPS(bool abX){ mbLimitFPS = abX;}
 		bool GetLimitFPS(){ return mbLimitFPS;}
 
+		/**
+		 * Applies an additional render-rate ceiling. Zero disables
+		 * this ceiling; game logic and input retain their configured update rate.
+		 */
+		void SetMaxRenderFPS(int alMaxRenderFPS);
+		int GetMaxRenderFPS(){ return mlMaxRenderFPS;}
+
 		void SetWaitIfAppOutOfFocus(bool abX){ mbWaitIfAppOutOfFocus =abX;}
 		bool GetWaitIfAppOutOfFocus(){ return mbWaitIfAppOutOfFocus;}
 
@@ -209,6 +217,8 @@ namespace hpl {
 		iTimer *mpFrameTimer;
 		
 		bool mbLimitFPS;
+		int mlMaxRenderFPS;
+		cEngineRenderFramePolicy mRenderFramePolicy;
 
 		tScriptVarMap m_mapLocalVars;
 		tScriptVarMap m_mapGlobalVars;

@@ -28,6 +28,7 @@
 #include <SDL_system.h>
 #endif
 #if defined(HPL2_VITA)
+#include "graphics/RendererVitaForward.h"
 #include "LuxVitaAudioPolicy.h"
 #include "LuxVitaGraphicsPolicy.h"
 #endif
@@ -258,6 +259,7 @@ namespace
 		apConfig->SetBool("Screen", "AdaptiveVsync",
 			settings.mbAdaptiveVSync);
 		apConfig->SetBool("Engine", "LimitFPS", settings.mbLimitFPS);
+		apConfig->SetInt("Engine", "MaxRenderFPS", settings.mlMaxRenderFPS);
 		apConfig->SetInt("Sound", "StreamBuffers",
 			audioSettings.mlStreamBufferCount);
 		apConfig->SetInt("Sound", "StreamBufferSize",
@@ -1663,10 +1665,9 @@ bool cLuxBase::InitMainConfig()
 #endif
 
 #if defined(HPL2_VITA)
-	// Vita has one audited hardware configuration. Reapply it on every launch so
-	// copied desktop settings and profiles from older previews cannot select an
-	// unsupported mode or silently enable expensive renderer paths. Gamma is not
-	// part of this policy and remains user-configurable.
+	// Keep every unsafe individual switch fixed. Real-device testing selected the
+	// 360x204, one-light policy; stale profile keys from earlier builds are ignored
+	// so imported or existing configs cannot restore the slower settings.
 	int lVitaVisualDefaultsVersion = mpMainConfig->GetInt(
 		"Graphics", "VitaVisualDefaultsVersion", 0);
 	const bool bMigratedVitaPolicy =
@@ -1675,10 +1676,14 @@ bool cLuxBase::InitMainConfig()
 	lVitaVisualDefaultsVersion = LuxVitaVisualDefaultsVersion();
 	mpMainConfig->SetInt("Graphics", "VitaVisualDefaultsVersion",
 		lVitaVisualDefaultsVersion);
-	Log(" Vita graphics policy: %s%s (version %d, 960x544, V-sync, "
-		"60 FPS ceiling).\n", LuxVitaGraphicsPolicyName(),
-		bMigratedVitaPolicy ? " [profile migrated]" : "",
-		lVitaVisualDefaultsVersion);
+	const hpl::cVitaForwardPerformanceSettings vitaRendererSettings =
+		hpl::VitaForwardPerformanceSettings();
+	Log(" Vita graphics policy: %s%s (version %d, %dx%d internal, "
+		"960x544 output, V-sync, %d FPS cap).\n", LuxVitaGraphicsPolicyName(),
+		bMigratedVitaPolicy ? " [settings migrated]" : "",
+		lVitaVisualDefaultsVersion, vitaRendererSettings.mlSceneWidth,
+		vitaRendererSettings.mlSceneHeight,
+		vitaRendererSettings.mlTargetRenderFPS);
 #endif
 
 	//Load some basic variables
@@ -1982,6 +1987,9 @@ bool cLuxBase::InitEngine()
 	mpEngine->GetGraphics()->GetLowLevel()->SetGammaCorrection(fGamma);
 	
 	mpEngine->SetLimitFPS(mpMainConfig->GetBool("Engine","LimitFPS", false));
+#if defined(HPL2_VITA)
+	mpEngine->SetMaxRenderFPS(mpMainConfig->GetInt("Engine", "MaxRenderFPS", 30));
+#endif
 	mpEngine->SetWaitIfAppOutOfFocus(mpMainConfig->GetBool("Engine","SleepWhenOutOfFocus", true));
 
 	cMaterialManager* pMatMgr = mpEngine->GetResources()->GetMaterialManager();

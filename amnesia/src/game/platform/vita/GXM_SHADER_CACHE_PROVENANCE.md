@@ -9,22 +9,33 @@ through the project's pinned optional developer shader-compiler path on an
 isolated Vita3K data root. The appended
 `VitaForwardSceneEffectsComposite` and `VitaForwardImageTrailAccum` vertex and
 fragment stages were generated the same day by isolated Debug Preview and
-standalone cache-harness runs. On 2026-08-23, the six lit/decal-capable fragment
-programs were regenerated from their exact updated sources after adding the
-deferred-compatible decal alpha cutoff. Five bloom and scene-composite fragment
-programs were then regenerated after matching the retail blur and luminance
-combine. The operator locally supplied a lawfully obtained shader-compiler
-module for those cold-generation runs. The module, its bytes, and proprietary
-compiler extensions are not included in this repository, the cache, the source
-archive, or the VPK. Production uses only the fixed native GXM cache and needs
-no shader-compiler module.
+standalone cache-harness runs. Five bloom and scene-composite fragment programs
+were regenerated on 2026-08-23 after matching the retail blur and luminance
+combine. A later dynamic alpha-cutoff experiment changed all six ordinary
+forward fragment programs, but deterministic post-intro testing showed that it
+could discard world geometry. Those six entries were therefore restored
+byte-for-byte to their validated 2026-08-22 versions; decal lighting and the
+other renderer improvements remain independent of that shader experiment. On
+2026-08-24, the five opaque lit fragment stages were regenerated from their
+exact sources after adding the uniform active-light limit used by the Vita
+performance policy. The scene composite, scene-effects composite, and image-
+trail fragment stages were regenerated in the same refresh after removing the
+inactive bloom samples and arithmetic from the no-bloom Vita policy. The
+translucent stage did not change in that refresh. A subsequent 2026-08-24
+refresh regenerated all six ordinary forward fragment stages and the sky-box
+fragment stage so the default gamma path can skip an exponent-one `pow` while
+adjusted gamma retains the nonlinear correction. The operator locally supplied
+a lawfully obtained shader-compiler module for the cold-generation runs. The
+module, its bytes, and proprietary compiler extensions are not included in
+this repository, the cache, the source archive, or the VPK. Production uses
+only the fixed native GXM cache and needs no shader-compiler module.
 
 The entries are bound to the source identities in
 `HPL2/core/sources/impl/VitaGxmForwardShaderSources.cpp`. The complete sorted
 entry manifest is `gxm-shader-cache-v1/MANIFEST.sha256`; its SHA-256 is:
 
 ```text
-9528dfe22abd2e0dc87a7017c2ae978b098b42bddf98f91fec350f2c49b92349
+7e6202fafb6d2f8cc6ec68bf125ab70c19e8778c53736fad999892a402423b2b
 ```
 
 Release configuration and packaging run
@@ -57,6 +68,25 @@ stage 25 in isolated Vita3K paths. The emulator host faulted during teardown
 before the guest wrote its final result marker, so this is not claimed as a clean
 harness exit. The strict 13-program/26-stage host validator accepts the combined
 catalog.
+
+The 2026-08-24 performance refresh used a fresh isolated Vita3K root and the
+persistent-cache form of the same exact-catalog harness. The run was passive
+and bounded, with no virtual input. Each of the eight changed fragments was
+compiled and stored, and the harness continued beyond catalog materialization.
+Because it advances only after the current program has linked, had its sampler
+contract checked, and torn down, this also exercised those gates for all eight
+changed programs. The run was terminated after cache materialization rather
+than treated as a clean full-harness exit. The strict validator accepts the
+resulting exact 26-stage catalog. A following compiler-absent warm run made no
+cache writes and reported no compiler or shader-cache miss before progressing
+beyond catalog setup.
+
+The gamma-fast-path refresh used another fresh isolated Vita3K root. Exactly
+the seven changed scene fragments were compiled and stored during a passive,
+bounded exact-catalog run, which continued beyond catalog materialization. A
+following compiler-absent warm run again progressed beyond catalog setup,
+reported no compiler or shader-cache miss, and left every cache byte and
+timestamp unchanged. Neither run used virtual input.
 
 The expanded catalog has also been exercised in a compiler-free, bundled-cache
 Simulacrum launch with the writable cache absent. Corrupt-writable recovery has

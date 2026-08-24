@@ -17,6 +17,7 @@
 #include "graphics/GPUProgram.h"
 #include "impl/VitaGxmForwardProgramPolicy.h"
 #include "impl/VitaGxmPipelineKey.h"
+#include "impl/VitaGxmUniformBufferPolicy.h"
 
 #include <psp2/gxm.h>
 
@@ -138,9 +139,7 @@ namespace hpl
 			tString msName;
 			eVitaGxmForwardStage mStage;
 			eVitaGxmForwardValueShape mShape;
-			const SceGxmProgramParameter *mpParameter;
-			uint32_t mlValueCount;
-			float mvValues[16];
+			cVitaGxmPackedUniformLayout mPackedLayout;
 		};
 
 		struct cParameterSlot
@@ -193,6 +192,8 @@ namespace hpl
 		std::vector<cParameterSlot> mvParameters;
 		std::vector<cSamplerBinding> mvSamplerBindings;
 		std::vector<cFragmentVariant> mvFragmentVariants;
+		std::vector<float> mvVertexDefaultUniformBuffer;
+		std::vector<float> mvFragmentDefaultUniformBuffer;
 
 		static cGpuProgramVitaGxm *mpCurrentProgram;
 

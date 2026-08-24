@@ -668,7 +668,6 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 	}
 
 #if defined(HPL2_VITA)
-	// Gamma is the only player-owned graphics value on Vita.
 	mpSGamma->SetFocusNavigation(eUIArrow_Up, mpBOK);
 	mpSGamma->SetFocusNavigation(eUIArrow_Down, mpBOK);
 #elif defined(__ANDROID__)
@@ -1081,7 +1080,8 @@ void cLuxMainMenu_Options::SetAndroidGraphicsPresetWidgets(int alPreset)
 #if defined(HPL2_VITA)
 void cLuxMainMenu_Options::SetVitaFixedGraphicsWidgets()
 {
-	const cLuxVitaGraphicsSettings settings = LuxVitaFixedGraphicsSettings();
+	const cLuxVitaGraphicsSettings settings =
+		LuxVitaFixedGraphicsSettings();
 	mpChBFullScreen->SetChecked(settings.mbFullscreen, false);
 	mpChBVSync->SetChecked(settings.mbVSync, false);
 	mpChBLimitFPS->SetChecked(settings.mbLimitFPS, false);
@@ -1565,8 +1565,7 @@ void cLuxMainMenu_Options::SetInputValues(cResourceVarsObject& aObj)
 		SetGammaLabelString(fGamma);
 #if defined(HPL2_VITA)
 		UpdateVitaGammaPreview(GetGamma());
-		// The Vita renderer owns a fixed, bounded post path. Keep hidden backing
-		// widgets honest even when loading an older desktop profile.
+		// Keep every hidden backing widget synchronized with the fixed policy.
 		SetVitaFixedGraphicsWidgets();
 #endif
 	}
@@ -1786,9 +1785,12 @@ void cLuxMainMenu_Options::ApplyChanges()
 //		pCfgHdr->mbAdaptiveVSync = mpChBAdaptiveVSync->IsChecked();
 		pGfx->GetLowLevel()->SetVsyncActive(pCfgHdr->mbVSync, pCfgHdr->mbAdaptiveVSync);
 #if defined(HPL2_VITA)
-		gpBase->mpEngine->SetLimitFPS(vitaSettings.mbLimitFPS);
+		// The fixed renderer policy owns both quality and pacing. Keep its hidden
+		// configuration values synchronized when the user applies Gamma.
 		gpBase->mpMainConfig->SetBool("Engine", "LimitFPS",
 			vitaSettings.mbLimitFPS);
+		gpBase->mpMainConfig->SetInt("Engine", "MaxRenderFPS",
+			vitaSettings.mlMaxRenderFPS);
 #else
 		gpBase->mpEngine->SetLimitFPS(mpChBLimitFPS->IsChecked());
 #endif

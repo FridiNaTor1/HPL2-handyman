@@ -17,8 +17,11 @@
 #include "graphics/LowLevelGraphics.h"
 #include "impl/GpuShaderVitaGxm.h"
 #include "impl/VitaGxmContext.h"
+#include "impl/VitaGxmPipelineKey.h"
 
 #include <vector>
+
+struct SDL_Window;
 
 namespace hpl {
 
@@ -262,12 +265,17 @@ namespace hpl {
 		void ReportNativeFailure(const char* apOperation, int alResult) const;
 		void ReportUnsupported(const char* apOperation) const;
 		bool IsValidMatrixType(eMatrix aMtxType) const;
+		void InvalidateNativeForwardState();
 		void ResetCachedState();
 
 		cVitaGxmContext mGxmContext;
+		cVitaGxmForwardDrawStateCache mNativeForwardStateCache;
 #if defined(HPL2_VITA_RUNTIME_SHADER_COMPILER)
 		cVitaGxmShaderCompilerSession mShaderCompilerSession;
 #endif
+		// SDL's Vita backend only pumps touch, keyboard, and mouse events while
+		// it owns a window. GXM owns presentation; this window owns input only.
+		SDL_Window* mpSDLInputWindow;
 		bool mbShaderCacheEnabled;
 		cVitaGxmTexture2D mFallbackTexture;
 		bool mbInitialized;

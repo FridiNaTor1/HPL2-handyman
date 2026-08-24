@@ -12,6 +12,7 @@
 #ifndef HPL_VITA_GXM_PIPELINE_KEY_H
 #define HPL_VITA_GXM_PIPELINE_KEY_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 namespace hpl {
@@ -141,6 +142,190 @@ namespace hpl {
 				mlAlphaDestinationFactor ==
 					aOther.mlAlphaDestinationFactor;
 		}
+	};
+
+	/**
+	 * Complete native raster-state identity emitted by the engine-facing forward
+	 * path.  The values deliberately use backend-neutral integer storage so this
+	 * policy can be tested on a host without VitaSDK headers.
+	 */
+	struct cVitaGxmForwardStencilStateKey
+	{
+		cVitaGxmForwardStencilStateKey()
+			: mlFunc(0), mlRef(0), mlReadMask(0), mlFailOp(0),
+			  mlDepthFailOp(0), mlDepthPassOp(0)
+		{
+		}
+
+		int32_t mlFunc;
+		int32_t mlRef;
+		uint32_t mlReadMask;
+		int32_t mlFailOp;
+		int32_t mlDepthFailOp;
+		int32_t mlDepthPassOp;
+
+		bool operator==(const cVitaGxmForwardStencilStateKey& aOther) const
+		{
+			return mlFunc == aOther.mlFunc &&
+				mlRef == aOther.mlRef &&
+				mlReadMask == aOther.mlReadMask &&
+				mlFailOp == aOther.mlFailOp &&
+				mlDepthFailOp == aOther.mlDepthFailOp &&
+				mlDepthPassOp == aOther.mlDepthPassOp;
+		}
+	};
+
+	struct cVitaGxmForwardRasterStateKey
+	{
+		cVitaGxmForwardRasterStateKey()
+			: mbDepthTestActive(false), mbDepthWriteActive(false),
+			  mlDepthTestFunc(0), mbCullActive(false), mlCullMode(0),
+			  mbPolygonOffsetActive(false), mlPolygonOffsetBias(0),
+			  mlPolygonOffsetSlopeScaleBias(0), mbStencilActive(false),
+			  mlStencilWriteMask(0), mlViewportX(0), mlViewportY(0),
+			  mlViewportWidth(0), mlViewportHeight(0),
+			  mbScissorActive(false), mlScissorX(0), mlScissorY(0),
+			  mlScissorWidth(0), mlScissorHeight(0)
+		{
+		}
+
+		bool mbDepthTestActive;
+		bool mbDepthWriteActive;
+		int32_t mlDepthTestFunc;
+		bool mbCullActive;
+		int32_t mlCullMode;
+		bool mbPolygonOffsetActive;
+		int32_t mlPolygonOffsetBias;
+		int32_t mlPolygonOffsetSlopeScaleBias;
+		bool mbStencilActive;
+		uint32_t mlStencilWriteMask;
+		cVitaGxmForwardStencilStateKey mFrontStencil;
+		cVitaGxmForwardStencilStateKey mBackStencil;
+		int32_t mlViewportX;
+		int32_t mlViewportY;
+		int32_t mlViewportWidth;
+		int32_t mlViewportHeight;
+		bool mbScissorActive;
+		int32_t mlScissorX;
+		int32_t mlScissorY;
+		int32_t mlScissorWidth;
+		int32_t mlScissorHeight;
+
+		bool operator==(const cVitaGxmForwardRasterStateKey& aOther) const
+		{
+			return mbDepthTestActive == aOther.mbDepthTestActive &&
+				mbDepthWriteActive == aOther.mbDepthWriteActive &&
+				mlDepthTestFunc == aOther.mlDepthTestFunc &&
+				mbCullActive == aOther.mbCullActive &&
+				mlCullMode == aOther.mlCullMode &&
+				mbPolygonOffsetActive == aOther.mbPolygonOffsetActive &&
+				mlPolygonOffsetBias == aOther.mlPolygonOffsetBias &&
+				mlPolygonOffsetSlopeScaleBias ==
+					aOther.mlPolygonOffsetSlopeScaleBias &&
+				mbStencilActive == aOther.mbStencilActive &&
+				mlStencilWriteMask == aOther.mlStencilWriteMask &&
+				mFrontStencil == aOther.mFrontStencil &&
+				mBackStencil == aOther.mBackStencil &&
+				mlViewportX == aOther.mlViewportX &&
+				mlViewportY == aOther.mlViewportY &&
+				mlViewportWidth == aOther.mlViewportWidth &&
+				mlViewportHeight == aOther.mlViewportHeight &&
+				mbScissorActive == aOther.mbScissorActive &&
+				mlScissorX == aOther.mlScissorX &&
+				mlScissorY == aOther.mlScissorY &&
+				mlScissorWidth == aOther.mlScissorWidth &&
+				mlScissorHeight == aOther.mlScissorHeight;
+		}
+	};
+
+	/**
+	 * Transactional cache for the native state owned by the forward draw path.
+	 * A probe never mutates the cache: callers commit only after issuing the
+	 * matching GXM command, and invalidate at every native scene or helper-draw
+	 * boundary.
+	 */
+	class cVitaGxmForwardDrawStateCache
+	{
+	public:
+		cVitaGxmForwardDrawStateCache()
+			: mbRasterStateValid(false), mbVertexProgramValid(false),
+			  mbFragmentProgramValid(false), mpVertexProgram(NULL),
+			  mpFragmentProgram(NULL)
+		{
+		}
+
+		bool NeedsRasterStateApply(
+			const cVitaGxmForwardRasterStateKey& aState) const
+		{
+			return !mbRasterStateValid || !(mRasterState == aState);
+		}
+
+		void CommitRasterState(
+			const cVitaGxmForwardRasterStateKey& aState)
+		{
+			mRasterState = aState;
+			mbRasterStateValid = true;
+		}
+
+		void InvalidateRasterState()
+		{
+			mbRasterStateValid = false;
+		}
+
+		bool NeedsVertexProgramBind(const void* apProgram) const
+		{
+			return apProgram == NULL || !mbVertexProgramValid ||
+				mpVertexProgram != apProgram;
+		}
+
+		bool NeedsFragmentProgramBind(const void* apProgram) const
+		{
+			return apProgram == NULL || !mbFragmentProgramValid ||
+				mpFragmentProgram != apProgram;
+		}
+
+		bool CommitVertexProgram(const void* apProgram)
+		{
+			if(apProgram == NULL)
+			{
+				mbVertexProgramValid = false;
+				mpVertexProgram = NULL;
+				return false;
+			}
+			mpVertexProgram = apProgram;
+			mbVertexProgramValid = true;
+			return true;
+		}
+
+		bool CommitFragmentProgram(const void* apProgram)
+		{
+			if(apProgram == NULL)
+			{
+				mbFragmentProgramValid = false;
+				mpFragmentProgram = NULL;
+				return false;
+			}
+			mpFragmentProgram = apProgram;
+			mbFragmentProgramValid = true;
+			return true;
+		}
+
+		void Invalidate()
+		{
+			mbRasterStateValid = false;
+			mbVertexProgramValid = false;
+			mbFragmentProgramValid = false;
+			mpVertexProgram = NULL;
+			mpFragmentProgram = NULL;
+		}
+
+	private:
+		bool mbRasterStateValid;
+		bool mbVertexProgramValid;
+		bool mbFragmentProgramValid;
+		cVitaGxmForwardRasterStateKey mRasterState;
+		const void* mpVertexProgram;
+		const void* mpFragmentProgram;
 	};
 }
 

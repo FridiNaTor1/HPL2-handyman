@@ -6,19 +6,23 @@
 #ifndef LUX_VITA_GRAPHICS_POLICY_H
 #define LUX_VITA_GRAPHICS_POLICY_H
 
+#include "graphics/VitaForwardPerformancePolicy.h"
+
 #include <cmath>
 
 #ifndef HPL2_VITA_TEXTURE_QUALITY_OVERRIDE
-#define HPL2_VITA_TEXTURE_QUALITY_OVERRIDE 1
+#define HPL2_VITA_TEXTURE_QUALITY_OVERRIDE -1
 #endif
 
-static_assert(HPL2_VITA_TEXTURE_QUALITY_OVERRIDE >= 0 &&
-	HPL2_VITA_TEXTURE_QUALITY_OVERRIDE <= 1,
-	"the Vita texture-quality diagnostic override must be 0 or 1");
+static_assert(HPL2_VITA_TEXTURE_QUALITY_OVERRIDE >= -1 &&
+	HPL2_VITA_TEXTURE_QUALITY_OVERRIDE <= 2,
+	"the Vita texture-quality diagnostic override must be -1, 0, 1 or 2");
 
 inline int LuxVitaTextureQualityOverride()
 {
-	return HPL2_VITA_TEXTURE_QUALITY_OVERRIDE;
+	if(HPL2_VITA_TEXTURE_QUALITY_OVERRIDE >= 0)
+		return HPL2_VITA_TEXTURE_QUALITY_OVERRIDE;
+	return 2;
 }
 
 // Keep this policy independent of engine and VitaSDK headers.  The values are
@@ -28,10 +32,10 @@ struct cLuxVitaGraphicsSettings
 	cLuxVitaGraphicsSettings()
 		: mlScreenWidth(960), mlScreenHeight(544), mlDisplay(0),
 		mbFullscreen(true), mbVSync(true), mbAdaptiveVSync(false),
-		mbLimitFPS(true),
-		mlTextureQuality(LuxVitaTextureQualityOverride()), mlTextureFilter(1),
-		mfTextureAnisotropy(2.0f), mbShadowsActive(true),
-		mlShadowQuality(0), mlShadowResolution(1),
+		mbLimitFPS(true), mlMaxRenderFPS(60),
+		mlTextureQuality(LuxVitaTextureQualityOverride()),
+		mlTextureFilter(1), mfTextureAnisotropy(1.0f),
+		mbShadowsActive(false), mlShadowQuality(0), mlShadowResolution(0),
 		mbWorldReflection(false), mbRefraction(false),
 		mbParallaxEnabled(false), mlParallaxQuality(0),
 		mbEdgeSmooth(false), mbSSAOActive(false), mlSSAOSamples(4),
@@ -45,6 +49,12 @@ struct cLuxVitaGraphicsSettings
 		mfDynamicResolutionMaximumScale(1.0f),
 		mfDynamicResolutionTargetFPS(60.0f)
 	{
+		const hpl::cVitaForwardPerformanceSettings rendererSettings =
+			hpl::VitaForwardPerformanceSettings();
+		mlMaxRenderFPS = rendererSettings.mlTargetRenderFPS;
+		mfDynamicResolutionTargetFPS =
+			static_cast<float>(rendererSettings.mlTargetRenderFPS);
+		mbShadowsActive = rendererSettings.mbSpotShadows;
 	}
 
 	int mlScreenWidth;
@@ -54,8 +64,9 @@ struct cLuxVitaGraphicsSettings
 	bool mbVSync;
 	bool mbAdaptiveVSync;
 	bool mbLimitFPS;
+	int mlMaxRenderFPS;
 
-	int mlTextureQuality; // 0 full resolution, 1 half resolution.
+	int mlTextureQuality; // 0 full, 1 half, 2 quarter resolution.
 	int mlTextureFilter; // 0 nearest, 1 bilinear, 2 trilinear.
 	float mfTextureAnisotropy;
 
@@ -92,11 +103,12 @@ struct cLuxVitaGraphicsSettings
 
 inline int LuxVitaVisualDefaultsVersion()
 {
-	// Version 5 pairs bounded forward shadows with the renderer-owned native
-	// scene-color/bloom/gamma path. The standard deferred post chain remains off.
-	// The policy is reapplied at every Vita launch; this marker remains useful
-	// when identifying profiles written by older builds.
-	return 5;
+	// Version 6 moves 3D resolution, native bloom and material cost into the GXM
+	// renderer policy.
+	// The fixed policy is reapplied at every Vita launch, so legacy selectable
+	// profile values cannot restore a configuration that performed poorly on
+	// measured hardware.
+	return 6;
 }
 
 inline bool LuxVitaShouldApplyVisualDefaults(int alPersistedVersion)
@@ -106,7 +118,7 @@ inline bool LuxVitaShouldApplyVisualDefaults(int alPersistedVersion)
 
 inline const char* LuxVitaGraphicsPolicyName()
 {
-	return "Fixed";
+	return "Fixed hardware policy";
 }
 
 inline bool LuxVitaExposeGraphicsQualityControls()

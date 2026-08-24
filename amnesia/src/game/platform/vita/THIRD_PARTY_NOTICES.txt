@@ -1,4 +1,4 @@
-Amnesia: The Dark Descent - PS Vita 00.90
+Amnesia: The Dark Descent - PS Vita 01.00
 Third-party software notices
 
 This file identifies components linked into the normal Vita package and

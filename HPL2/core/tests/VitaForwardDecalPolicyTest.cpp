@@ -114,8 +114,6 @@ namespace
 			!VitaForwardDecalCanShareLightingBatch(
 				eVitaForwardDecalBlendBehavior_Invalid),
 			"source-contributing decals keep independent lighting bounds");
-		Check(VitaForwardDecalAlphaCutoff() == 0.01f,
-			"forward decals match the deferred 0.01 alpha cutoff");
 		Check(VitaForwardStaticSubMeshCanShareBatch(false, false) &&
 			!VitaForwardStaticSubMeshCanShareBatch(true, false) &&
 			!VitaForwardStaticSubMeshCanShareBatch(false, true) &&
@@ -129,8 +127,6 @@ namespace
 		const eVitaGxmForwardProgram litPrograms[] = {
 			eVitaGxmForwardProgram_Solid,
 			eVitaGxmForwardProgram_SolidShadow,
-			eVitaGxmForwardProgram_SolidCube,
-			eVitaGxmForwardProgram_SolidShadowCube,
 			eVitaGxmForwardProgram_SolidShadowGobo
 		};
 		std::string source;
@@ -143,12 +139,12 @@ namespace
 				"every lit decal permutation exposes its fragment shader");
 			if(view.mpSource == NULL) continue;
 			const std::string litSource(view.mpSource, view.mlSourceSize);
-			Check(litSource.find("uniform float uAlphaLimit;") !=
+			Check(litSource.find("uniform float uAlphaLimit;") ==
 					std::string::npos &&
 				litSource.find(
-					"if(diffuseSample.a<uAlphaLimit)discard;") !=
+					"if(diffuseSample.a<uAlphaLimit)discard;") ==
 						std::string::npos,
-				"every lit decal permutation applies the shader alpha cutoff");
+				"lit decals cannot add the regressing dynamic cutoff to ordinary geometry programs");
 			if(litPrograms[i] == eVitaGxmForwardProgram_Solid)
 				source = litSource;
 		}
@@ -173,9 +169,9 @@ namespace
 		{
 			const std::string transSource(transView.mpSource,
 				transView.mlSourceSize);
-			Check(transSource.find("uniform float uAlphaLimit;") !=
+			Check(transSource.find("uniform float uAlphaLimit;") ==
 					std::string::npos &&
-				transSource.find("if(color.a<uAlphaLimit)discard;") !=
+				transSource.find("if(color.a<uAlphaLimit)discard;") ==
 					std::string::npos &&
 				transSource.find("if(uFogEnabled>0.5)") != std::string::npos &&
 				transSource.find(
@@ -183,7 +179,7 @@ namespace
 						std::string::npos &&
 				transSource.find(
 					"vec3(0.5),(1.0-finalAlpha));") != std::string::npos,
-				"multiplicative decals apply the alpha cutoff and fade through fog to their neutral blend values");
+				"multiplicative decals avoid the regressing dynamic cutoff and fade through fog to their neutral blend values");
 		}
 	}
 
@@ -211,11 +207,9 @@ namespace
 				std::string::npos &&
 			source.substr(begin, end - begin).find(
 				"eVitaForwardDecalBlendBehavior_Add") != std::string::npos &&
-			source.substr(begin, end - begin).find(
-				"SetFloat(pVars->mlAlphaLimit") != std::string::npos &&
-			source.substr(begin, end - begin).find(
-				"VitaForwardDecalAlphaCutoff()") != std::string::npos,
-			"lit decals share bounded lights, blend-correct fog and the desktop alpha cutoff");
+			source.substr(begin, end - begin).find("mlAlphaLimit") ==
+				std::string::npos,
+			"lit decals share bounded lights and blend-correct fog without mutating ordinary shader cutoff state");
 
 		const std::string::size_type decalsBegin = end;
 		const std::string::size_type decalsEnd =
@@ -234,14 +228,11 @@ namespace
 			legacyProgram != std::string::npos &&
 			legacyDraw != std::string::npos && legacyProgram < legacyDraw,
 			"a lit decal cannot leak its program into a following multiply decal");
-		Check(decalLoop.find("SetFloat(mTransVars.mlAlphaLimit") !=
-				std::string::npos &&
-			decalLoop.find("VitaForwardDecalAlphaCutoff()") !=
-				std::string::npos &&
+		Check(decalLoop.find("mlAlphaLimit") == std::string::npos &&
 			decalLoop.find("SetupTransFog();") != std::string::npos &&
 			decalLoop.find("SetFloat(mTransVars.mlFogEnabled, 0.0f)") ==
 				std::string::npos,
-			"multiplicative decals retain blend-aware fog and the desktop alpha cutoff");
+			"multiplicative decals retain blend-aware fog without reintroducing the dynamic cutoff");
 
 		const std::string worldLoader = ReadWorldLoaderSource();
 		const std::string::size_type createStaticObject =

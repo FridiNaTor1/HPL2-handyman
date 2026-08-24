@@ -56,46 +56,51 @@ int main()
 		return 1;
 	}
 
-	if(!Expect(LuxVitaTextureQualityOverride() == 1,
-		"the production Vita texture-quality default must remain half-resolution"))
+	if(!Expect(LuxVitaTextureQualityOverride() == 2,
+		"the production Vita texture-quality policy must use quarter-resolution textures"))
 	{
 		return 1;
 	}
-	if(!Expect(LuxVitaVisualDefaultsVersion() == 5 &&
+	if(!Expect(LuxVitaVisualDefaultsVersion() == 6 &&
 		LuxVitaShouldApplyVisualDefaults(0) &&
 		LuxVitaShouldApplyVisualDefaults(-1) &&
 		LuxVitaShouldApplyVisualDefaults(1) &&
 		LuxVitaShouldApplyVisualDefaults(2) &&
 		LuxVitaShouldApplyVisualDefaults(3) &&
 		LuxVitaShouldApplyVisualDefaults(4) &&
-		!LuxVitaShouldApplyVisualDefaults(5),
-		"Vita fixed-policy profiles must carry the current version")) return 1;
-	if(!Expect(std::string(LuxVitaGraphicsPolicyName()) == "Fixed",
-		"the Vita visual policy must not advertise a user preset")) return 1;
+		LuxVitaShouldApplyVisualDefaults(5) &&
+		!LuxVitaShouldApplyVisualDefaults(6),
+		"the fixed Vita hardware policy must carry the current visual version")) return 1;
+	if(!Expect(std::string(LuxVitaGraphicsPolicyName()) ==
+			"Fixed hardware policy",
+		"the Vita visual policy must advertise one measured hardware policy"))
+		return 1;
 	if(!Expect(!LuxVitaExposeGraphicsQualityControls() &&
 		!LuxVitaExposeVSyncControl() &&
 		!LuxVitaExposeFrameLimitControl() &&
 		LuxVitaExposeGammaControl(),
-		"Vita options must expose Gamma but no hardware-tuned controls")) return 1;
+		"Vita graphics options must expose Gamma only")) return 1;
 
 	const cLuxVitaGraphicsSettings settings =
 		LuxVitaFixedGraphicsSettings();
 	if(!Expect(settings.mlScreenWidth == 960 &&
 		settings.mlScreenHeight == 544 && settings.mlDisplay == 0 &&
 		settings.mbFullscreen && settings.mbVSync &&
-		!settings.mbAdaptiveVSync && settings.mbLimitFPS,
+		!settings.mbAdaptiveVSync && settings.mbLimitFPS &&
+		settings.mlMaxRenderFPS == 60,
 		"Vita must use native fullscreen presentation and fixed 60 FPS pacing"))
 	{
 		return 1;
 	}
-	if(!Expect(settings.mlTextureQuality == 1 &&
+	if(!Expect(settings.mlTextureQuality == 2 &&
 		settings.mlTextureFilter == 1 &&
-		settings.mfTextureAnisotropy == 2.0f,
-		"the fixed policy must use the memory-aware texture baseline")) return 1;
-	if(!Expect(settings.mbShadowsActive &&
+		settings.mfTextureAnisotropy == 1.0f,
+		"the fixed policy must use the measured low-cost texture baseline")) return 1;
+	if(!Expect(!settings.mbShadowsActive &&
 		settings.mlShadowQuality == 0 &&
-		settings.mlShadowResolution == 1,
-		"the Vita policy must enable its bounded spotlight-shadow path")) return 1;
+		settings.mlShadowResolution == 0,
+		"the measured hardware policy must disable the costly spotlight-shadow path"))
+		return 1;
 	if(!Expect(!settings.mbWorldReflection && !settings.mbRefraction &&
 		!settings.mbParallaxEnabled && settings.mlParallaxQuality == 0 &&
 		!settings.mbEdgeSmooth,
@@ -122,7 +127,21 @@ int main()
 		settings.mfDynamicResolutionMinimumScale == 1.0f &&
 		settings.mfDynamicResolutionMaximumScale == 1.0f &&
 		settings.mfDynamicResolutionTargetFPS == 60.0f,
-		"Vita must stay native-resolution and retain the 60 FPS acceptance target"))
+		"the game config must leave scaling to the fixed GXM policy"))
+	{
+		return 1;
+	}
+
+	const hpl::cVitaForwardPerformanceSettings performanceRenderer =
+		hpl::VitaForwardPerformanceSettings();
+	if(!Expect(
+		performanceRenderer.mlSceneWidth == 360 &&
+		performanceRenderer.mlSceneHeight == 204 &&
+		performanceRenderer.mlMaximumLights == 1 &&
+		!performanceRenderer.mbNormalMaps &&
+		!performanceRenderer.mbSpecularMaps &&
+		!performanceRenderer.mbSpotGobos,
+		"the single Vita renderer policy must retain the measured low-cost path"))
 	{
 		return 1;
 	}

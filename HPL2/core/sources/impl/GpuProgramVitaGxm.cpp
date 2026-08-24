@@ -225,10 +225,8 @@ namespace hpl
 
 	cGpuProgramVitaGxm::cUniformSlot::cUniformSlot()
 		: mStage(eVitaGxmForwardStage_Vertex),
-		  mShape(eVitaGxmForwardValueShape_Float), mpParameter(NULL),
-		  mlValueCount(0)
+		  mShape(eVitaGxmForwardValueShape_Float)
 	{
-		memset(mvValues, 0, sizeof(mvValues));
 	}
 
 	cGpuProgramVitaGxm::cParameterSlot::cParameterSlot()
@@ -277,6 +275,8 @@ namespace hpl
 		mvParameters.clear();
 		mvSamplerBindings.clear();
 		mvFragmentVariants.clear();
+		mvVertexDefaultUniformBuffer.clear();
+		mvFragmentDefaultUniformBuffer.clear();
 	}
 
 	bool cGpuProgramVitaGxm::DestroyNativeObjects()
@@ -437,6 +437,10 @@ namespace hpl
 			vertexBufferBytes / sizeof(float);
 		const uint32_t fragmentBufferFloats =
 			fragmentBufferBytes / sizeof(float);
+		mvVertexDefaultUniformBuffer.assign(vertexBufferFloats, 0.0f);
+		mvFragmentDefaultUniformBuffer.assign(fragmentBufferFloats, 0.0f);
+		std::vector<uint8_t> vertexOccupied(vertexBufferFloats, 0);
+		std::vector<uint8_t> fragmentOccupied(fragmentBufferFloats, 0);
 		for(uint32_t stageValue = eVitaGxmForwardStage_Vertex;
 			stageValue <= eVitaGxmForwardStage_Fragment; ++stageValue)
 		{
@@ -469,20 +473,45 @@ namespace hpl
 						arraySize))
 					return false;
 
-				const uint32_t valueCount = components * arraySize;
 				const uint32_t resourceIndex =
 					sceGxmProgramParameterGetResourceIndex(pParameter);
-				if(valueCount == 0 || valueCount > 16 ||
-					resourceIndex > bufferFloats ||
-					valueCount > bufferFloats - resourceIndex)
+				cVitaGxmPackedUniformLayout packedLayout;
+				if(!VitaGxmBuildPackedF32UniformLayout(resourceIndex,
+						components, arraySize, bufferFloats, packedLayout) ||
+					packedLayout.mlValueCount > 16)
+					return false;
+
+				std::vector<uint8_t>& occupied =
+					stage == eVitaGxmForwardStage_Vertex
+						? vertexOccupied : fragmentOccupied;
+				if(occupied.empty() || !VitaGxmReservePackedF32Uniform(
+						&occupied[0], bufferFloats, packedLayout))
+					return false;
+
+				/* Verify the portable packing rule once when linking each GXP.
+				 * Draws can then update the retained packed image without invoking
+				 * sceGxmSetUniformDataF once per reflected parameter. */
+				float validationValues[16];
+				for(uint32_t value = 0;
+					value < packedLayout.mlValueCount; ++value)
+					validationValues[value] =
+						static_cast<float>(value + 1u) * 0.125f;
+				std::vector<float> nativePacked(bufferFloats, 0.0f);
+				std::vector<float> policyPacked(bufferFloats, 0.0f);
+				if(sceGxmSetUniformDataF(&nativePacked[0], pParameter, 0,
+						packedLayout.mlValueCount, validationValues) < 0 ||
+					!VitaGxmWritePackedF32Uniform(&policyPacked[0],
+						bufferFloats, packedLayout, validationValues,
+						packedLayout.mlValueCount) ||
+					memcmp(&nativePacked[0], &policyPacked[0],
+						static_cast<size_t>(bufferFloats) * sizeof(float)) != 0)
 					return false;
 
 				cUniformSlot slot;
 				slot.msName = pContract->mpName;
 				slot.mStage = stage;
 				slot.mShape = pContract->mShape;
-				slot.mpParameter = pParameter;
-				slot.mlValueCount = valueCount;
+				slot.mPackedLayout = packedLayout;
 				mvUniforms.push_back(slot);
 			}
 		}
@@ -734,11 +763,16 @@ namespace hpl
 			return false;
 		cUniformSlot& uniform = mvUniforms[uniformIndex];
 		if(uniform.mShape != aExpectedShape ||
-			uniform.mlValueCount != alValueCount || alValueCount > 16)
+			uniform.mPackedLayout.mlValueCount != alValueCount ||
+			alValueCount > 16)
 			return false;
-		memcpy(uniform.mvValues, apValues,
-			static_cast<size_t>(alValueCount) * sizeof(float));
-		return true;
+		std::vector<float>& packedBuffer =
+			uniform.mStage == eVitaGxmForwardStage_Vertex
+				? mvVertexDefaultUniformBuffer
+				: mvFragmentDefaultUniformBuffer;
+		return !packedBuffer.empty() && VitaGxmWritePackedF32Uniform(
+			&packedBuffer[0], static_cast<uint32_t>(packedBuffer.size()),
+			uniform.mPackedLayout, apValues, alValueCount);
 	}
 
 	bool cGpuProgramVitaGxm::SetInt(int alVarId, int alX)
@@ -785,22 +819,36 @@ namespace hpl
 			return false;
 		cUniformSlot& uniform = mvUniforms[alUniformIndex];
 		if(uniform.mShape == eVitaGxmForwardValueShape_Float4x4 &&
-			uniform.mlValueCount == 16)
+			uniform.mPackedLayout.mlValueCount == 16)
 		{
+			float values[16];
 			for(uint32_t column = 0; column < 4; ++column)
 				for(uint32_t row = 0; row < 4; ++row)
-					uniform.mvValues[column * 4 + row] =
+					values[column * 4 + row] =
 						aMatrix.m[row][column];
-			return true;
+			std::vector<float>& packedBuffer =
+				uniform.mStage == eVitaGxmForwardStage_Vertex
+					? mvVertexDefaultUniformBuffer
+					: mvFragmentDefaultUniformBuffer;
+			return !packedBuffer.empty() && VitaGxmWritePackedF32Uniform(
+				&packedBuffer[0], static_cast<uint32_t>(packedBuffer.size()),
+				uniform.mPackedLayout, values, 16);
 		}
 		if(uniform.mShape == eVitaGxmForwardValueShape_Float3x3 &&
-			uniform.mlValueCount == 9)
+			uniform.mPackedLayout.mlValueCount == 9)
 		{
+			float values[9];
 			for(uint32_t column = 0; column < 3; ++column)
 				for(uint32_t row = 0; row < 3; ++row)
-					uniform.mvValues[column * 3 + row] =
+					values[column * 3 + row] =
 						aMatrix.m[row][column];
-			return true;
+			std::vector<float>& packedBuffer =
+				uniform.mStage == eVitaGxmForwardStage_Vertex
+					? mvVertexDefaultUniformBuffer
+					: mvFragmentDefaultUniformBuffer;
+			return !packedBuffer.empty() && VitaGxmWritePackedF32Uniform(
+				&packedBuffer[0], static_cast<uint32_t>(packedBuffer.size()),
+				uniform.mPackedLayout, values, 9);
 		}
 		return false;
 	}
@@ -840,10 +888,11 @@ namespace hpl
 		{
 			const eVitaGxmForwardStage stage =
 				static_cast<eVitaGxmForwardStage>(stageValue);
-			bool hasUniforms = false;
-			for(size_t i = 0; i < mvUniforms.size(); ++i)
-				if(mvUniforms[i].mStage == stage) hasUniforms = true;
-			if(!hasUniforms) continue;
+			const std::vector<float>& packedBuffer =
+				stage == eVitaGxmForwardStage_Vertex
+					? mvVertexDefaultUniformBuffer
+					: mvFragmentDefaultUniformBuffer;
+			if(packedBuffer.empty()) continue;
 
 			void *pUniformBuffer = NULL;
 			int result = stage == eVitaGxmForwardStage_Vertex
@@ -851,13 +900,13 @@ namespace hpl
 					&pUniformBuffer)
 				: sceGxmReserveFragmentDefaultUniformBuffer(apContext,
 					&pUniformBuffer);
-			for(size_t i = 0; i < mvUniforms.size() && result >= 0; ++i)
+			if(result >= 0 && pUniformBuffer == NULL)
 			{
-				const cUniformSlot& uniform = mvUniforms[i];
-				if(uniform.mStage != stage) continue;
-				result = sceGxmSetUniformDataF(pUniformBuffer,
-					uniform.mpParameter, 0, uniform.mlValueCount,
-					uniform.mvValues);
+				Warning("Vita GXM program '%s' reserved no storage for its %s "
+					"default uniform buffer.\n", msName.c_str(),
+					stage == eVitaGxmForwardStage_Vertex ? "vertex" :
+						"fragment");
+				return false;
 			}
 			if(result < 0)
 			{
@@ -868,6 +917,11 @@ namespace hpl
 					static_cast<unsigned int>(result));
 				return false;
 			}
+			/* The CPU image already uses GXM's validated default-buffer layout,
+			 * so each stage needs one bounded copy instead of one SDK call per
+			 * uniform for every draw. */
+			memcpy(pUniformBuffer, &packedBuffer[0],
+				packedBuffer.size() * sizeof(float));
 		}
 		return true;
 	}

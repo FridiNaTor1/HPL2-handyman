@@ -364,6 +364,8 @@ namespace hpl {
 		mfGameTime =0;
 
 		mbLimitFPS = true;
+		mlMaxRenderFPS = 0;
+		mRenderFramePolicy.Reset();
 
 		mpFPSCounter = hplNew( cFPSCounter,(mpSystem->GetLowLevel()) );
 		mpFrameTimer = cPlatform::CreateTimer();
@@ -556,10 +558,14 @@ namespace hpl {
 
 			////////////////////////////////////
 			// Render frame
-			if(mbLimitFPS==false || bIsUpdated)
+			const bool bLegacyRenderDue = mbLimitFPS==false || bIsUpdated;
+			const bool bRenderRateDue = bLegacyRenderDue &&
+				mRenderFramePolicy.ShouldRender(
+					mpFrameTimer->GetTimeInMicroSec(), mlMaxRenderFPS);
+			if(bRenderRateDue)
 			{
 				///////////////////////////////////////
-           		//Get the the from the last frame.
+				//Get the the from the last frame.
 				UpdateFrameTimer();
 
 				//On draw callback sending that to gui, etc
@@ -587,6 +593,14 @@ namespace hpl {
 				bIsUpdated = false;
 				bBufferSwap = true;
 			}
+#if defined(HPL2_VITA)
+			else if(bLegacyRenderDue && mlMaxRenderFPS == 30)
+			{
+				// A 30 FPS cap otherwise busy-spins for roughly half of each
+				// 60 Hz refresh interval, wasting Vita CPU and thermal budget.
+				cPlatform::Sleep(1);
+			}
+#endif
 
 			//if(GetGameIsDone()) Log("4\n");
 		}
@@ -662,6 +676,17 @@ namespace hpl {
 	void cEngine::SetSpeedMul(float afX)
 	{
 		mpLogicTimer->SetSpeedMul(afX);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cEngine::SetMaxRenderFPS(int alMaxRenderFPS)
+	{
+		if(alMaxRenderFPS < 0) alMaxRenderFPS = 0;
+		if(mlMaxRenderFPS == alMaxRenderFPS) return;
+
+		mlMaxRenderFPS = alMaxRenderFPS;
+		mRenderFramePolicy.Reset();
 	}
 
 	//-----------------------------------------------------------------------

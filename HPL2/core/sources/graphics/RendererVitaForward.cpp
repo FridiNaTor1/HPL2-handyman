@@ -256,11 +256,12 @@ namespace hpl {
 
 	cRendererVitaForward::cForwardProgramVars::cForwardProgramVars()
 		: mlHasDiffuse(-1), mlHasNormal(-1), mlHasSpecular(-1),
-		  mlAuxMode(-1), mlAlphaLimit(-1), mlIlluminationAmount(-1),
+		  mlAuxMode(-1), mlIlluminationAmount(-1),
 		  mlCoverage(-1),
 		  mlEmissionOnly(-1), mlUvMatrix(-1), mlBoxAmbient(-1),
 		  mlFogEnabled(-1), mlFogStartLength(-1), mlFogColor(-1),
-		  mlFogFalloff(-1), mlInverseGamma(-1), mlLightFalloffModes(-1)
+		  mlFogFalloff(-1), mlInverseGamma(-1), mlLightFalloffModes(-1),
+		  mlActiveLightCount(-1)
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 		  , mlShadowActive(-1), mlShadowLightIndex(-1),
 		  mlShadowViewProjection(-1)
@@ -279,8 +280,7 @@ namespace hpl {
 	}
 
 	cRendererVitaForward::cTransProgramVars::cTransProgramVars()
-		: mlHasDiffuse(-1), mlAlpha(-1), mlBlendMode(-1), mlAlphaLimit(-1),
-		  mlCoverage(-1),
+		: mlHasDiffuse(-1), mlAlpha(-1), mlBlendMode(-1), mlCoverage(-1),
 		  mlFogEnabled(-1), mlFogStartLength(-1), mlFogColor(-1),
 		  mlFogFalloff(-1), mlInverseGamma(-1)
 	{
@@ -304,13 +304,13 @@ namespace hpl {
 
 	cRendererVitaForward::cSceneCompositeProgramVars::
 		cSceneCompositeProgramVars()
-		: mlBloomIntensity(-1), mlInverseGamma(-1)
+		: mlInverseGamma(-1)
 	{
 	}
 
 	cRendererVitaForward::cSceneEffectsCompositeProgramVars::
 		cSceneEffectsCompositeProgramVars()
-		: mlBloomIntensity(-1), mlInverseGamma(-1), mlSceneTexel(-1),
+		: mlInverseGamma(-1), mlSceneTexel(-1),
 		  mlDistortionTimeBlend(-1), mlDistortionAlpha(-1),
 		  mlRadialBlur(-1), mlSepiaAmount(-1)
 	{
@@ -318,7 +318,7 @@ namespace hpl {
 
 	cRendererVitaForward::cImageTrailAccumProgramVars::
 		cImageTrailAccumProgramVars()
-		: mlBloomIntensity(-1), mlSceneTexel(-1),
+		: mlSceneTexel(-1),
 		  mlDistortionTimeBlend(-1), mlDistortionAlpha(-1),
 		  mlSourceAlpha(-1)
 	{
@@ -404,7 +404,8 @@ namespace hpl {
 		  mbForwardProgramReady(false), mbTransProgramReady(false),
 		  mbSkyBoxProgramReady(false),
 		  mbLoggedFallback(false), mbLoggedUnsupportedMaterials(false),
-		  mbLoggedFirstVisibleScene(false)
+		  mbLoggedFirstVisibleScene(false),
+		  mPerformanceSettings(VitaForwardPerformanceSettings())
 	{
 		mpInsanityAmpMap[0] = NULL;
 		mpInsanityAmpMap[1] = NULL;
@@ -448,8 +449,10 @@ namespace hpl {
 		mbTransProgramReady = mpTransProgram != NULL;
 		mbSkyBoxProgramReady = mpSkyBoxProgram != NULL;
 		mbScenePostResourcesReady =
-			mpBloomThresholdProgram != NULL && mpBloomBlurProgram != NULL &&
-			mpSceneCompositeProgram != NULL && CreateScenePostResources();
+			mpSceneCompositeProgram != NULL &&
+			(!mPerformanceSettings.mbNativeBloom ||
+				(mpBloomThresholdProgram != NULL && mpBloomBlurProgram != NULL)) &&
+			CreateScenePostResources();
 
 		if(!mbForwardProgramReady)
 		{
@@ -467,15 +470,16 @@ namespace hpl {
 		}
 		if(!mbScenePostResourcesReady)
 		{
-			Warning("Vita scene-color/bloom pipeline is unavailable; rendering "
+			Warning("Vita scene-color/effects pipeline is unavailable; rendering "
 				"directly with per-object gamma. Save hpl.log and the preceding "
 				"resource diagnostics.\n");
 		}
 
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
-		mbShadowResourcesReady = mpForwardShadowProgram != NULL &&
+		mbShadowResourcesReady = mPerformanceSettings.mbSpotShadows &&
+			mpForwardShadowProgram != NULL &&
 			mpShadowProgram != NULL && CreateShadowResources();
-		if(!mbShadowResourcesReady)
+		if(mPerformanceSettings.mbSpotShadows && !mbShadowResourcesReady)
 		{
 			Warning("Vita spotlight shadows are unavailable; continuing with the "
 				"unshadowed forward path.\n");
@@ -489,19 +493,31 @@ namespace hpl {
 		}
 #endif
 
-		Log("Vita forward renderer: native scene color, subtle quarter-resolution "
-			"bloom, fused gameplay distortion, persistent image trails, "
-			"radial-blur/sepia and one final gamma composite; up to four stable "
-			"strongest local lights per object, box-light ambient, "
-			"texture-free authored light falloff, normal/specular/alpha/emissive "
+		Log("Vita forward renderer fixed policy: %dx%d internal 3D -> 960x544, "
+			"%d FPS cap, %d direct light(s), bloom=%s, shadows=%s, gobos=%s, normal=%s, "
+			"specular=%s, cubemaps=%s. Fused gameplay distortion, persistent "
+			"image trails, radial-blur/sepia and final gamma remain active.\n",
+			mPerformanceSettings.mlSceneWidth,
+			mPerformanceSettings.mlSceneHeight,
+			mPerformanceSettings.mlTargetRenderFPS,
+			mPerformanceSettings.mlMaximumLights,
+			mPerformanceSettings.mbNativeBloom ? "on" : "off",
+			mPerformanceSettings.mbSpotShadows ? "on" : "off",
+			mPerformanceSettings.mbSpotGobos ? "on" : "off",
+			mPerformanceSettings.mbNormalMaps ? "on" : "off",
+			mPerformanceSettings.mbSpecularMaps ? "on" : "off",
+			mPerformanceSettings.mbAuthoredCubeReflections ? "on" : "off");
+		Log("Vita forward lighting: stable strongest local lights, box-light ambient, "
+			"texture-free authored light falloff, fixed diffuse/emissive materials, "
+			"alpha/emissive "
 			"materials and distance fog.\n");
 		Log("Vita forward renderer omissions: SSAO, planar world reflections, "
 			"material refraction/water distortion, parallax, point/cubemap "
-			"light gobos, fog volumes and deferred object outline/flash "
+			"light gobos, profile-disabled spot gobos, fog volumes and deferred object outline/flash "
 			"highlights.\n");
 		if(mpSceneEffectsCompositeProgram == NULL)
-			Warning("Vita fused gameplay screen effects are unavailable; bloom and "
-				"gamma remain active.\n");
+			Warning("Vita fused gameplay screen effects are unavailable; gamma "
+				"remains active.\n");
 		if(mpImageTrailAccumProgram == NULL ||
 			mpImageTrailHistoryFrameBuffer == NULL)
 			Warning("Vita temporal image trails are unavailable; other fused "
@@ -511,7 +527,8 @@ namespace hpl {
 			Log("Vita bounded forward spotlight shadows: one stable authored "
 				"spotlight, "
 				"256x256 RG depth, static/dynamic and alpha-tested casters.\n");
-		if(mpForwardShadowGoboProgram != NULL)
+		if(mPerformanceSettings.mbSpotGobos &&
+			mpForwardShadowGoboProgram != NULL)
 			Log("Vita bounded spotlight gobos: static or animated 2D projection "
 				"on the strongest selected light, sharing the selected shadow "
 				"projection when both are active; reflective solids keep cubemap "
@@ -697,13 +714,15 @@ namespace hpl {
 
 		const int lFragmentTextureUnits =
 			mpLowLevelGraphics->GetCaps(eGraphicCaps_MaxTextureImageUnits);
-		if(VitaForwardGoboSupported(lFragmentTextureUnits))
+		if(mPerformanceSettings.mbSpotGobos &&
+			VitaForwardGoboSupported(lFragmentTextureUnits))
 		{
 			mpForwardShadowGoboProgram = CreateInlineProgram(
 				"VitaForwardSolidShadowGobo",
 				&mpForwardShadowGoboVertexShader,
 				&mpForwardShadowGoboFragmentShader);
-			if(mpForwardShadowGoboProgram)
+			if(mPerformanceSettings.mbSpotGobos &&
+				mpForwardShadowGoboProgram)
 			{
 				mpForwardShadowGoboProgram->SetSamplerToUnit("uDiffuseMap", 0);
 				mpForwardShadowGoboProgram->SetSamplerToUnit("uNormalMap", 1);
@@ -722,7 +741,7 @@ namespace hpl {
 					"unavailable; continuing with ordinary spotlight shadows.\n");
 			}
 		}
-		else
+		else if(mPerformanceSettings.mbSpotGobos)
 		{
 			Warning("Vita forward: spotlight gobos require eight "
 				"fragment texture units; this backend reports %d.\n",
@@ -810,16 +829,19 @@ namespace hpl {
 			ResolveSkyBoxProgramVariables();
 		}
 
-		mpBloomThresholdProgram = CreateInlineProgram(
-			"VitaForwardBloomThreshold", &mpBloomThresholdVertexShader,
-			&mpBloomThresholdFragmentShader);
-		if(mpBloomThresholdProgram)
-			mpBloomThresholdProgram->SetSamplerToUnit("uSceneMap", 0);
+		if(mPerformanceSettings.mbNativeBloom)
+		{
+			mpBloomThresholdProgram = CreateInlineProgram(
+				"VitaForwardBloomThreshold", &mpBloomThresholdVertexShader,
+				&mpBloomThresholdFragmentShader);
+			if(mpBloomThresholdProgram)
+				mpBloomThresholdProgram->SetSamplerToUnit("uSceneMap", 0);
 
-		mpBloomBlurProgram = CreateInlineProgram("VitaForwardBloomBlur",
-			&mpBloomBlurVertexShader, &mpBloomBlurFragmentShader);
-		if(mpBloomBlurProgram)
-			mpBloomBlurProgram->SetSamplerToUnit("uBlurMap", 0);
+			mpBloomBlurProgram = CreateInlineProgram("VitaForwardBloomBlur",
+				&mpBloomBlurVertexShader, &mpBloomBlurFragmentShader);
+			if(mpBloomBlurProgram)
+				mpBloomBlurProgram->SetSamplerToUnit("uBlurMap", 0);
+		}
 
 		mpSceneCompositeProgram = CreateInlineProgram(
 			"VitaForwardSceneComposite", &mpSceneCompositeVertexShader,
@@ -827,7 +849,6 @@ namespace hpl {
 		if(mpSceneCompositeProgram)
 		{
 			mpSceneCompositeProgram->SetSamplerToUnit("uSceneMap", 0);
-			mpSceneCompositeProgram->SetSamplerToUnit("uBloomMap", 1);
 		}
 
 		mpSceneEffectsCompositeProgram = CreateInlineProgram(
@@ -837,11 +858,10 @@ namespace hpl {
 		if(mpSceneEffectsCompositeProgram)
 		{
 			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uSceneMap", 0);
-			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uBloomMap", 1);
-			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uAmpMap0", 2);
-			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uAmpMap1", 3);
-			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uZoomMap", 4);
-			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uSepiaMap", 5);
+			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uAmpMap0", 1);
+			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uAmpMap1", 2);
+			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uZoomMap", 3);
+			mpSceneEffectsCompositeProgram->SetSamplerToUnit("uSepiaMap", 4);
 		}
 
 		mpImageTrailAccumProgram = CreateInlineProgram(
@@ -851,10 +871,9 @@ namespace hpl {
 		if(mpImageTrailAccumProgram)
 		{
 			mpImageTrailAccumProgram->SetSamplerToUnit("uSceneMap", 0);
-			mpImageTrailAccumProgram->SetSamplerToUnit("uBloomMap", 1);
-			mpImageTrailAccumProgram->SetSamplerToUnit("uAmpMap0", 2);
-			mpImageTrailAccumProgram->SetSamplerToUnit("uAmpMap1", 3);
-			mpImageTrailAccumProgram->SetSamplerToUnit("uZoomMap", 4);
+			mpImageTrailAccumProgram->SetSamplerToUnit("uAmpMap0", 1);
+			mpImageTrailAccumProgram->SetSamplerToUnit("uAmpMap1", 2);
+			mpImageTrailAccumProgram->SetSamplerToUnit("uZoomMap", 3);
 		}
 		ResolvePostProgramVariables();
 
@@ -961,7 +980,6 @@ namespace hpl {
 		aVars.mlHasNormal = apProgram->GetVariableId("uHasNormal");
 		aVars.mlHasSpecular = apProgram->GetVariableId("uHasSpecular");
 		aVars.mlAuxMode = apProgram->GetVariableId("uAuxMode");
-		aVars.mlAlphaLimit = apProgram->GetVariableId("uAlphaLimit");
 		aVars.mlIlluminationAmount =
 			apProgram->GetVariableId("uIlluminationAmount");
 		aVars.mlCoverage = apProgram->GetVariableId("uCoverage");
@@ -975,6 +993,8 @@ namespace hpl {
 		aVars.mlInverseGamma = apProgram->GetVariableId("uInverseGamma");
 		aVars.mlLightFalloffModes =
 			apProgram->GetVariableId("uLightFalloffModes");
+		aVars.mlActiveLightCount =
+			apProgram->GetVariableId("uActiveLightCount");
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 		aVars.mlShadowActive = apProgram->GetVariableId("uShadowActive");
 		aVars.mlShadowLightIndex = apProgram->GetVariableId("uShadowLightIndex");
@@ -1017,8 +1037,6 @@ namespace hpl {
 		mTransVars.mlHasDiffuse = mpTransProgram->GetVariableId("uHasDiffuse");
 		mTransVars.mlAlpha = mpTransProgram->GetVariableId("uAlpha");
 		mTransVars.mlBlendMode = mpTransProgram->GetVariableId("uBlendMode");
-		mTransVars.mlAlphaLimit =
-			mpTransProgram->GetVariableId("uAlphaLimit");
 		mTransVars.mlCoverage = mpTransProgram->GetVariableId("uCoverage");
 		mTransVars.mlFogEnabled = mpTransProgram->GetVariableId("uFogEnabled");
 		mTransVars.mlFogStartLength = mpTransProgram->GetVariableId("uFogStartLength");
@@ -1049,15 +1067,11 @@ namespace hpl {
 		}
 		if(mpSceneCompositeProgram)
 		{
-			mSceneCompositeVars.mlBloomIntensity =
-				mpSceneCompositeProgram->GetVariableId("uBloomIntensity");
 			mSceneCompositeVars.mlInverseGamma =
 				mpSceneCompositeProgram->GetVariableId("uInverseGamma");
 		}
 		if(mpSceneEffectsCompositeProgram)
 		{
-			mSceneEffectsCompositeVars.mlBloomIntensity =
-				mpSceneEffectsCompositeProgram->GetVariableId("uBloomIntensity");
 			mSceneEffectsCompositeVars.mlInverseGamma =
 				mpSceneEffectsCompositeProgram->GetVariableId("uInverseGamma");
 			mSceneEffectsCompositeVars.mlSceneTexel =
@@ -1074,8 +1088,6 @@ namespace hpl {
 		}
 		if(mpImageTrailAccumProgram)
 		{
-			mImageTrailAccumVars.mlBloomIntensity =
-				mpImageTrailAccumProgram->GetVariableId("uBloomIntensity");
 			mImageTrailAccumVars.mlSceneTexel =
 				mpImageTrailAccumProgram->GetVariableId("uSceneTexel");
 			mImageTrailAccumVars.mlDistortionTimeBlend =
@@ -1098,7 +1110,7 @@ namespace hpl {
 		if(mpLowLevelGraphics->GetCaps(eGraphicCaps_MaxTextureImageUnits) <=
 			kVitaForwardPostMaximumTextureUnit)
 		{
-			Error("Vita scene post: fragment texture units zero through five are "
+			Error("Vita scene post: fragment texture units zero through four are "
 				"required.\n");
 			return false;
 		}
@@ -1108,11 +1120,13 @@ namespace hpl {
 			eTextureUsage_RenderTarget);
 		if(mpSceneColorTexture == NULL ||
 			!mpSceneColorTexture->CreateFromRawData(
-				cVector3l(kVitaForwardSceneWidth, kVitaForwardSceneHeight, 1),
+				cVector3l(mPerformanceSettings.mlSceneWidth,
+					mPerformanceSettings.mlSceneHeight, 1),
 				ePixelFormat_RGBA, NULL))
 		{
-			Error("Vita scene post: could not allocate the 960x544 RGBA8 scene "
-				"texture.\n");
+			Error("Vita scene post: could not allocate the %dx%d RGBA8 scene "
+				"texture.\n", mPerformanceSettings.mlSceneWidth,
+				mPerformanceSettings.mlSceneHeight);
 			DestroyScenePostResources();
 			return false;
 		}
@@ -1120,7 +1134,8 @@ namespace hpl {
 		mpSceneColorTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
 
 		mpSceneDepthBuffer = mpGraphics->CreateDepthStencilBuffer(
-			cVector2l(kVitaForwardSceneWidth, kVitaForwardSceneHeight),
+			cVector2l(mPerformanceSettings.mlSceneWidth,
+				mPerformanceSettings.mlSceneHeight),
 			16, 0, false);
 		mpSceneFrameBuffer = mpGraphics->CreateFrameBuffer(
 			"VitaForwardSceneBuffer");
@@ -1140,7 +1155,7 @@ namespace hpl {
 			return false;
 		}
 
-		for(int i = 0; i < 2; ++i)
+		for(int i = 0; mPerformanceSettings.mbNativeBloom && i < 2; ++i)
 		{
 			const tString sIndex = cString::ToString(i);
 			mpBloomTextures[i] = mpGraphics->CreateTexture(
@@ -1148,8 +1163,8 @@ namespace hpl {
 				eTextureUsage_RenderTarget);
 			if(mpBloomTextures[i] == NULL ||
 				!mpBloomTextures[i]->CreateFromRawData(
-					cVector3l(kVitaForwardBloomWidth,
-						kVitaForwardBloomHeight, 1),
+					cVector3l(mPerformanceSettings.mlBloomWidth,
+						mPerformanceSettings.mlBloomHeight, 1),
 					ePixelFormat_RGBA, NULL))
 			{
 				Error("Vita scene post: could not allocate quarter-resolution "
@@ -1183,8 +1198,9 @@ namespace hpl {
 			eTextureUsage_RenderTarget);
 		if(mpImageTrailHistoryTexture != NULL &&
 			mpImageTrailHistoryTexture->CreateFromRawData(
-				cVector3l(kVitaForwardSceneWidth,
-					kVitaForwardSceneHeight, 1), ePixelFormat_RGBA, NULL))
+				cVector3l(mPerformanceSettings.mlSceneWidth,
+					mPerformanceSettings.mlSceneHeight, 1),
+				ePixelFormat_RGBA, NULL))
 		{
 			mpImageTrailHistoryTexture->SetFilter(eTextureFilter_Bilinear);
 			mpImageTrailHistoryTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
@@ -1323,7 +1339,8 @@ namespace hpl {
 		inputs.mbReflectionView = mpCurrentSettings->mbIsReflection;
 		inputs.mbStandardPostChainActive = mbSendFrameBufferToPostEffects;
 		cVitaForwardPostPlan plan;
-		if(!VitaForwardBuildPostPlan(inputs, plan)) return false;
+		if(!VitaForwardBuildPostPlan(inputs, mPerformanceSettings, plan))
+			return false;
 
 		if(!SetScenePostFrameBuffer(mpSceneFrameBuffer, false))
 		{
@@ -1352,24 +1369,16 @@ namespace hpl {
 		SetVertexBuffer(mpScenePostQuad);
 	}
 
-	void cRendererVitaForward::DrawSceneComposite(float afBloomIntensity,
-		iTexture *apSceneTexture)
+	void cRendererVitaForward::DrawSceneComposite(iTexture *apSceneTexture)
 	{
 		iTexture *pSceneTexture = apSceneTexture != NULL
 			? apSceneTexture : mpSceneColorTexture;
 		SetupScenePostDraw(mpSceneCompositeProgram);
-		mpSceneCompositeProgram->SetFloat(
-			mSceneCompositeVars.mlBloomIntensity, afBloomIntensity);
 		mpSceneCompositeProgram->SetFloat(mSceneCompositeVars.mlInverseGamma,
 			VitaForwardCompositeInverseGamma(
 				mpLowLevelGraphics->GetGammaCorrection()));
 		SetTexture(0, pSceneTexture);
-		// The recovery composite must never sample a bloom target whose pass
-		// failed to begin. Scene color is known-valid here and contributes
-		// exactly zero when bloom intensity is disabled.
-		SetTexture(1, afBloomIntensity > 0.0f ? mpBloomTextures[0] :
-			pSceneTexture);
-		SetTextureRange(NULL, 2);
+		SetTextureRange(NULL, 1);
 		DrawCurrent();
 		SetTextureRange(NULL, 0);
 		SetVertexBuffer(NULL);
@@ -1397,22 +1406,20 @@ namespace hpl {
 	}
 
 	void cRendererVitaForward::DrawSceneEffectsComposite(
-		float afBloomIntensity, iTexture *apSceneTexture,
+		iTexture *apSceneTexture,
 		bool abApplyDistortion)
 	{
 		iTexture *pSceneTexture = apSceneTexture != NULL
 			? apSceneTexture : mpSceneColorTexture;
 		SetupScenePostDraw(mpSceneEffectsCompositeProgram);
 		mpSceneEffectsCompositeProgram->SetFloat(
-			mSceneEffectsCompositeVars.mlBloomIntensity, afBloomIntensity);
-		mpSceneEffectsCompositeProgram->SetFloat(
 			mSceneEffectsCompositeVars.mlInverseGamma,
 			VitaForwardCompositeInverseGamma(
 				mpLowLevelGraphics->GetGammaCorrection()));
 		mpSceneEffectsCompositeProgram->SetVec2f(
 			mSceneEffectsCompositeVars.mlSceneTexel,
-			1.0f / (float)kVitaForwardSceneWidth,
-			1.0f / (float)kVitaForwardSceneHeight);
+			1.0f / (float)mPerformanceSettings.mlSceneWidth,
+			1.0f / (float)mPerformanceSettings.mlSceneHeight);
 		mpSceneEffectsCompositeProgram->SetVec2f(
 			mSceneEffectsCompositeVars.mlDistortionTimeBlend,
 			mfInsanityTime, mfInsanityAnimationBlend);
@@ -1426,21 +1433,19 @@ namespace hpl {
 		mpSceneEffectsCompositeProgram->SetFloat(
 			mSceneEffectsCompositeVars.mlSepiaAmount, mfSepiaAmount);
 		SetTexture(0, pSceneTexture);
-		SetTexture(1, afBloomIntensity > 0.0f ? mpBloomTextures[0] :
-			pSceneTexture);
 		// GXM fragment samplers must always reference valid storage even when a
 		// uniform branch makes the authored distortion maps unnecessary.  Missing
 		// game data already forces both distortion alphas to zero in the setter;
 		// the resolved scene is therefore a safe, deterministic fallback.
-		SetTexture(2, mpInsanityAmpMap[0] != NULL ? mpInsanityAmpMap[0] :
+		SetTexture(1, mpInsanityAmpMap[0] != NULL ? mpInsanityAmpMap[0] :
 			mpSceneColorTexture);
-		SetTexture(3, mpInsanityAmpMap[1] != NULL ? mpInsanityAmpMap[1] :
+		SetTexture(2, mpInsanityAmpMap[1] != NULL ? mpInsanityAmpMap[1] :
 			mpSceneColorTexture);
-		SetTexture(4, mpInsanityZoomMap != NULL ? mpInsanityZoomMap :
+		SetTexture(3, mpInsanityZoomMap != NULL ? mpInsanityZoomMap :
 			mpSceneColorTexture);
-		SetTexture(5, mpSepiaColorMap != NULL ? mpSepiaColorMap :
+		SetTexture(4, mpSepiaColorMap != NULL ? mpSepiaColorMap :
 			mpSceneColorTexture);
-		SetTextureRange(NULL, 6);
+		SetTextureRange(NULL, 5);
 		DrawCurrent();
 		SetTextureRange(NULL, 0);
 		SetVertexBuffer(NULL);
@@ -1451,16 +1456,13 @@ namespace hpl {
 		SetNormalFrustumProjection();
 	}
 
-	void cRendererVitaForward::DrawImageTrailAccumulation(
-		float afBloomIntensity, float afSourceAlpha)
+	void cRendererVitaForward::DrawImageTrailAccumulation(float afSourceAlpha)
 	{
 		SetupScenePostDraw(mpImageTrailAccumProgram);
-		mpImageTrailAccumProgram->SetFloat(
-			mImageTrailAccumVars.mlBloomIntensity, afBloomIntensity);
 		mpImageTrailAccumProgram->SetVec2f(
 			mImageTrailAccumVars.mlSceneTexel,
-			1.0f / (float)kVitaForwardSceneWidth,
-			1.0f / (float)kVitaForwardSceneHeight);
+			1.0f / (float)mPerformanceSettings.mlSceneWidth,
+			1.0f / (float)mPerformanceSettings.mlSceneHeight);
 		mpImageTrailAccumProgram->SetVec2f(
 			mImageTrailAccumVars.mlDistortionTimeBlend,
 			mfInsanityTime, mfInsanityAnimationBlend);
@@ -1471,15 +1473,13 @@ namespace hpl {
 			mImageTrailAccumVars.mlSourceAlpha,
 			cMath::Clamp(afSourceAlpha, 0.0f, 1.0f));
 		SetTexture(0, mpSceneColorTexture);
-		SetTexture(1, afBloomIntensity > 0.0f ? mpBloomTextures[0] :
+		SetTexture(1, mpInsanityAmpMap[0] != NULL ? mpInsanityAmpMap[0] :
 			mpSceneColorTexture);
-		SetTexture(2, mpInsanityAmpMap[0] != NULL ? mpInsanityAmpMap[0] :
+		SetTexture(2, mpInsanityAmpMap[1] != NULL ? mpInsanityAmpMap[1] :
 			mpSceneColorTexture);
-		SetTexture(3, mpInsanityAmpMap[1] != NULL ? mpInsanityAmpMap[1] :
+		SetTexture(3, mpInsanityZoomMap != NULL ? mpInsanityZoomMap :
 			mpSceneColorTexture);
-		SetTexture(4, mpInsanityZoomMap != NULL ? mpInsanityZoomMap :
-			mpSceneColorTexture);
-		SetTextureRange(NULL, 5);
+		SetTextureRange(NULL, 4);
 		SetBlendMode(eMaterialBlendMode_Alpha);
 		DrawCurrent();
 		SetBlendMode(eMaterialBlendMode_None);
@@ -1507,50 +1507,52 @@ namespace hpl {
 			mpCurrentRenderTarget->mpFrameBuffer != NULL)
 			return;
 		if(SetScenePostFrameBuffer(NULL, true))
-			DrawSceneComposite(0.0f);
+			DrawSceneComposite();
 	}
 
 	void cRendererVitaForward::RunScenePostProcess()
 	{
 		if(!mbScenePostFrameActive) return;
-
-		if(!SetScenePostFrameBuffer(mpBloomFrameBuffers[0], false))
+		if(mPerformanceSettings.mbNativeBloom)
 		{
-			FailScenePostProcess("bloom downsample", true);
-			return;
-		}
-		SetupScenePostDraw(mpBloomThresholdProgram);
-		mpBloomThresholdProgram->SetVec2f(
-			mBloomThresholdVars.mlSourceTexel,
-			1.0f / (float)kVitaForwardSceneWidth,
-			1.0f / (float)kVitaForwardSceneHeight);
-		SetTexture(0, mpSceneColorTexture);
-		SetTextureRange(NULL, 1);
-		DrawCurrent();
+			if(!SetScenePostFrameBuffer(mpBloomFrameBuffers[0], false))
+			{
+				FailScenePostProcess("bloom downsample", true);
+				return;
+			}
+			SetupScenePostDraw(mpBloomThresholdProgram);
+			mpBloomThresholdProgram->SetVec2f(
+				mBloomThresholdVars.mlSourceTexel,
+				1.0f / (float)mPerformanceSettings.mlSceneWidth,
+				1.0f / (float)mPerformanceSettings.mlSceneHeight);
+			SetTexture(0, mpSceneColorTexture);
+			SetTextureRange(NULL, 1);
+			DrawCurrent();
 
-		if(!SetScenePostFrameBuffer(mpBloomFrameBuffers[1], false))
-		{
-			FailScenePostProcess("horizontal bloom blur", true);
-			return;
-		}
-		SetupScenePostDraw(mpBloomBlurProgram);
-		mpBloomBlurProgram->SetVec2f(mBloomBlurVars.mlTexelStep,
-			1.0f / (float)kVitaForwardBloomWidth, 0.0f);
-		SetTexture(0, mpBloomTextures[0]);
-		SetTextureRange(NULL, 1);
-		DrawCurrent();
+			if(!SetScenePostFrameBuffer(mpBloomFrameBuffers[1], false))
+			{
+				FailScenePostProcess("horizontal bloom blur", true);
+				return;
+			}
+			SetupScenePostDraw(mpBloomBlurProgram);
+			mpBloomBlurProgram->SetVec2f(mBloomBlurVars.mlTexelStep,
+				1.0f / (float)mPerformanceSettings.mlBloomWidth, 0.0f);
+			SetTexture(0, mpBloomTextures[0]);
+			SetTextureRange(NULL, 1);
+			DrawCurrent();
 
-		if(!SetScenePostFrameBuffer(mpBloomFrameBuffers[0], false))
-		{
-			FailScenePostProcess("vertical bloom blur", true);
-			return;
+			if(!SetScenePostFrameBuffer(mpBloomFrameBuffers[0], false))
+			{
+				FailScenePostProcess("vertical bloom blur", true);
+				return;
+			}
+			SetupScenePostDraw(mpBloomBlurProgram);
+			mpBloomBlurProgram->SetVec2f(mBloomBlurVars.mlTexelStep,
+				0.0f, 1.0f / (float)mPerformanceSettings.mlBloomHeight);
+			SetTexture(0, mpBloomTextures[1]);
+			SetTextureRange(NULL, 1);
+			DrawCurrent();
 		}
-		SetupScenePostDraw(mpBloomBlurProgram);
-		mpBloomBlurProgram->SetVec2f(mBloomBlurVars.mlTexelStep,
-			0.0f, 1.0f / (float)kVitaForwardBloomHeight);
-		SetTexture(0, mpBloomTextures[1]);
-		SetTextureRange(NULL, 1);
-		DrawCurrent();
 
 		const bool bImageTrail = mbScenePostFrameActive &&
 			HasVisibleImageTrail();
@@ -1578,8 +1580,7 @@ namespace hpl {
 			const float fSourceAlpha = bClearHistory ? 1.0f :
 				PostEffectImageTrailSourceAlpha(mfImageTrailAmount,
 					mfImageTrailPendingFrameTime);
-			DrawImageTrailAccumulation(kVitaForwardBloomIntensity,
-				fSourceAlpha);
+			DrawImageTrailAccumulation(fSourceAlpha);
 			mbImageTrailHistoryNeedsClear = false;
 			mfImageTrailPendingFrameTime = 0.0f;
 		}
@@ -1592,14 +1593,13 @@ namespace hpl {
 			return;
 		}
 		if(bImageTrailHistoryReady && mpSceneEffectsCompositeProgram != NULL)
-			DrawSceneEffectsComposite(0.0f,
-				mpImageTrailHistoryTexture, false);
+			DrawSceneEffectsComposite(mpImageTrailHistoryTexture, false);
 		else if(bImageTrailHistoryReady)
-			DrawSceneComposite(0.0f, mpImageTrailHistoryTexture);
+			DrawSceneComposite(mpImageTrailHistoryTexture);
 		else if(HasVisibleSceneEffects())
-			DrawSceneEffectsComposite(kVitaForwardBloomIntensity);
+			DrawSceneEffectsComposite();
 		else
-			DrawSceneComposite(kVitaForwardBloomIntensity);
+			DrawSceneComposite();
 		mbScenePostFrameActive = false;
 	}
 
@@ -1846,6 +1846,12 @@ namespace hpl {
 		return cMath::Clamp(fLightAmount, 0.0f, 1.0f);
 	}
 
+	int cRendererVitaForward::GetMaximumActiveLights() const
+	{
+		return cMath::Clamp(mPerformanceSettings.mlMaximumLights, 1,
+			static_cast<int>(kMaxForwardLights));
+	}
+
 	void cRendererVitaForward::SelectLightsForObject(iRenderable *apObject,
 		cSelectedLight *apSelectedLights, int& alSelectedCount,
 		cColor& aBoxAmbient)
@@ -1896,6 +1902,8 @@ namespace hpl {
 			cVitaForwardLightBroadPhaseStableOrderLess());
 
 		cColor omittedPointAmbient(0.0f, 0.0f, 0.0f, 1.0f);
+		const unsigned int lSlotLimit = static_cast<unsigned int>(
+			GetMaximumActiveLights());
 		cLightSlotCandidate directCandidates[kMaxForwardLights];
 		unsigned int lCandidateCount = 0;
 		mvLightSelectionScratch.clear();
@@ -1922,7 +1930,7 @@ namespace hpl {
 				GameplayLightPriority(pLight),
 				CalculateLightScore(pLight, pObjectBounds),
 				pBroadPhaseEntry->mlStableOrder);
-			if(lCandidateCount < kMaxForwardLights)
+			if(lCandidateCount < lSlotLimit)
 			{
 				directCandidates[lCandidateCount] = candidate;
 			}
@@ -1930,7 +1938,7 @@ namespace hpl {
 			{
 				if(mvLightSelectionScratch.empty())
 				{
-					for(unsigned int j = 0; j < kMaxForwardLights; ++j)
+					for(unsigned int j = 0; j < lSlotLimit; ++j)
 						mvLightSelectionScratch.push_back(directCandidates[j]);
 				}
 				mvLightSelectionScratch.push_back(candidate);
@@ -1943,7 +1951,7 @@ namespace hpl {
 
 		cLightSlotCandidate selected[kMaxForwardLights];
 		unsigned int lSelectedCount = lCandidateCount;
-		if(lCandidateCount <= kMaxForwardLights)
+		if(lCandidateCount <= lSlotLimit)
 		{
 			// With no contention every light is emitted, so hysteresis cannot
 			// improve the result. Avoid creating or looking up a retained cache
@@ -1955,6 +1963,7 @@ namespace hpl {
 		else
 		{
 			cLightSlotCacheEntry& slotCache = mLightSlotCache[apObject];
+			slotCache.mPolicy.SetSlotLimit(lSlotLimit);
 			const int lObjectUniqueId = apObject->GetUniqueID();
 			const int lObjectRenderType =
 				static_cast<int>(apObject->GetRenderType());
@@ -2030,6 +2039,8 @@ namespace hpl {
 		iGpuProgram *pProgram = mpActiveForwardProgram;
 		cForwardProgramVars& vars = *mpActiveForwardVars;
 		pProgram->SetColor3f(vars.mlBoxAmbient, aBoxAmbient);
+		pProgram->SetFloat(vars.mlActiveLightCount,
+			static_cast<float>(alSelectedCount));
 		const cMatrixf& mtxView = mpCurrentFrustum->GetViewMatrix();
 		float vPackedFalloffModes[kMaxForwardLights] = {
 			0.0f, 0.0f, 0.0f, 0.0f
@@ -2443,7 +2454,8 @@ namespace hpl {
 		int alShadowLightIndex, int& alGoboLightIndex) const
 	{
 		alGoboLightIndex = -1;
-		if(apSelectedLights == NULL || alSelectedCount <= 0 ||
+		if(!mPerformanceSettings.mbSpotGobos || apSelectedLights == NULL ||
+			alSelectedCount <= 0 ||
 			alSelectedCount > kMaxForwardLights)
 			return NULL;
 
@@ -2536,15 +2548,14 @@ namespace hpl {
 		mpActiveForwardProgram = apProgram;
 		mpActiveForwardVars = apVars;
 		SetProgram(apProgram);
-		if(apProgram != NULL && apVars != NULL && apVars->mlAlphaLimit >= 0)
-			apProgram->SetFloat(apVars->mlAlphaLimit, 0.0f);
 	}
 
 #if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
 	bool cRendererVitaForward::MaterialUsesAuthoredCubeMap(
 		cMaterial *apMaterial) const
 	{
-		if(!mbCubeReflectionReady || apMaterial == NULL ||
+		if(!mPerformanceSettings.mbAuthoredCubeReflections ||
+			!mbCubeReflectionReady || apMaterial == NULL ||
 			apMaterial->GetType() == NULL ||
 			cString::ToLowerCase(apMaterial->GetType()->GetName()) !=
 				"soliddiffuse" ||
@@ -2649,8 +2660,6 @@ namespace hpl {
 			mpCurrentWorld->GetFogFalloffExp());
 		mpTransProgram->SetFloat(mTransVars.mlInverseGamma,
 			GetSceneInverseGamma());
-		if(mTransVars.mlAlphaLimit >= 0)
-			mpTransProgram->SetFloat(mTransVars.mlAlphaLimit, 0.0f);
 	}
 
 	void cRendererVitaForward::SetupMaterialUv(cMaterial *apMaterial)
@@ -2696,7 +2705,8 @@ namespace hpl {
 			}
 #endif
 #if defined(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS)
-			if(mbCubeReflectionReady && mpForwardCubeProgram)
+			if(mPerformanceSettings.mbAuthoredCubeReflections &&
+				mbCubeReflectionReady && mpForwardCubeProgram)
 			{
 				ActivateForwardProgram(mpForwardCubeProgram,
 					&mForwardCubeVars);
@@ -2704,7 +2714,8 @@ namespace hpl {
 				ActivateForwardProgram(mpForwardProgram, &mForwardVars);
 			}
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
-			if(mbShadowResourcesReady && mbCubeReflectionReady &&
+			if(mPerformanceSettings.mbAuthoredCubeReflections &&
+				mbShadowResourcesReady && mbCubeReflectionReady &&
 				mpForwardShadowCubeProgram)
 			{
 				ActivateForwardProgram(mpForwardShadowCubeProgram,
@@ -2731,8 +2742,10 @@ namespace hpl {
 			}
 
 			iTexture *pDiffuse = pMaterial->GetTexture(eMaterialTexture_Diffuse);
-			iTexture *pNormal = pMaterial->GetTexture(eMaterialTexture_NMap);
-			iTexture *pSpecular = pMaterial->GetTexture(eMaterialTexture_Specular);
+			iTexture *pNormal = mPerformanceSettings.mbNormalMaps
+				? pMaterial->GetTexture(eMaterialTexture_NMap) : NULL;
+			iTexture *pSpecular = mPerformanceSettings.mbSpecularMaps
+				? pMaterial->GetTexture(eMaterialTexture_Specular) : NULL;
 			iTexture *pAlpha = pMaterial->GetTexture(eMaterialTexture_Alpha);
 			iTexture *pIllumination =
 				pMaterial->GetTexture(eMaterialTexture_Illumination);
@@ -2998,8 +3011,6 @@ namespace hpl {
 		pProgram->SetFloat(pVars->mlHasNormal, 0.0f);
 		pProgram->SetFloat(pVars->mlHasSpecular, 0.0f);
 		pProgram->SetFloat(pVars->mlAuxMode, 0.0f);
-		pProgram->SetFloat(pVars->mlAlphaLimit,
-			VitaForwardDecalAlphaCutoff());
 		pProgram->SetFloat(pVars->mlIlluminationAmount, 0.0f);
 		pProgram->SetFloat(pVars->mlCoverage,
 			cMath::Clamp(apObject->GetCoverageAmount(), 0.0f, 1.0f));
@@ -3038,8 +3049,6 @@ namespace hpl {
 		{
 			SetProgram(mpTransProgram);
 			SetupTransFog();
-			mpTransProgram->SetFloat(mTransVars.mlAlphaLimit,
-				VitaForwardDecalAlphaCutoff());
 		}
 
 		cRenderableVecIterator objectIt =

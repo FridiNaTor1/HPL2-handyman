@@ -84,12 +84,6 @@ namespace hpl {
 			aBlendBehavior == eVitaForwardDecalBlendBehavior_MultiplyX2;
 	}
 
-	/* Match cRendererDeferred::RenderDecals' fixed-function alpha test. */
-	inline float VitaForwardDecalAlphaCutoff()
-	{
-		return 0.01f;
-	}
-
 	/*
 	 * Primitive and static-object meshes can use decal material types too. They
 	 * enter the decal render list just like authored <Decal> objects, so never

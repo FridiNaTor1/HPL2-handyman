@@ -75,9 +75,6 @@ OPTION(HPL2_VITA_RUNTIME_SHADER_COMPILER
     "Build the optional Vita runtime Cg compiler recovery path"
     OFF)
 SET(HPL2_VITA_FORWARD_SPOT_SHADOWS_DEFAULT OFF)
-IF(VITA)
-    SET(HPL2_VITA_FORWARD_SPOT_SHADOWS_DEFAULT ON)
-ENDIF()
 OPTION(HPL2_VITA_FORWARD_SPOT_SHADOWS
     "Enable the bounded single-spotlight shadow path in the Vita forward renderer"
     ${HPL2_VITA_FORWARD_SPOT_SHADOWS_DEFAULT})
@@ -86,9 +83,6 @@ IF(VITA AND HPL2_VITA_FORWARD_SPOT_SHADOWS)
     SET(HPL2_VITA_FORWARD_SPOT_SHADOWS_ENABLED ON)
 ENDIF()
 SET(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS_DEFAULT OFF)
-IF(VITA)
-    SET(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS_DEFAULT ON)
-ENDIF()
 OPTION(HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS
     "Enable authored solid-material cubemap reflections in the Vita forward renderer"
     ${HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS_DEFAULT})
@@ -646,6 +640,14 @@ IF(HPL2_BUILD_LEGACY_DEPENDENCIES)
             TARGET_COMPILE_OPTIONS(AngelScript PRIVATE -w)
         ENDIF()
     ENDIF()
+    IF(VITA)
+        # The ARM EABI only guarantees eight-byte stack alignment. VitaSDK's
+        # GCC can otherwise combine Newton's scalar matrix-result stores into
+        # a NEON VST1 carrying a sixteen-byte alignment promise, even when the
+        # hidden return slot is only eight-byte aligned. Real hardware faults
+        # on that promise; keep scalar stores while retaining the rest of -O3.
+        TARGET_COMPILE_OPTIONS(Newton PRIVATE -fno-tree-slp-vectorize)
+    ENDIF()
     SET(NEWTON_LIBRARY Newton)
     SET(HPL2_LEGACY_INCLUDE_DIRS
         "${hpl2_legacy_dependencies_SOURCE_DIR}/external/Newton/include"
@@ -972,6 +974,23 @@ AddStandaloneTestTarget(AndroidLeanInputTest
 AddStandaloneTestTarget(MapCacheCompressionTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/MapCacheCompressionTest.cpp
 )
+AddStandaloneTestTarget(EngineRenderFramePolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/EngineRenderFramePolicyTest.cpp
+)
+set_target_properties(EngineRenderFramePolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(EngineRenderFramePolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(EngineRenderFramePolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(EngineRenderFramePolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME EngineRenderFramePolicyTest COMMAND EngineRenderFramePolicyTest)
 AddStandaloneTestTarget(VitaForwardShadowPolicyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaForwardShadowPolicyTest.cpp
 )
@@ -1101,6 +1120,26 @@ AddStandaloneTestTarget(VitaGxmPipelineKeyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmPipelineKeyTest.cpp
 )
 add_test(NAME VitaGxmPipelineKeyTest COMMAND VitaGxmPipelineKeyTest)
+AddStandaloneTestTarget(VitaGxmUniformBufferPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmUniformBufferPolicyTest.cpp
+)
+target_compile_definitions(VitaGxmUniformBufferPolicyTest PRIVATE
+    HPL2_VITA_GPU_PROGRAM_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/GpuProgramVitaGxm.cpp")
+set_target_properties(VitaGxmUniformBufferPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaGxmUniformBufferPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaGxmUniformBufferPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaGxmUniformBufferPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaGxmUniformBufferPolicyTest
+    COMMAND VitaGxmUniformBufferPolicyTest)
 AddStandaloneTestTarget(VitaGxmResourcePolicyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmResourcePolicyTest.cpp
 )

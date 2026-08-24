@@ -300,10 +300,6 @@ namespace hpl {
 			eVitaGxmForwardValueShape_Float, kVitaGxmForwardSolidFamilyMask },
 		{ "uAuxMode", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float, kVitaGxmForwardSolidFamilyMask },
-		{ "uAlphaLimit", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float,
-			kVitaGxmForwardSolidFamilyMask |
-			kVitaGxmForwardTranslucentMask },
 		{ "uIlluminationAmount", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float, kVitaGxmForwardSolidFamilyMask },
 		{ "uCoverage", eVitaGxmForwardStage_Fragment,
@@ -341,6 +337,8 @@ namespace hpl {
 			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSolidFamilyMask },
 		{ "uLightFalloffModes", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSolidFamilyMask },
+		{ "uActiveLightCount", eVitaGxmForwardStage_Fragment,
+			eVitaGxmForwardValueShape_Float, kVitaGxmForwardSolidFamilyMask },
 		{ "uFogEnabled", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float,
 			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentMask },
@@ -362,18 +360,13 @@ namespace hpl {
 		{ "uSkyBoxColor", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSkyBoxMask },
 
-		/* Renderer-owned scene-color, bloom and final gamma passes. */
+		/* Renderer-owned scene-color, optional dormant bloom and final gamma passes. */
 		{ "uSourceTexel", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float2,
 			kVitaGxmForwardBloomThresholdMask },
 		{ "uTexelStep", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float2,
 			kVitaGxmForwardBloomBlurMask },
-		{ "uBloomIntensity", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float,
-			kVitaGxmForwardSceneCompositeMask |
-			kVitaGxmForwardSceneEffectsCompositeMask |
-			kVitaGxmForwardImageTrailAccumMask },
 		{ "uSceneTexel", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float2,
 			kVitaGxmForwardSceneEffectsCompositeMask |
@@ -452,20 +445,16 @@ namespace hpl {
 			kVitaGxmForwardImageTrailAccumMask },
 		{ "uBlurMap", 0, eVitaGxmForwardSamplerDimension_2D,
 			kVitaGxmForwardBloomBlurMask },
-		{ "uBloomMap", 1, eVitaGxmForwardSamplerDimension_2D,
-			kVitaGxmForwardSceneCompositeMask |
+		{ "uAmpMap0", 1, eVitaGxmForwardSamplerDimension_2D,
 			kVitaGxmForwardSceneEffectsCompositeMask |
 			kVitaGxmForwardImageTrailAccumMask },
-		{ "uAmpMap0", 2, eVitaGxmForwardSamplerDimension_2D,
+		{ "uAmpMap1", 2, eVitaGxmForwardSamplerDimension_2D,
 			kVitaGxmForwardSceneEffectsCompositeMask |
 			kVitaGxmForwardImageTrailAccumMask },
-		{ "uAmpMap1", 3, eVitaGxmForwardSamplerDimension_2D,
+		{ "uZoomMap", 3, eVitaGxmForwardSamplerDimension_2D,
 			kVitaGxmForwardSceneEffectsCompositeMask |
 			kVitaGxmForwardImageTrailAccumMask },
-		{ "uZoomMap", 4, eVitaGxmForwardSamplerDimension_2D,
-			kVitaGxmForwardSceneEffectsCompositeMask |
-			kVitaGxmForwardImageTrailAccumMask },
-		{ "uSepiaMap", 5, eVitaGxmForwardSamplerDimension_2D,
+		{ "uSepiaMap", 4, eVitaGxmForwardSamplerDimension_2D,
 			kVitaGxmForwardSceneEffectsCompositeMask },
 		{ "uGoboMap", kVitaForwardGoboTextureUnit,
 			eVitaGxmForwardSamplerDimension_2D,

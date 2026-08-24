@@ -17,6 +17,7 @@
 #include "graphics/VitaForwardGoboPolicy.h"
 #include "graphics/VitaForwardLightBroadPhasePolicy.h"
 #include "graphics/VitaForwardLightSlotPolicy.h"
+#include "graphics/VitaForwardPerformancePolicy.h"
 #include "graphics/VitaForwardPostPolicy.h"
 
 #include <map>
@@ -40,8 +41,8 @@ namespace hpl {
 	 * The Vita's bounded memory and tile-based GPU make HPL2's full deferred
 	 * renderer impractical. Rendering each G-buffer attachment as a separate pass
 	 * would multiply geometry and bandwidth costs, so this native-GXM path shades
-	 * each solid object once with up to four stable strongest local point/spot
-	 * lights.
+	 * each solid object once with the strongest local point/spot light selected
+	 * by the fixed hardware policy.
 	 * Intersecting box lights are folded into a per-object ambient term in their
 	 * authored priority order.
 	 */
@@ -58,8 +59,8 @@ namespace hpl {
 		/*
 		 * Feed the renderer-owned bounded screen-effect path.  These
 		 * setters deliberately keep the legacy multi-pass post-effect composite
-		 * out of the Vita path: a shadow refresh plus scene color and bloom already
-		 * consumes the hardware-safe eight-scene budget.
+		 * out of the Vita path so the fixed renderer can bound its scene count and
+		 * memory traffic.
 		 */
 		void SetInsanityPostEffect(iTexture *apAmpMap0, iTexture *apAmpMap1,
 			iTexture *apZoomMap, float afTime, float afAnimationBlend,
@@ -81,7 +82,6 @@ namespace hpl {
 			int mlHasNormal;
 			int mlHasSpecular;
 			int mlAuxMode;
-			int mlAlphaLimit;
 			int mlIlluminationAmount;
 			int mlCoverage;
 			int mlEmissionOnly;
@@ -93,6 +93,7 @@ namespace hpl {
 			int mlFogFalloff;
 			int mlInverseGamma;
 			int mlLightFalloffModes;
+			int mlActiveLightCount;
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 			int mlShadowActive;
 			int mlShadowLightIndex;
@@ -116,7 +117,6 @@ namespace hpl {
 			int mlHasDiffuse;
 			int mlAlpha;
 			int mlBlendMode;
-			int mlAlphaLimit;
 			int mlCoverage;
 			int mlFogEnabled;
 			int mlFogStartLength;
@@ -151,7 +151,6 @@ namespace hpl {
 		{
 			cSceneCompositeProgramVars();
 
-			int mlBloomIntensity;
 			int mlInverseGamma;
 		};
 
@@ -159,7 +158,6 @@ namespace hpl {
 		{
 			cSceneEffectsCompositeProgramVars();
 
-			int mlBloomIntensity;
 			int mlInverseGamma;
 			int mlSceneTexel;
 			int mlDistortionTimeBlend;
@@ -172,7 +170,6 @@ namespace hpl {
 		{
 			cImageTrailAccumProgramVars();
 
-			int mlBloomIntensity;
 			int mlSceneTexel;
 			int mlDistortionTimeBlend;
 			int mlDistortionAlpha;
@@ -290,19 +287,17 @@ namespace hpl {
 		bool SetScenePostFrameBuffer(iFrameBuffer *apFrameBuffer,
 			bool abRequestedDisplayTarget);
 		void SetupScenePostDraw(iGpuProgram *apProgram);
-		void DrawSceneComposite(float afBloomIntensity,
-			iTexture *apSceneTexture = NULL);
-		void DrawSceneEffectsComposite(float afBloomIntensity,
-			iTexture *apSceneTexture = NULL,
+		void DrawSceneComposite(iTexture *apSceneTexture = NULL);
+		void DrawSceneEffectsComposite(iTexture *apSceneTexture = NULL,
 			bool abApplyDistortion = true);
-		void DrawImageTrailAccumulation(float afBloomIntensity,
-			float afSourceAlpha);
+		void DrawImageTrailAccumulation(float afSourceAlpha);
 		bool HasVisibleSceneEffects() const;
 		bool HasVisibleImageTrail() const;
 		void InvalidateWorldCaches();
 		void FailScenePostProcess(const char *apStage,
 			bool abAttemptVisibleComposite);
 		float GetSceneInverseGamma() const;
+		int GetMaximumActiveLights() const;
 
 		iGpuProgram *mpForwardProgram;
 		iGpuShader *mpForwardVertexShader;
@@ -434,6 +429,8 @@ namespace hpl {
 		bool mbLoggedFallback;
 		bool mbLoggedUnsupportedMaterials;
 		bool mbLoggedFirstVisibleScene;
+
+		cVitaForwardPerformanceSettings mPerformanceSettings;
 	};
 
 }

@@ -211,7 +211,8 @@ foreach(vita_policy_test IN ITEMS
 	add_executable(${vita_policy_test} EXCLUDE_FROM_ALL
 		tests/${vita_policy_test}.cpp)
 	target_include_directories(${vita_policy_test} PRIVATE
-		${CMAKE_CURRENT_SOURCE_DIR})
+		${CMAKE_CURRENT_SOURCE_DIR}
+		${CMAKE_CURRENT_SOURCE_DIR}/../../../HPL2/core/include)
 	add_test(NAME ${vita_policy_test} COMMAND ${vita_policy_test})
 endforeach()
 
@@ -266,7 +267,7 @@ if(VITA)
 		set(HPL2_VITA_VPK_NAME "Amnesia-Vita-Debug-Preview.vpk")
 		set(HPL2_VITA_SFO_NAME "Amnesia Vita Debug Preview")
 	elseif(HPL2_VITA_PACKAGE_FLAVOR STREQUAL "release")
-		set(HPL2_VITA_VPK_NAME "Amnesia-Vita-00.90.vpk")
+		set(HPL2_VITA_VPK_NAME "Amnesia-Vita-01.00.vpk")
 		set(HPL2_VITA_SFO_NAME "Amnesia: The Dark Descent")
 	else()
 		message(FATAL_ERROR
@@ -373,7 +374,7 @@ if(VITA)
 		list(APPEND resources "${HPL2_VITA_SHADER_CACHE_VALIDATION_STAMP}")
 	endif()
 	vita_create_vpk(${HPL2_VITA_VPK_NAME} AMNE00001 eboot.bin
-		VERSION 00.90
+		VERSION 01.00
 		NAME "${HPL2_VITA_SFO_NAME}"
 		FILE platform/vita/sce_sys/icon0.png sce_sys/icon0.png
 		FILE platform/vita/SOURCE.txt SOURCE.txt

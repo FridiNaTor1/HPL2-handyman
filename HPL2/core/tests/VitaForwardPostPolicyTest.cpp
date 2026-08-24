@@ -52,15 +52,18 @@ namespace
 		inputs.mlMaximumTextureUnits = 6;
 		inputs.mbRequestedTargetIsDisplay = true;
 		cVitaForwardPostPlan plan;
-		Check(VitaForwardBuildPostPlan(inputs, plan) && plan.mbEnabled &&
-			plan.mlSceneWidth == 960 && plan.mlSceneHeight == 544 &&
-			plan.mlBloomWidth == 240 && plan.mlBloomHeight == 136,
-			"native display builds the fixed full/quarter-resolution plan");
+		const cVitaForwardPerformanceSettings performance =
+			VitaForwardPerformanceSettings();
+		Check(VitaForwardBuildPostPlan(inputs, performance, plan) && plan.mbEnabled &&
+			plan.mlSceneWidth == 360 && plan.mlSceneHeight == 204 &&
+			plan.mlBloomWidth == 90 && plan.mlBloomHeight == 51 &&
+			!plan.mbNativeBloom,
+			"native display builds the fixed 37.5-percent 3D plan");
 
-		inputs.mlMaximumTextureUnits = 5;
+		inputs.mlMaximumTextureUnits = 4;
 		Check(!VitaForwardBuildPostPlan(inputs, plan) && !plan.mbEnabled,
-			"a backend without fragment units zero through five fails closed");
-		inputs.mlMaximumTextureUnits = 6;
+			"a backend without fragment units zero through four fails closed");
+		inputs.mlMaximumTextureUnits = 5;
 		inputs.mbStandardPostChainActive = true;
 		Check(!VitaForwardBuildPostPlan(inputs, plan),
 			"the renderer-owned chain never nests in the standard post chain");
@@ -81,36 +84,40 @@ namespace
 	void TestBudgetAndGamma()
 	{
 		using namespace hpl;
-		Check(kVitaForwardBloomWidth * 4 == kVitaForwardSceneWidth &&
-			kVitaForwardBloomHeight * 4 == kVitaForwardSceneHeight,
-			"bloom storage is exactly quarter resolution on both axes");
-		Check(VitaForwardPostRequiredSceneCount(false) == 6 &&
-			VitaForwardPostRequiredSceneCount(true) == 8 &&
-			VitaForwardPostRequiredSceneCount(false, true) == 7 &&
-			VitaForwardPostRequiredSceneCount(true, true) == 8 &&
+		const cVitaForwardPerformanceSettings performance =
+			VitaForwardPerformanceSettings();
+		Check(performance.mlBloomWidth * 4 == performance.mlSceneWidth &&
+			performance.mlBloomHeight * 4 == performance.mlSceneHeight,
+			"optional bloom storage remains quarter resolution in the fixed policy");
+		Check(VitaForwardPostRequiredSceneCount(false) == 3 &&
+			VitaForwardPostRequiredSceneCount(true) == 5 &&
+			VitaForwardPostRequiredSceneCount(false, true) == 4 &&
+			VitaForwardPostRequiredSceneCount(true, true) == 5 &&
 			VitaForwardPostSceneBudgetFits(false) &&
 			VitaForwardPostSceneBudgetFits(true) &&
 			VitaForwardPostSceneBudgetFits(false, true) &&
 			VitaForwardPostSceneBudgetFits(true, true) &&
 			VitaForwardImageTrailAccumulationAllowed(false) &&
 			!VitaForwardImageTrailAccumulationAllowed(true),
-			"shadow refresh wins one frame over history accumulation and stays within eight scenes");
+			"the bloom-free policy preserves effects and trails within five GXM scenes");
+		Check(VitaForwardPostRequiredSceneCount(false, false, true) == 6 &&
+			VitaForwardPostRequiredSceneCount(true, false, true) == 8,
+			"the scene audit still accounts for three dormant legacy bloom passes");
 		Check(VitaForwardShadowRefreshWinsTrailFrame(false) &&
 			!VitaForwardShadowRefreshWinsTrailFrame(true),
 			"continuous dynamic shadows alternate with trail accumulation instead of starving it");
 		Check(VitaForwardPresentedCaptureSceneCount() == 0 &&
-			VitaForwardPostAndPresentedCaptureSceneCount(false) == 6 &&
-			VitaForwardPostAndPresentedCaptureSceneCount(true) == 8 &&
-			VitaForwardPostAndPresentedCaptureSceneCount(false, true) == 7 &&
-			VitaForwardPostAndPresentedCaptureSceneCount(true, true) == 8 &&
+			VitaForwardPostAndPresentedCaptureSceneCount(false) == 3 &&
+			VitaForwardPostAndPresentedCaptureSceneCount(true) == 5 &&
+			VitaForwardPostAndPresentedCaptureSceneCount(false, true) == 4 &&
+			VitaForwardPostAndPresentedCaptureSceneCount(true, true) == 5 &&
 			VitaForwardPostAndPresentedCaptureBudgetFits(false) &&
 			VitaForwardPostAndPresentedCaptureBudgetFits(true) &&
 			VitaForwardPostAndPresentedCaptureBudgetFits(false, true),
 			"completed-display capture adds no scene even after a shadow refresh");
-		Check(kVitaForwardPostMaximumTextureUnit == 5 &&
-			NearlyEqual(kVitaForwardMaximumRadialBlurSize, 1.0f) &&
-			NearlyEqual(kVitaForwardBloomIntensity, 1.0f),
-			"post sampling is bounded, retail radial ranges survive and bloom uses the retail unit combine scale");
+		Check(kVitaForwardPostMaximumTextureUnit == 4 &&
+			NearlyEqual(kVitaForwardMaximumRadialBlurSize, 1.0f),
+			"bloom-free post sampling is bounded and retail radial ranges survive");
 		Check(NearlyEqual(VitaForwardSceneInverseGamma(true, 2.0f), 1.0f) &&
 			NearlyEqual(VitaForwardSceneInverseGamma(false, 2.0f), 0.5f) &&
 			NearlyEqual(VitaForwardCompositeInverseGamma(2.0f), 0.5f) &&
@@ -138,8 +145,8 @@ namespace
 			createPrograms < finalizeCatalog,
 			"all post programs join the startup catalog before compiler teardown");
 		Check(source.find("ePixelFormat_RGBA") != std::string::npos &&
-			source.find("kVitaForwardSceneWidth") != std::string::npos &&
-			source.find("kVitaForwardBloomWidth") != std::string::npos &&
+			source.find("mPerformanceSettings.mlSceneWidth") != std::string::npos &&
+			source.find("mPerformanceSettings.mlBloomWidth") != std::string::npos &&
 			source.find("CreateDepthStencilBuffer") != std::string::npos &&
 			source.find("VitaForwardImageTrailHistory") != std::string::npos &&
 			source.find("DrawImageTrailAccumulation") != std::string::npos,
@@ -152,12 +159,10 @@ namespace
 		Check(source.find("kVitaForwardBloomThreshold") == std::string::npos &&
 			source.find("mlThreshold") == std::string::npos,
 			"renderer bloom downsample has no high-pass threshold state");
-		Check(source.find(
-			"afBloomIntensity > 0.0f ? mpBloomTextures[0] :") !=
-				std::string::npos &&
-			source.find("mpSceneColorTexture);") != std::string::npos,
-			"failure composite binds known-valid scene color instead of an "
-			"uninitialized bloom target");
+		Check(source.find("afBloomIntensity") == std::string::npos &&
+			source.find("SetTextureRange(NULL, 1)") != std::string::npos,
+			"performance composites bind only known-valid scene color and omit "
+			"disabled bloom state");
 		Check(source.find(
 			"mpInsanityAmpMap[0] != NULL ? mpInsanityAmpMap[0] :") !=
 				std::string::npos &&

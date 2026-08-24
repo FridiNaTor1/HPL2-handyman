@@ -245,7 +245,6 @@ uniform float uHasDiffuse;
 uniform float uHasNormal;
 uniform float uHasSpecular;
 uniform float uAuxMode;
-uniform float uAlphaLimit;
 uniform float uIlluminationAmount;
 uniform float uCoverage;
 uniform float uEmissionOnly;
@@ -263,6 +262,7 @@ uniform vec4 uLightDirectionCone1;
 uniform vec4 uLightDirectionCone2;
 uniform vec4 uLightDirectionCone3;
 uniform vec4 uLightFalloffModes;
+uniform float uActiveLightCount;
 uniform float uFogEnabled;
 uniform vec2 uFogStartLength;
 uniform vec4 uFogColor;
@@ -334,7 +334,6 @@ void main()
 vec4 diffuseSample=uHasDiffuse>0.5
 ?texture2D(uDiffuseMap,vUv):vec4(1.0);
 diffuseSample*=vVertexColor;
-if(diffuseSample.a<uAlphaLimit)discard;
 if(uAuxMode>0.5&&uAuxMode<1.5&&
 texture2D(uAuxMap,vUv).a<0.5)
 discard;
@@ -371,23 +370,29 @@ specularPower=exp2( vglMul(specular.g,10.0))+1.0;
 }
 vec3 surfaceDiffuse=diffuseSample.rgb;
 vec3 eyeDirection=normalize(-vViewPosition);
-vec3 light0=EvaluateLight(uLightPositionRadius0,uLightColor0,
+vec3 light0=vec3(0.0);
+if(uActiveLightCount>0.5)light0=EvaluateLight(uLightPositionRadius0,uLightColor0,
 uLightDirectionCone0,uLightFalloffModes.x,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
-vec3 light1=EvaluateLight(uLightPositionRadius1,uLightColor1,
+vec3 light1=vec3(0.0);
+if(uActiveLightCount>1.5)light1=EvaluateLight(uLightPositionRadius1,uLightColor1,
 uLightDirectionCone1,uLightFalloffModes.y,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
-vec3 light2=EvaluateLight(uLightPositionRadius2,uLightColor2,
+vec3 light2=vec3(0.0);
+if(uActiveLightCount>2.5)light2=EvaluateLight(uLightPositionRadius2,uLightColor2,
 uLightDirectionCone2,uLightFalloffModes.z,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
-vec3 light3=EvaluateLight(uLightPositionRadius3,uLightColor3,
+vec3 light3=vec3(0.0);
+if(uActiveLightCount>3.5)light3=EvaluateLight(uLightPositionRadius3,uLightColor3,
 uLightDirectionCone3,uLightFalloffModes.w,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
 vec3 litColor= vglMul(surfaceDiffuse,uBoxAmbient);
 litColor+=light0+light1+light2+light3;
 litColor+=emission;
 litColor=mix(litColor,uFogColor.rgb,fog);
-litColor=pow(max(litColor,vec3(0.0)),vec3(uInverseGamma));
+litColor=max(litColor,vec3(0.0));
+if(abs(uInverseGamma-1.0)>0.0001)
+litColor=pow(litColor,vec3(uInverseGamma));
 gl_FragColor=vec4(litColor,diffuseSample.a);
 }
 )HPLCG";
@@ -467,7 +472,6 @@ uniform float uHasDiffuse;
 uniform float uHasNormal;
 uniform float uHasSpecular;
 uniform float uAuxMode;
-uniform float uAlphaLimit;
 uniform float uIlluminationAmount;
 uniform float uCoverage;
 uniform float uEmissionOnly;
@@ -485,6 +489,7 @@ uniform vec4 uLightDirectionCone1;
 uniform vec4 uLightDirectionCone2;
 uniform vec4 uLightDirectionCone3;
 uniform vec4 uLightFalloffModes;
+uniform float uActiveLightCount;
 uniform float uFogEnabled;
 uniform vec2 uFogStartLength;
 uniform vec4 uFogColor;
@@ -593,7 +598,6 @@ void main()
 vec4 diffuseSample=uHasDiffuse>0.5
 ?texture2D(uDiffuseMap,vUv):vec4(1.0);
 diffuseSample*=vVertexColor;
-if(diffuseSample.a<uAlphaLimit)discard;
 if(uAuxMode>0.5&&uAuxMode<1.5&&
 texture2D(uAuxMap,vUv).a<0.5)
 discard;
@@ -630,16 +634,20 @@ specularPower=exp2( vglMul(specular.g,10.0))+1.0;
 }
 vec3 surfaceDiffuse=diffuseSample.rgb;
 vec3 eyeDirection=normalize(-vViewPosition);
-vec3 light0=EvaluateLight(uLightPositionRadius0,uLightColor0,
+vec3 light0=vec3(0.0);
+if(uActiveLightCount>0.5)light0=EvaluateLight(uLightPositionRadius0,uLightColor0,
 uLightDirectionCone0,uLightFalloffModes.x,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
-vec3 light1=EvaluateLight(uLightPositionRadius1,uLightColor1,
+vec3 light1=vec3(0.0);
+if(uActiveLightCount>1.5)light1=EvaluateLight(uLightPositionRadius1,uLightColor1,
 uLightDirectionCone1,uLightFalloffModes.y,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
-vec3 light2=EvaluateLight(uLightPositionRadius2,uLightColor2,
+vec3 light2=vec3(0.0);
+if(uActiveLightCount>2.5)light2=EvaluateLight(uLightPositionRadius2,uLightColor2,
 uLightDirectionCone2,uLightFalloffModes.z,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
-vec3 light3=EvaluateLight(uLightPositionRadius3,uLightColor3,
+vec3 light3=vec3(0.0);
+if(uActiveLightCount>3.5)light3=EvaluateLight(uLightPositionRadius3,uLightColor3,
 uLightDirectionCone3,uLightFalloffModes.w,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
 float shadow=ShadowVisibility();
@@ -655,7 +663,9 @@ vec3 litColor= vglMul(surfaceDiffuse,uBoxAmbient);
 litColor+=light0+light1+light2+light3;
 litColor+=emission;
 litColor=mix(litColor,uFogColor.rgb,fog);
-litColor=pow(max(litColor,vec3(0.0)),vec3(uInverseGamma));
+litColor=max(litColor,vec3(0.0));
+if(abs(uInverseGamma-1.0)>0.0001)
+litColor=pow(litColor,vec3(uInverseGamma));
 gl_FragColor=vec4(litColor,diffuseSample.a);
 }
 )HPLCG";
@@ -746,7 +756,6 @@ uniform float uHasDiffuse;
 uniform float uHasNormal;
 uniform float uHasSpecular;
 uniform float uAuxMode;
-uniform float uAlphaLimit;
 uniform float uIlluminationAmount;
 uniform float uCoverage;
 uniform float uEmissionOnly;
@@ -764,6 +773,7 @@ uniform vec4 uLightDirectionCone1;
 uniform vec4 uLightDirectionCone2;
 uniform vec4 uLightDirectionCone3;
 uniform vec4 uLightFalloffModes;
+uniform float uActiveLightCount;
 uniform float uFogEnabled;
 uniform vec2 uFogStartLength;
 uniform vec4 uFogColor;
@@ -835,7 +845,6 @@ void main()
 vec4 diffuseSample=uHasDiffuse>0.5
 ?texture2D(uDiffuseMap,vUv):vec4(1.0);
 diffuseSample*=vVertexColor;
-if(diffuseSample.a<uAlphaLimit)discard;
 if(uAuxMode>0.5&&uAuxMode<1.5&&
 texture2D(uAuxMap,vUv).a<0.5)
 discard;
@@ -887,23 +896,29 @@ float fresnel=max(uFresnelBiasPower.x+ vglMul(
 max(uFresnelBiasPower.y,0.0001))),0.0);
 surfaceDiffuse+= vglMul(reflectionColor,fresnel);
 }
-vec3 light0=EvaluateLight(uLightPositionRadius0,uLightColor0,
+vec3 light0=vec3(0.0);
+if(uActiveLightCount>0.5)light0=EvaluateLight(uLightPositionRadius0,uLightColor0,
 uLightDirectionCone0,uLightFalloffModes.x,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
-vec3 light1=EvaluateLight(uLightPositionRadius1,uLightColor1,
+vec3 light1=vec3(0.0);
+if(uActiveLightCount>1.5)light1=EvaluateLight(uLightPositionRadius1,uLightColor1,
 uLightDirectionCone1,uLightFalloffModes.y,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
-vec3 light2=EvaluateLight(uLightPositionRadius2,uLightColor2,
+vec3 light2=vec3(0.0);
+if(uActiveLightCount>2.5)light2=EvaluateLight(uLightPositionRadius2,uLightColor2,
 uLightDirectionCone2,uLightFalloffModes.z,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
-vec3 light3=EvaluateLight(uLightPositionRadius3,uLightColor3,
+vec3 light3=vec3(0.0);
+if(uActiveLightCount>3.5)light3=EvaluateLight(uLightPositionRadius3,uLightColor3,
 uLightDirectionCone3,uLightFalloffModes.w,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
 vec3 litColor= vglMul(surfaceDiffuse,uBoxAmbient);
 litColor+=light0+light1+light2+light3;
 litColor+=emission;
 litColor=mix(litColor,uFogColor.rgb,fog);
-litColor=pow(max(litColor,vec3(0.0)),vec3(uInverseGamma));
+litColor=max(litColor,vec3(0.0));
+if(abs(uInverseGamma-1.0)>0.0001)
+litColor=pow(litColor,vec3(uInverseGamma));
 gl_FragColor=vec4(litColor,diffuseSample.a);
 }
 )HPLCG";
@@ -941,7 +956,6 @@ uniform float uHasDiffuse;
 uniform float uHasNormal;
 uniform float uHasSpecular;
 uniform float uAuxMode;
-uniform float uAlphaLimit;
 uniform float uIlluminationAmount;
 uniform float uCoverage;
 uniform float uEmissionOnly;
@@ -959,6 +973,7 @@ uniform vec4 uLightDirectionCone1;
 uniform vec4 uLightDirectionCone2;
 uniform vec4 uLightDirectionCone3;
 uniform vec4 uLightFalloffModes;
+uniform float uActiveLightCount;
 uniform float uFogEnabled;
 uniform vec2 uFogStartLength;
 uniform vec4 uFogColor;
@@ -1055,7 +1070,6 @@ void main()
 vec4 diffuseSample=uHasDiffuse>0.5
 ?texture2D(uDiffuseMap,vUv):vec4(1.0);
 diffuseSample*=vVertexColor;
-if(diffuseSample.a<uAlphaLimit)discard;
 if(uAuxMode>0.5&&uAuxMode<1.5&&
 texture2D(uAuxMap,vUv).a<0.5)
 discard;
@@ -1107,16 +1121,20 @@ float fresnel=max(uFresnelBiasPower.x+ vglMul(
 max(uFresnelBiasPower.y,0.0001))),0.0);
 surfaceDiffuse+= vglMul(reflectionColor,fresnel);
 }
-vec3 light0=EvaluateLight(uLightPositionRadius0,uLightColor0,
+vec3 light0=vec3(0.0);
+if(uActiveLightCount>0.5)light0=EvaluateLight(uLightPositionRadius0,uLightColor0,
 uLightDirectionCone0,uLightFalloffModes.x,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
-vec3 light1=EvaluateLight(uLightPositionRadius1,uLightColor1,
+vec3 light1=vec3(0.0);
+if(uActiveLightCount>1.5)light1=EvaluateLight(uLightPositionRadius1,uLightColor1,
 uLightDirectionCone1,uLightFalloffModes.y,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
-vec3 light2=EvaluateLight(uLightPositionRadius2,uLightColor2,
+vec3 light2=vec3(0.0);
+if(uActiveLightCount>2.5)light2=EvaluateLight(uLightPositionRadius2,uLightColor2,
 uLightDirectionCone2,uLightFalloffModes.z,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
-vec3 light3=EvaluateLight(uLightPositionRadius3,uLightColor3,
+vec3 light3=vec3(0.0);
+if(uActiveLightCount>3.5)light3=EvaluateLight(uLightPositionRadius3,uLightColor3,
 uLightDirectionCone3,uLightFalloffModes.w,normal,eyeDirection,surfaceDiffuse,
 specularAmount,specularPower);
 float shadow=ShadowVisibility();
@@ -1128,7 +1146,9 @@ vec3 litColor= vglMul(surfaceDiffuse,uBoxAmbient);
 litColor+=light0+light1+light2+light3;
 litColor+=emission;
 litColor=mix(litColor,uFogColor.rgb,fog);
-litColor=pow(max(litColor,vec3(0.0)),vec3(uInverseGamma));
+litColor=max(litColor,vec3(0.0));
+if(abs(uInverseGamma-1.0)>0.0001)
+litColor=pow(litColor,vec3(uInverseGamma));
 gl_FragColor=vec4(litColor,diffuseSample.a);
 }
 )HPLCG";
@@ -1178,7 +1198,6 @@ uniform sampler2D uDiffuseMap;
 uniform float uHasDiffuse;
 uniform float uAlpha;
 uniform float uBlendMode;
-uniform float uAlphaLimit;
 uniform float uCoverage;
 uniform float uFogEnabled;
 uniform vec2 uFogStartLength;
@@ -1190,8 +1209,9 @@ void main()
 vec4 color=uHasDiffuse>0.5
 ?texture2D(uDiffuseMap,vUv):vec4(1.0);
 color*=vVertexColor;
-if(color.a<uAlphaLimit)discard;
-color.rgb=pow(max(color.rgb,vec3(0.0)),vec3(uInverseGamma));
+color.rgb=max(color.rgb,vec3(0.0));
+if(abs(uInverseGamma-1.0)>0.0001)
+color.rgb=pow(color.rgb,vec3(uInverseGamma));
 if(uCoverage<0.999)
 {
 float dither=fract( vglMul(gl_FragCoord.x,0.754877666)+ vglMul(
@@ -1260,7 +1280,9 @@ uniform float uInverseGamma) : COLOR
 {
 float4 color=texCUBE(uSkyBoxMap,normalize(vCubeDirection));
 color*=uSkyBoxColor;
-color.rgb=pow(max(color.rgb,float3(0.0f)),float3(uInverseGamma));
+color.rgb=max(color.rgb,float3(0.0f));
+if(abs(uInverseGamma-1.0f)>0.0001f)
+color.rgb=pow(color.rgb,float3(uInverseGamma));
 return color;
 }
 )HPLSKY";
@@ -1316,15 +1338,11 @@ return float4(color/1.6f,1.0f);
 
 		static const char gSceneCompositeFragmentSource[] =
 R"HPLPOST(uniform sampler2D uSceneMap : TEXUNIT0;
-uniform sampler2D uBloomMap : TEXUNIT1;
-uniform float uBloomIntensity;
 uniform float uInverseGamma;
 float4 main(float2 vTexCoord : TEXCOORD0) : COLOR
 {
 float4 scene=tex2D(uSceneMap,vTexCoord);
-float3 bloom=tex2D(uBloomMap,vTexCoord).rgb;
-bloom*=bloom*dot(bloom,float3(0.3f,0.58f,0.12f));
-float3 linearColor=max(scene.rgb+bloom*uBloomIntensity,float3(0.0f));
+float3 linearColor=max(scene.rgb,float3(0.0f));
 float3 outputColor=pow(linearColor,float3(uInverseGamma));
 return float4(outputColor,scene.a);
 }
@@ -1338,12 +1356,10 @@ return float4(outputColor,scene.a);
 		 */
 		static const char gSceneEffectsCompositeFragmentSource[] =
 R"HPLPOST(uniform sampler2D uSceneMap : TEXUNIT0;
-uniform sampler2D uBloomMap : TEXUNIT1;
-uniform sampler2D uAmpMap0 : TEXUNIT2;
-uniform sampler2D uAmpMap1 : TEXUNIT3;
-uniform sampler2D uZoomMap : TEXUNIT4;
-uniform sampler2D uSepiaMap : TEXUNIT5;
-uniform float uBloomIntensity;
+uniform sampler2D uAmpMap0 : TEXUNIT1;
+uniform sampler2D uAmpMap1 : TEXUNIT2;
+uniform sampler2D uZoomMap : TEXUNIT3;
+uniform sampler2D uSepiaMap : TEXUNIT4;
 uniform float uInverseGamma;
 uniform float2 uSceneTexel;
 uniform float2 uDistortionTimeBlend;
@@ -1352,10 +1368,7 @@ uniform float2 uRadialBlur;
 uniform float uSepiaAmount;
 float3 SampleScene(float2 uv)
 {
-float3 scene=tex2D(uSceneMap,uv).rgb;
-float3 bloom=tex2D(uBloomMap,uv).rgb;
-bloom*=bloom*dot(bloom,float3(0.3f,0.58f,0.12f));
-return max(scene+bloom*uBloomIntensity,float3(0.0f));
+return max(tex2D(uSceneMap,uv).rgb,float3(0.0f));
 }
 float2 ResolveSceneUv(float2 sourceUv,float2 safeMin,float2 safeMax)
 {
@@ -1419,18 +1432,16 @@ return float4(outputColor,1.0f);
 )HPLPOST";
 
 		/*
-		 * Accumulate the authored bloom+insanity result into persistent linear
+		 * Accumulate the authored insanity result into persistent linear
 		 * history. Source alpha drives fixed-function alpha blending, reproducing
 		 * the desktop recurrence without sampling the render target being written.
 		 * Radial blur, sepia and gamma remain in the later display composite.
 		 */
 		static const char gImageTrailAccumFragmentSource[] =
 R"HPLPOST(uniform sampler2D uSceneMap : TEXUNIT0;
-uniform sampler2D uBloomMap : TEXUNIT1;
-uniform sampler2D uAmpMap0 : TEXUNIT2;
-uniform sampler2D uAmpMap1 : TEXUNIT3;
-uniform sampler2D uZoomMap : TEXUNIT4;
-uniform float uBloomIntensity;
+uniform sampler2D uAmpMap0 : TEXUNIT1;
+uniform sampler2D uAmpMap1 : TEXUNIT2;
+uniform sampler2D uZoomMap : TEXUNIT3;
 uniform float2 uSceneTexel;
 uniform float2 uDistortionTimeBlend;
 uniform float2 uDistortionAlpha;
@@ -1455,9 +1466,7 @@ uv.y+=sin(uDistortionTimeBlend.x+sinUv.x*1.83f)*amp.y;
 }
 uv=clamp(uv,safeMin,safeMax);
 float3 scene=tex2D(uSceneMap,uv).rgb;
-float3 bloom=tex2D(uBloomMap,uv).rgb;
-bloom*=bloom*dot(bloom,float3(0.3f,0.58f,0.12f));
-float3 linearColor=max(scene+bloom*uBloomIntensity,float3(0.0f));
+float3 linearColor=max(scene,float3(0.0f));
 return float4(linearColor,saturate(uSourceAlpha));
 }
 )HPLPOST";
@@ -1540,31 +1549,31 @@ return float4(linearColor,saturate(uSourceAlpha));
 		static const cVitaGxmForwardShaderSourceIdentity
 			gvExpectedIdentities[eVitaGxmForwardProgram_Count][2] = {
 			{ { 9408u, UINT64_C(0x5a1254b86658551c) },
-			  { 13768u, UINT64_C(0xd5ed5d84b848b355) } },
+			  { 13959u, UINT64_C(0xe81abacb10a4bc1d) } },
 			{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-			  { 15701u, UINT64_C(0xaaed07491d6ba287) } },
+			  { 15892u, UINT64_C(0xa487eb9673c9d093) } },
 			{ { 8798u, UINT64_C(0x533657a0f4aadf1f) },
 			  { 9098u, UINT64_C(0xf21244a9f276da4c) } },
 			{ { 9408u, UINT64_C(0x5a1254b86658551c) },
-			  { 14492u, UINT64_C(0xb189dcb65cbd2236) } },
+			  { 14683u, UINT64_C(0xa747d7df19f1ac48) } },
 			{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-			  { 15780u, UINT64_C(0x9d6351db19b34680) } },
+			  { 15971u, UINT64_C(0xdcfc346f13faae0a) } },
 			{ { 8950u, UINT64_C(0x8a141fc03593ffe8) },
-			  { 9897u, UINT64_C(0xc0b0b3d6db70e2c0) } },
+			  { 9893u, UINT64_C(0x774fed4fe63874f0) } },
 			{ { 280u, UINT64_C(0x42eb10507178fca0) },
-			  { 311u, UINT64_C(0x0cca8995969ce5ab) } },
+			  { 368u, UINT64_C(0x535512771fea8c99) } },
 			{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
 			  { 477u, UINT64_C(0xb33be309f521ec1c) } },
 			{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
 			  { 441u, UINT64_C(0x704c30eed36980b0) } },
 			{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-			  { 495u, UINT64_C(0x83116fd1a6bc2be4) } },
+			  { 307u, UINT64_C(0x23154877718dbd8d) } },
 			{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-			  { 15951u, UINT64_C(0xbd0f9fa583aee548) } },
+			  { 16142u, UINT64_C(0x3c17f9925346ee16) } },
 			{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-			  { 2779u, UINT64_C(0x726877ebc1673bb4) } },
+			  { 2578u, UINT64_C(0xd350036d8056c985) } },
 			{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-			  { 1337u, UINT64_C(0x7b9883cb6a9cfbfa) } },
+			  { 1156u, UINT64_C(0x2fa60e0aa3e34ddb) } },
 		};
 
 		bool ReplaceSingleSourceText(std::string& asSource,

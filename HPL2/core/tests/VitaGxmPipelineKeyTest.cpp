@@ -88,6 +88,74 @@ int main()
 	Check(!(fragmentA == fragmentB),
 		"a different output format requires another fragment program");
 
+	cVitaGxmForwardRasterStateKey defaultRasterA;
+	cVitaGxmForwardRasterStateKey defaultRasterB;
+	Check(defaultRasterA == defaultRasterB,
+		"default raster keys initialize every compared field deterministically");
+	cVitaGxmForwardRasterStateKey rasterA;
+	rasterA.mbDepthTestActive = true;
+	rasterA.mbDepthWriteActive = true;
+	rasterA.mlDepthTestFunc = 3;
+	rasterA.mbCullActive = true;
+	rasterA.mlCullMode = 2;
+	rasterA.mlViewportWidth = 960;
+	rasterA.mlViewportHeight = 544;
+	rasterA.mFrontStencil.mlReadMask = 0xFF;
+	rasterA.mBackStencil.mlReadMask = 0xFF;
+	cVitaGxmForwardRasterStateKey rasterB = rasterA;
+	Check(rasterA == rasterB,
+		"identical forward raster state has one native identity");
+	rasterB.mBackStencil.mlDepthPassOp++;
+	Check(!(rasterA == rasterB),
+		"a back-face stencil change invalidates forward raster state");
+	rasterB = rasterA;
+	rasterB.mlScissorWidth = 480;
+	Check(!(rasterA == rasterB),
+		"a clip rectangle change invalidates forward raster state");
+
+	cVitaGxmForwardDrawStateCache drawCache;
+	int vertexProgramA = 0;
+	int vertexProgramB = 0;
+	int fragmentProgramA = 0;
+	int fragmentProgramB = 0;
+	Check(drawCache.NeedsRasterStateApply(rasterA) &&
+		drawCache.NeedsVertexProgramBind(&vertexProgramA) &&
+		drawCache.NeedsFragmentProgramBind(&fragmentProgramA),
+		"a fresh scene cache requires all native forward state");
+	drawCache.CommitRasterState(rasterA);
+	Check(drawCache.CommitVertexProgram(&vertexProgramA) &&
+		drawCache.CommitFragmentProgram(&fragmentProgramA),
+		"non-null native program identities can be committed");
+	Check(!drawCache.NeedsRasterStateApply(rasterA) &&
+		!drawCache.NeedsVertexProgramBind(&vertexProgramA) &&
+		!drawCache.NeedsFragmentProgramBind(&fragmentProgramA),
+		"an unchanged consecutive draw emits no redundant state binds");
+
+	Check(drawCache.NeedsRasterStateApply(rasterB) &&
+		drawCache.NeedsVertexProgramBind(&vertexProgramB) &&
+		drawCache.NeedsFragmentProgramBind(&fragmentProgramB),
+		"changed state and programs require native updates");
+	Check(!drawCache.NeedsRasterStateApply(rasterA) &&
+		!drawCache.NeedsVertexProgramBind(&vertexProgramA) &&
+		!drawCache.NeedsFragmentProgramBind(&fragmentProgramA),
+		"cache probes are transactional and do not commit failed draws");
+
+	drawCache.InvalidateRasterState();
+	Check(drawCache.NeedsRasterStateApply(rasterA) &&
+		!drawCache.NeedsVertexProgramBind(&vertexProgramA) &&
+		!drawCache.NeedsFragmentProgramBind(&fragmentProgramA),
+		"a partial raster invalidation preserves known program bindings");
+	drawCache.Invalidate();
+	Check(drawCache.NeedsRasterStateApply(rasterA) &&
+		drawCache.NeedsVertexProgramBind(&vertexProgramA) &&
+		drawCache.NeedsFragmentProgramBind(&fragmentProgramA),
+		"a scene boundary invalidates raster and both program stages");
+	Check(!drawCache.CommitVertexProgram(NULL) &&
+		!drawCache.CommitFragmentProgram(NULL) &&
+		drawCache.NeedsVertexProgramBind(NULL) &&
+		drawCache.NeedsFragmentProgramBind(NULL),
+		"null native programs can never become valid cache entries");
+
 	if(gFailures != 0)
 	{
 		std::cerr << gFailures << " Vita GXM pipeline-key test(s) failed\n";

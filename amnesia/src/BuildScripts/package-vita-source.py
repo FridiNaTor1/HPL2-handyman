@@ -25,8 +25,8 @@ import tempfile
 from typing import Iterable
 
 
-DEFAULT_RELEASE_STEM = "Amnesia-Vita-00.90"
-DEFAULT_RELEASE_LABEL = "Amnesia Vita 00.90"
+DEFAULT_RELEASE_STEM = "Amnesia-Vita-01.00"
+DEFAULT_RELEASE_LABEL = "Amnesia Vita 01.00"
 
 # The Vita target compiles this extracted, gitignored tree directly.  A second
 # copy also exists in the legacy dependency source bundle, but that is not a

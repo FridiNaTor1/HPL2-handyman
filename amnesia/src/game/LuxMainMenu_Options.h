@@ -283,7 +283,6 @@ private:
 		const cGuiMessageData& aData);
 	kGuiCallbackDeclarationEnd(GraphicsPreset_OnChange);
 #endif
-
 	bool GammaSlider_OnMove(iWidget* apWidget, const cGuiMessageData& aData);
 	kGuiCallbackDeclarationEnd(GammaSlider_OnMove);
 

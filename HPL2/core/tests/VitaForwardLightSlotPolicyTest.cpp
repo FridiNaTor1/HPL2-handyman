@@ -500,6 +500,31 @@ namespace
 		Check(freshAfter == freshBefore,
 			"Select performs no dynamic allocations on a fresh selection");
 	}
+
+	void TestRuntimeProfileLimitReset()
+	{
+		cPolicy policy(4);
+		cCandidate candidates[] = {
+			cCandidate(&gIds[0], 0, 4.0f, 0),
+			cCandidate(&gIds[1], 0, 3.0f, 1),
+			cCandidate(&gIds[2], 0, 2.0f, 2),
+			cCandidate(&gIds[3], 0, 1.0f, 3)
+		};
+		cCandidate output[cPolicy::kMaxSlots];
+		Check(policy.Select(candidates, 4, output) == 4,
+			"quality selection initially owns four slots");
+		policy.SetSlotLimit(2);
+		Check(policy.GetSlotLimit() == 2 &&
+			!policy.IsSlotOccupied(0) && !policy.IsSlotOccupied(1) &&
+			policy.Select(candidates, 4, output) == 2 &&
+			output[0].mpStableId == &gIds[0] &&
+			output[1].mpStableId == &gIds[1],
+			"changing hardware profile resets retention and selects its strongest bounded set");
+		policy.SetSlotLimit(0);
+		Check(policy.GetSlotLimit() == 1 &&
+			policy.Select(candidates, 4, output) == 1,
+			"runtime profile limits retain the one-slot safety clamp");
+	}
 }
 
 int main()
@@ -511,6 +536,7 @@ int main()
 	TestPurgeAndReset();
 	TestRandomizedReferenceEquivalence();
 	TestSelectDoesNotAllocate();
+	TestRuntimeProfileLimitReset();
 	if(gFailures != 0)
 	{
 		std::cerr << gFailures << " Vita forward light slot test(s) failed\n";

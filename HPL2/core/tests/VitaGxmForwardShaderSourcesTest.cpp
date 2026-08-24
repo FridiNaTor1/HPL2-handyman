@@ -30,31 +30,31 @@ namespace
 	const cExpectedIdentity gvExpected
 		[hpl::eVitaGxmForwardProgram_Count][2] = {
 		{ { 9408u, UINT64_C(0x5a1254b86658551c) },
-		  { 13768u, UINT64_C(0xd5ed5d84b848b355) } },
+		  { 13959u, UINT64_C(0xe81abacb10a4bc1d) } },
 		{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-		  { 15701u, UINT64_C(0xaaed07491d6ba287) } },
+		  { 15892u, UINT64_C(0xa487eb9673c9d093) } },
 		{ { 8798u, UINT64_C(0x533657a0f4aadf1f) },
 		  { 9098u, UINT64_C(0xf21244a9f276da4c) } },
 		{ { 9408u, UINT64_C(0x5a1254b86658551c) },
-		  { 14492u, UINT64_C(0xb189dcb65cbd2236) } },
+		  { 14683u, UINT64_C(0xa747d7df19f1ac48) } },
 		{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-		  { 15780u, UINT64_C(0x9d6351db19b34680) } },
+		  { 15971u, UINT64_C(0xdcfc346f13faae0a) } },
 		{ { 8950u, UINT64_C(0x8a141fc03593ffe8) },
-		  { 9897u, UINT64_C(0xc0b0b3d6db70e2c0) } },
+		  { 9893u, UINT64_C(0x774fed4fe63874f0) } },
 		{ { 280u, UINT64_C(0x42eb10507178fca0) },
-		  { 311u, UINT64_C(0x0cca8995969ce5ab) } },
+		  { 368u, UINT64_C(0x535512771fea8c99) } },
 		{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
 		  { 477u, UINT64_C(0xb33be309f521ec1c) } },
 		{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
 		  { 441u, UINT64_C(0x704c30eed36980b0) } },
 		{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-		  { 495u, UINT64_C(0x83116fd1a6bc2be4) } },
+		  { 307u, UINT64_C(0x23154877718dbd8d) } },
 		{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-		  { 15951u, UINT64_C(0xbd0f9fa583aee548) } },
+		  { 16142u, UINT64_C(0x3c17f9925346ee16) } },
 		{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-		  { 2779u, UINT64_C(0x726877ebc1673bb4) } },
+		  { 2578u, UINT64_C(0xd350036d8056c985) } },
 		{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-		  { 1337u, UINT64_C(0x7b9883cb6a9cfbfa) } }
+		  { 1156u, UINT64_C(0x2fa60e0aa3e34ddb) } }
 	};
 
 	bool StartsWith(const hpl::cVitaGxmForwardShaderSourceView& aView,
@@ -329,8 +329,10 @@ namespace
 			const std::string source(fragment.mpSource, fragment.mlSourceSize);
 			Check(CountOccurrences(source,
 				"uniform vec4 uLightFalloffModes;") == 1 &&
+				CountOccurrences(source,
+					"uniform float uActiveLightCount;") == 1 &&
 				CountOccurrences(source, "float EvaluateFalloff(") == 1,
-				"every solid permutation declares one packed falloff ABI and evaluator");
+				"every solid permutation declares the bounded light ABI and evaluator");
 			Check(source.find("start=0.0549019608") != std::string::npos &&
 				source.find("start=0.7568627451") != std::string::npos &&
 				source.find("start=0.9607843137") != std::string::npos &&
@@ -420,6 +422,50 @@ namespace
 			"combined shadow/cubemap source deliberately omits gobos for now");
 	}
 
+	void TestSceneGammaFastPath()
+	{
+		using namespace hpl;
+		const eVitaGxmForwardProgram scenePrograms[] = {
+			eVitaGxmForwardProgram_Solid,
+			eVitaGxmForwardProgram_SolidShadow,
+			eVitaGxmForwardProgram_SolidCube,
+			eVitaGxmForwardProgram_SolidShadowCube,
+			eVitaGxmForwardProgram_SolidShadowGobo,
+			eVitaGxmForwardProgram_Translucent,
+			eVitaGxmForwardProgram_SkyBox
+		};
+		for(size_t i = 0; i < sizeof(scenePrograms) /
+			sizeof(scenePrograms[0]); ++i)
+		{
+			cVitaGxmForwardShaderSourceView fragment;
+			Check(VitaGxmGetForwardShaderSource(scenePrograms[i],
+				eVitaGxmForwardStage_Fragment, fragment),
+				"scene fragment is available for identity-gamma checks");
+			if(fragment.mpSource == NULL) continue;
+
+			const std::string source(fragment.mpSource, fragment.mlSourceSize);
+			const bool skyBox = scenePrograms[i] ==
+				eVitaGxmForwardProgram_SkyBox;
+			const bool translucent = scenePrograms[i] ==
+				eVitaGxmForwardProgram_Translucent;
+			const std::string guard = skyBox
+				? "if(abs(uInverseGamma-1.0f)>0.0001f)"
+				: "if(abs(uInverseGamma-1.0)>0.0001)";
+			const std::string gammaTransfer = skyBox
+				? "color.rgb=pow(color.rgb,float3(uInverseGamma));"
+				: (translucent
+					? "color.rgb=pow(color.rgb,vec3(uInverseGamma));"
+					: "litColor=pow(litColor,vec3(uInverseGamma));");
+			const std::string::size_type guardPosition = source.find(guard);
+			const std::string::size_type transferPosition =
+				source.find(gammaTransfer);
+			Check(guardPosition != std::string::npos &&
+				transferPosition != std::string::npos &&
+				guardPosition < transferPosition,
+				"scene gamma pow is guarded by the renderer-owned identity transfer");
+		}
+	}
+
 	void TestRendererOwnedPostSources()
 	{
 		using namespace hpl;
@@ -476,21 +522,19 @@ namespace
 			"blur pins unit zero and reproduces the normalized retail separable five-tap kernel");
 		Check(compositeSource.find("uSceneMap : TEXUNIT0") !=
 				std::string::npos &&
-			compositeSource.find("uBloomMap : TEXUNIT1") !=
-				std::string::npos &&
-			compositeSource.find(
-				"bloom*=bloom*dot(bloom,float3(0.3f,0.58f,0.12f));") !=
-					std::string::npos &&
+			compositeSource.find("uBloomMap") == std::string::npos &&
+			CountOccurrences(compositeSource, "tex2D(") == 1 &&
+			compositeSource.find("uInverseGamma-1.0") == std::string::npos &&
 			compositeSource.find("pow(linearColor,float3(uInverseGamma))") !=
 				std::string::npos,
-			"final composite pins two samplers, reproduces the retail bloom combine and applies the sole gamma transfer");
-		Check(effectsSource.find("uAmpMap0 : TEXUNIT2") !=
+			"performance composite samples scene exactly once and retains the final gamma transfer");
+		Check(effectsSource.find("uAmpMap0 : TEXUNIT1") !=
 				std::string::npos &&
-			effectsSource.find("uAmpMap1 : TEXUNIT3") !=
+			effectsSource.find("uAmpMap1 : TEXUNIT2") !=
 				std::string::npos &&
-			effectsSource.find("uZoomMap : TEXUNIT4") !=
+			effectsSource.find("uZoomMap : TEXUNIT3") !=
 				std::string::npos &&
-			effectsSource.find("uSepiaMap : TEXUNIT5") !=
+			effectsSource.find("uSepiaMap : TEXUNIT4") !=
 				std::string::npos &&
 			CountOccurrences(effectsSource, "SampleScene(") == 7 &&
 			effectsSource.find("uDistortionAlpha") != std::string::npos &&
@@ -510,31 +554,26 @@ namespace
 			effectsSource.find("if(uSepiaAmount>0.0001f)") !=
 				std::string::npos &&
 			CountOccurrences(effectsSource, "tex2D(uSepiaMap") == 3 &&
-			effectsSource.find(
-				"bloom*=bloom*dot(bloom,float3(0.3f,0.58f,0.12f));") !=
-					std::string::npos &&
+			effectsSource.find("uBloomMap") == std::string::npos &&
+			effectsSource.find("uInverseGamma-1.0") == std::string::npos &&
 			effectsSource.find("float3(uInverseGamma)") != std::string::npos,
-			"fused composite evaluates authored distortion independently at every radial tap, retains sepia/gamma and bypasses inactive texture work");
+			"fused composite evaluates authored distortion independently at every radial tap, retains sepia/gamma and omits disabled bloom work");
 		Check(imageTrailSource.find("uSceneMap : TEXUNIT0") !=
 				std::string::npos &&
-			imageTrailSource.find("uBloomMap : TEXUNIT1") !=
+			imageTrailSource.find("uBloomMap") == std::string::npos &&
+			imageTrailSource.find("uAmpMap0 : TEXUNIT1") !=
 				std::string::npos &&
-			imageTrailSource.find("uAmpMap0 : TEXUNIT2") !=
+			imageTrailSource.find("uAmpMap1 : TEXUNIT2") !=
 				std::string::npos &&
-			imageTrailSource.find("uAmpMap1 : TEXUNIT3") !=
-				std::string::npos &&
-			imageTrailSource.find("uZoomMap : TEXUNIT4") !=
+			imageTrailSource.find("uZoomMap : TEXUNIT3") !=
 				std::string::npos &&
 			imageTrailSource.find("uSourceAlpha") != std::string::npos &&
 			imageTrailSource.find("saturate(uSourceAlpha)") !=
 				std::string::npos &&
-			imageTrailSource.find(
-				"bloom*=bloom*dot(bloom,float3(0.3f,0.58f,0.12f));") !=
-					std::string::npos &&
 			imageTrailSource.find("uInverseGamma") == std::string::npos &&
 			imageTrailSource.find("uRadialBlur") == std::string::npos &&
 			imageTrailSource.find("uSepiaMap") == std::string::npos,
-			"image-trail accumulation stores bloom and insanity in linear history before radial, sepia and gamma");
+			"image-trail accumulation stores distortion in linear history before radial, sepia and gamma without disabled bloom work");
 	}
 }
 
@@ -546,6 +585,7 @@ int main()
 	TestShadowFiltering();
 	TestAuthoredFalloffCurves();
 	TestStaticSpotGobo();
+	TestSceneGammaFastPath();
 	TestRendererOwnedPostSources();
 	if(gFailures != 0)
 	{

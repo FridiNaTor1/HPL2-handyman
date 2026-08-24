@@ -138,6 +138,13 @@ namespace hpl {
 		}
 
 		unsigned int GetSlotLimit() const { return mlSlotLimit; }
+		void SetSlotLimit(unsigned int alSlotLimit)
+		{
+			const unsigned int lClamped = ClampSlotLimit(alSlotLimit);
+			if(lClamped == mlSlotLimit) return;
+			mlSlotLimit = lClamped;
+			Reset();
+		}
 		bool IsSlotOccupied(unsigned int alSlot) const
 		{
 			return alSlot < mlSlotLimit && mbOccupied[alSlot];
