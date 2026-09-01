@@ -31,6 +31,35 @@
 
 namespace hpl {
 
+#if defined(HPL2_VITA)
+	// Native Newton joint callbacks are allowed to execute concurrently on the
+	// worker pool. Keep all HPL-owned joint/controller/sound state behind the
+	// same per-world critical section used by custom joint callbacks. The scope
+	// is intentionally RAII-based because the native callbacks have early exits.
+	class cVitaNewtonJointCallbackCriticalSection
+	{
+	public:
+		explicit cVitaNewtonJointCallbackCriticalSection(NewtonWorld* apWorld)
+			: mpWorld(apWorld)
+		{
+			NewtonWorldCriticalSectionLock(mpWorld);
+		}
+
+		~cVitaNewtonJointCallbackCriticalSection()
+		{
+			NewtonWorldCriticalSectionUnlock(mpWorld);
+		}
+
+	private:
+		cVitaNewtonJointCallbackCriticalSection(
+			const cVitaNewtonJointCallbackCriticalSection&);
+		cVitaNewtonJointCallbackCriticalSection& operator=(
+			const cVitaNewtonJointCallbackCriticalSection&);
+
+		NewtonWorld* mpWorld;
+	};
+#endif
+
 	template <typename T>
 	class iPhysicsJointNewton : public T
 	{
@@ -155,7 +184,16 @@ namespace hpl {
 		{
 			iPhysicsJointNewton<T> *pJointData = (iPhysicsJointNewton<T>*)NewtonJointGetUserData(apJoint);
 
+#if defined(HPL2_VITA)
+			// HPL's custom hinge callback can update controllers and create limit
+			// sounds. Serialize that client-owned state while Newton processes
+			// separate joints on its workers.
+			NewtonWorldCriticalSectionLock(pJointData->mpNewtonWorld);
+#endif
 			pJointData->SubmitConstraints(afTimestep, alThreadIndex);
+#if defined(HPL2_VITA)
+			NewtonWorldCriticalSectionUnlock(pJointData->mpNewtonWorld);
+#endif
 		}
 		
 		static void StaticGetInfo (const NewtonJoint* apJoint, NewtonJointRecord* apInfo)

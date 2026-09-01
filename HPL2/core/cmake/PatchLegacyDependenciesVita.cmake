@@ -77,6 +77,10 @@ _hpl2_patch_exact(_types_header
     "#if defined (__linux__) || defined (__vita__)\n\t#include <pthread.h>"
     1 "pthread include")
 _hpl2_patch_exact(_types_header
+    "#if defined (__linux__) || defined (__vita__)\n\t#include <pthread.h>"
+    "#if defined (__linux__) || defined (__vita__)\n\t#include <pthread.h>\n\t#if defined (__vita__)\n\t\t#include <semaphore.h>\n\t#endif"
+    1 "Vita worker semaphore include")
+_hpl2_patch_exact(_types_header
     "#if (defined (__linux__) || defined(__FreeBSD__))"
     "#if (defined (__linux__) || defined(__FreeBSD__) || defined(__vita__))"
     1 "pthread typedefs")
@@ -128,6 +132,10 @@ _hpl2_patch_exact(_threads_header
     "defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)"
     "defined(__linux__) || defined(__vita__) || defined(__APPLE__) || defined(__FreeBSD__)"
     1 "pthread worker state")
+_hpl2_patch_exact(_threads_header
+    "\tdgWorkerThread* m_queue[DG_MAXQUEUE];\n\tpthread_t m_threadhandles[DG_MAXIMUN_THREADS];"
+    "\tdgWorkerThread* m_queue[DG_MAXQUEUE];\n#if defined (__vita__)\n\tsem_t m_workSemaphore;\n#endif\n\tpthread_t m_threadhandles[DG_MAXIMUN_THREADS];"
+    1 "Vita worker semaphore state")
 if(NOT _threads_header STREQUAL _threads_header_original)
     file(WRITE "${_newton_threads_header}" "${_threads_header}")
 endif()
@@ -142,6 +150,25 @@ _hpl2_patch_exact(_threads_source
     "(defined (__linux__))"
     "(defined (__linux__) || defined (__vita__))"
     2 "GCC atomic operations")
+set(_vita_spin_unlock_original [=[inline void dgSpinUnlock (dgInt32 *spin)
+{
+	*spin = 0;
+}]=])
+set(_vita_spin_unlock_patched [=[inline void dgSpinUnlock (dgInt32 *spin)
+{
+	#if defined (__vita__)
+		// Newton's legacy Unix unlock was only a plain store. ARM requires an
+		// explicit release operation so writes made inside the critical section
+		// are visible before another core acquires the lock.
+		__sync_lock_release((int32_t*)spin);
+	#else
+		*spin = 0;
+	#endif
+}]=])
+_hpl2_patch_exact(_threads_source
+    "${_vita_spin_unlock_original}"
+    "${_vita_spin_unlock_patched}"
+    1 "Vita spin-lock release semantics")
 _hpl2_patch_exact(_threads_source
     "defined (__linux__) || defined (__FreeBSD__)"
     "defined (__linux__) || defined (__vita__) || defined (__FreeBSD__)"
@@ -150,6 +177,108 @@ _hpl2_patch_exact(_threads_source
     "\t\tm_numberOfCPUCores = sysconf(_SC_NPROCESSORS_ONLN);"
     "\t\t#if defined (__vita__)\n\t\t\tm_numberOfCPUCores = 3;\n\t\t#else\n\t\t\tm_numberOfCPUCores = sysconf(_SC_NPROCESSORS_ONLN);\n\t\t#endif"
     1 "Vita CPU core count")
+_hpl2_count_occurrences("${_threads_source}"
+    "const size_t workerStackSize = 256 * 1024;"
+    _vita_worker_stack_marker_count)
+if(_vita_worker_stack_marker_count GREATER 1)
+    message(FATAL_ERROR
+        "Newton Vita worker stack patch was inserted more than once")
+elseif(_vita_worker_stack_marker_count EQUAL 0)
+    _hpl2_patch_exact(_threads_source
+        "\t\t\t#ifndef _MAC_IPHONE\n\t\t\t\tfor(dgInt32 i=0; i < m_numOfThreads; i++) {\n\t\t\t\t\tpthread_create( &m_threadhandles[i], NULL, ThreadExecute, &m_localData[i]);\n\t\t\t\t}\n\t\t\t#endif"
+        "\t\t\t#ifndef _MAC_IPHONE\n\t\t\t\t#if defined (__vita__)\n\t\t\t\t\tif (sem_init(&m_workSemaphore, 0, 0) != 0) {\n\t\t\t\t\t\tm_numOfThreads = 0;\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}\n\t\t\t\t\tconst dgInt32 requestedThreads = m_numOfThreads;\n\t\t\t\t\tdgInt32 createdThreads = 0;\n\t\t\t\t\tfor(; createdThreads < requestedThreads; createdThreads++) {\n\t\t\t\t\t\tif (pthread_create(&m_threadhandles[createdThreads], NULL, ThreadExecute, &m_localData[createdThreads]) != 0) {\n\t\t\t\t\t\t\tbreak;\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t\tif (createdThreads != requestedThreads) {\n\t\t\t\t\t\tm_exit = true;\n\t\t\t\t\t\tm_workToDo = DG_MAXQUEUE + 1;\n\t\t\t\t\t\tfor(dgInt32 i=0; i < createdThreads; i++) {\n\t\t\t\t\t\t\tsem_post(&m_workSemaphore);\n\t\t\t\t\t\t}\n\t\t\t\t\t\tfor(dgInt32 i=0; i < createdThreads; i++) {\n\t\t\t\t\t\t\tpthread_join(m_threadhandles[i], NULL);\n\t\t\t\t\t\t}\n\t\t\t\t\t\tsem_destroy(&m_workSemaphore);\n\t\t\t\t\t\tm_exit = false;\n\t\t\t\t\t\tm_workToDo = 0;\n\t\t\t\t\t\tm_numOfThreads = 0;\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}\n\t\t\t\t#else\n\t\t\t\t\tfor(dgInt32 i=0; i < m_numOfThreads; i++) {\n\t\t\t\t\t\tpthread_create( &m_threadhandles[i], NULL, ThreadExecute, &m_localData[i]);\n\t\t\t\t\t}\n\t\t\t\t#endif\n\t\t\t#endif"
+        1 "Vita worker semaphore initialization")
+endif()
+set(_vita_worker_default_stack_creation [=[					if (sem_init(&m_workSemaphore, 0, 0) != 0) {
+						m_numOfThreads = 0;
+						return;
+					}
+					const dgInt32 requestedThreads = m_numOfThreads;
+					dgInt32 createdThreads = 0;
+					for(; createdThreads < requestedThreads; createdThreads++) {
+						if (pthread_create(&m_threadhandles[createdThreads], NULL, ThreadExecute, &m_localData[createdThreads]) != 0) {
+							break;
+						}
+					}]=])
+set(_vita_worker_explicit_stack_creation [=[					if (sem_init(&m_workSemaphore, 0, 0) != 0) {
+						m_numOfThreads = 0;
+						return;
+					}
+
+					// VitaSDK's NULL pthread attributes provide only a 32 KiB stack.
+					// Newton's scalar mesh-contact path has individual stack frames near
+					// 100 KiB, so give each persistent worker explicit headroom.
+					pthread_attr_t workerAttributes;
+					if (pthread_attr_init(&workerAttributes) != 0) {
+						sem_destroy(&m_workSemaphore);
+						m_numOfThreads = 0;
+						return;
+					}
+					const size_t workerStackSize = 256 * 1024;
+					if (pthread_attr_setstacksize(&workerAttributes, workerStackSize) != 0) {
+						pthread_attr_destroy(&workerAttributes);
+						sem_destroy(&m_workSemaphore);
+						m_numOfThreads = 0;
+						return;
+					}
+
+					const dgInt32 requestedThreads = m_numOfThreads;
+					dgInt32 createdThreads = 0;
+					for(; createdThreads < requestedThreads; createdThreads++) {
+						if (pthread_create(&m_threadhandles[createdThreads], &workerAttributes, ThreadExecute, &m_localData[createdThreads]) != 0) {
+							break;
+						}
+					}
+					pthread_attr_destroy(&workerAttributes);]=])
+_hpl2_patch_exact(_threads_source
+    "${_vita_worker_default_stack_creation}"
+    "${_vita_worker_explicit_stack_creation}"
+    1 "Vita Newton worker stack size")
+_hpl2_count_occurrences("${_threads_source}"
+    "if (m_numOfThreads > 0) {\n\t\t\t\tsem_destroy(&m_workSemaphore);"
+    _vita_worker_shutdown_guard_count)
+if(_vita_worker_shutdown_guard_count GREATER 1)
+    message(FATAL_ERROR
+        "Newton Vita worker shutdown guard was inserted more than once")
+elseif(_vita_worker_shutdown_guard_count EQUAL 0)
+    _hpl2_patch_exact(_threads_source
+        "\t\tdgSpinUnlock( &m_criticalSection );\n\n\t\t#ifndef _MAC_IPHONE\n\t\t\tfor(dgInt32 i=0; i<m_numOfThreads; i++ ) {\n\t\t\t\tpthread_join( m_threadhandles[i], NULL );\n\t\t\t}\n\t\t#endif"
+        "\t\tdgSpinUnlock( &m_criticalSection );\n\n\t\t#if defined (__vita__)\n\t\t\tfor(dgInt32 i=0; i<m_numOfThreads; i++ ) {\n\t\t\t\tsem_post(&m_workSemaphore);\n\t\t\t}\n\t\t#endif\n\n\t\t#ifndef _MAC_IPHONE\n\t\t\tfor(dgInt32 i=0; i<m_numOfThreads; i++ ) {\n\t\t\t\tpthread_join( m_threadhandles[i], NULL );\n\t\t\t}\n\t\t#endif\n\t\t#if defined (__vita__)\n\t\t\tsem_destroy(&m_workSemaphore);\n\t\t#endif"
+        1 "Vita worker semaphore shutdown")
+endif()
+_hpl2_patch_exact(_threads_source
+    "\t\t#if defined (__vita__)\n\t\t\tsem_destroy(&m_workSemaphore);\n\t\t#endif"
+    "\t\t#if defined (__vita__)\n\t\t\tif (m_numOfThreads > 0) {\n\t\t\t\tsem_destroy(&m_workSemaphore);\n\t\t\t}\n\t\t#endif"
+    1 "Vita worker semaphore initialized-state shutdown guard")
+_hpl2_patch_exact(_threads_source
+    "\t\t\tdgInterlockedIncrement( &m_workToDo );\n\t\t\tdgSpinUnlock( &m_criticalSection );"
+    "\t\t\tdgInterlockedIncrement( &m_workToDo );\n\t\t\t#if defined (__vita__)\n\t\t\t\tsem_post(&m_workSemaphore);\n\t\t\t#endif\n\t\t\tdgSpinUnlock( &m_criticalSection );"
+    1 "Vita worker semaphore signal")
+_hpl2_patch_exact(_threads_source
+    "\t\tfor (;;) { \n\t\t\twhile ( m_workToDo == 0 ) {\n\t\t\t\tdgThreadYield();\n\t\t\t}\n\t\t\tdgSpinLock( &m_workToDoSpinLock );"
+    "\t\t#if defined (__vita__)\n\t\t\twhile (sem_wait(&m_workSemaphore) != 0) {\n\t\t\t}\n\t\t#endif\n\t\tfor (;;) { \n\t\t\t#if !defined (__vita__)\n\t\t\t\twhile ( m_workToDo == 0 ) {\n\t\t\t\t\tdgThreadYield();\n\t\t\t\t}\n\t\t\t#endif\n\t\t\tdgSpinLock( &m_workToDoSpinLock );"
+    1 "Vita worker blocking wait")
+set(_vita_worker_barrier_original [=[void dgThreads::SynchronizationBarrier ()
+{
+	while(m_workInProgress) {
+		dgThreadYield();
+	}
+}]=])
+set(_vita_worker_barrier_patched [=[void dgThreads::SynchronizationBarrier ()
+{
+	while(m_workInProgress) {
+		dgThreadYield();
+	}
+	#if defined (__vita__)
+		// Pair the workers' atomic completion decrements with an acquire fence
+		// before the main thread consumes any physics results they produced.
+		__sync_synchronize();
+	#endif
+}]=])
+_hpl2_patch_exact(_threads_source
+    "${_vita_worker_barrier_original}"
+    "${_vita_worker_barrier_patched}"
+    1 "Vita worker synchronization barrier")
 if(NOT _threads_source STREQUAL _threads_source_original)
     file(WRITE "${_newton_threads_source}" "${_threads_source}")
 endif()

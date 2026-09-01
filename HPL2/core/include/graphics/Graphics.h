@@ -106,6 +106,13 @@ namespace hpl {
 
 		iDepthStencilBuffer* CreateDepthStencilBuffer(	const cVector2l& avSize, int alDepthBits, int alStencilBits,
 														bool abLookForMatchingFirst);
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		/** Creates the unique forward-scene D16 attachment through the normal
+		 * graphics ownership list while requesting dedicated CDRAM. */
+		iDepthStencilBuffer*
+			CreateVitaForwardSceneDepthInCdramForDiagnostics(
+				const cVector2l& avSize);
+#endif
 		iDepthStencilBuffer* FindDepthStencilBuffer(const cVector2l& avSize, int alMinDepthBits, int alMinStencilBits);
 		void DestoroyDepthStencilBuffer(iDepthStencilBuffer* apBuffer);
 		

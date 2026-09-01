@@ -50,7 +50,7 @@ if(USERDIR_RESOURCES)
     )
 endif()
 
-set(VERSION "1.3.1")
+set(VERSION "1.5.0")
 
 add_subdirectory(game game)
 

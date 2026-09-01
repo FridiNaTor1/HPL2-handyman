@@ -100,19 +100,70 @@ namespace hpl {
 		const float *apValues, uint32_t alValueCount)
 	{
 		if(apBuffer == NULL || apValues == NULL ||
-			alValueCount != aLayout.mlValueCount ||
-			aLayout.mlStorageExtentFloats == 0 ||
+			aLayout.mlComponentCount == 0 ||
+			aLayout.mlComponentCount > 4 || aLayout.mlArraySize == 0 ||
+			aLayout.mlElementStrideFloats < aLayout.mlComponentCount)
+			return false;
+
+		const uint64_t expectedValueCountWide =
+			static_cast<uint64_t>(aLayout.mlComponentCount) *
+			static_cast<uint64_t>(aLayout.mlArraySize);
+		const uint64_t expectedExtentWide =
+			static_cast<uint64_t>(aLayout.mlArraySize - 1u) *
+				static_cast<uint64_t>(aLayout.mlElementStrideFloats) +
+			static_cast<uint64_t>(aLayout.mlComponentCount);
+		if(expectedValueCountWide > UINT32_MAX ||
+			expectedExtentWide > UINT32_MAX)
+			return false;
+
+		const uint32_t expectedValueCount =
+			static_cast<uint32_t>(expectedValueCountWide);
+		const uint32_t expectedExtent =
+			static_cast<uint32_t>(expectedExtentWide);
+		if(aLayout.mlValueCount != expectedValueCount ||
+			alValueCount != expectedValueCount ||
+			aLayout.mlStorageExtentFloats != expectedExtent ||
 			aLayout.mlResourceIndex >= alBufferFloatCount ||
-			aLayout.mlStorageExtentFloats >
+			expectedExtent >
 				alBufferFloatCount - aLayout.mlResourceIndex)
 			return false;
-		for(uint32_t i = 0; i < alValueCount; ++i)
+
+		/* Copy one reflected array element at a time. Component count is bounded
+		 * to four, so fixed copies avoid the integer division and modulo which a
+		 * value-index-to-element conversion otherwise emits on ARM. Advancing the
+		 * destination by the validated GXM stride preserves float3-array padding. */
+		float *pDestination = apBuffer + aLayout.mlResourceIndex;
+		const float *pSource = apValues;
+		for(uint32_t element = 0; element < aLayout.mlArraySize; ++element)
 		{
-			uint32_t offset = 0;
-			if(!VitaGxmGetPackedF32UniformOffset(aLayout, i, offset) ||
-				offset >= alBufferFloatCount)
+			switch(aLayout.mlComponentCount)
+			{
+			case 4:
+				pDestination[0] = pSource[0];
+				pDestination[1] = pSource[1];
+				pDestination[2] = pSource[2];
+				pDestination[3] = pSource[3];
+				break;
+			case 3:
+				pDestination[0] = pSource[0];
+				pDestination[1] = pSource[1];
+				pDestination[2] = pSource[2];
+				break;
+			case 2:
+				pDestination[0] = pSource[0];
+				pDestination[1] = pSource[1];
+				break;
+			case 1:
+				pDestination[0] = pSource[0];
+				break;
+			default:
 				return false;
-			apBuffer[offset] = apValues[i];
+			}
+			if(element + 1u < aLayout.mlArraySize)
+			{
+				pDestination += aLayout.mlElementStrideFloats;
+				pSource += aLayout.mlComponentCount;
+			}
 		}
 		return true;
 	}

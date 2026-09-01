@@ -203,6 +203,14 @@ namespace hpl {
 	//////////////////////////////////////////////////////////////////////////
 
 	//-----------------------------------------------------------------------
+
+	#if defined(HPL2_VITA)
+	static const bool gbCharacterRayUsePrefilter = true;
+	#else
+	static const bool gbCharacterRayUsePrefilter = false;
+	#endif
+
+	//-----------------------------------------------------------------------
 	
 	cCharacterBodyRay::cCharacterBodyRay()
 	{
@@ -216,6 +224,16 @@ namespace hpl {
 		mfMinDist = 10000.0f;
 		mbCollide = false;
 	}
+
+	//-----------------------------------------------------------------------
+
+	#if defined(HPL2_VITA)
+	bool cCharacterBodyRay::BeforeIntersect(iPhysicsBody *pBody)
+	{
+		// OnIntersect unconditionally ignores these two body categories.
+		return pBody->IsCharacter()==false && pBody->GetCollideCharacter();
+	}
+	#endif
 
 	//-----------------------------------------------------------------------
 
@@ -1102,7 +1120,8 @@ namespace hpl {
 	bool iCharacterBody::CheckRayIntersection(const cVector3f &avStart, const cVector3f &avEnd, float *apDistance, cVector3f *apNormalVec)
 	{
 		mpRayCallback->Clear();
-		mpWorld->CastRay(mpRayCallback,avStart,avEnd,apDistance!=NULL,apNormalVec!=NULL,false);
+		mpWorld->CastRay(mpRayCallback,avStart,avEnd,apDistance!=NULL,
+			apNormalVec!=NULL,false,gbCharacterRayUsePrefilter);
 		bool bCollide = mpRayCallback->mbCollide;
 		if(bCollide)
 		{
@@ -1897,7 +1916,8 @@ namespace hpl {
 					mpRayCallback->Clear();
 					cVector3f vStart = GetFeetPosition() + cVector3f(0,0.001f,0);
 					cVector3f vEnd = vStart - cVector3f(0,mvSize.x*2.0001f,0);
-					mpWorld->CastRay(mpRayCallback,vStart,vEnd,true,true,false);
+					mpWorld->CastRay(mpRayCallback,vStart,vEnd,true,true,false,
+						gbCharacterRayUsePrefilter);
 
 					//Check if there was a collision and also check so normal is not too steep
 					if(mpRayCallback->mbCollide && mpRayCallback->mvNormal.y > 0.2f)

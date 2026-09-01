@@ -39,6 +39,11 @@ namespace hpl {
 
 		iSoundData* CreateSoundData(const tString& asName, bool abStream, bool abLoopStream=false);
 
+		/** Resolve the exact sound file selected by playback. Extensionless names
+		 * follow the low-level backend's supported-format order. */
+		bool ResolveSoundPath(const tString& asName, tWString& asFilePath,
+			tString* apResolvedName=NULL);
+
 		void Destroy(iResourceBase* apResource);
 		void Unload(iResourceBase* apResource);
 

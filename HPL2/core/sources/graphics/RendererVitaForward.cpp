@@ -27,11 +27,11 @@
 #include "graphics/VitaForwardDecalPolicy.h"
 #include "graphics/VitaForwardShadowPolicy.h"
 #include "graphics/VertexBuffer.h"
+#include "impl/VitaGxmForwardProgramPolicy.h"
 
 #if defined(HPL2_VITA)
 #include "impl/LowLevelGraphicsVitaGxm.h"
 #include "impl/TextureVitaGxm.h"
-#include "impl/VitaGxmForwardProgramPolicy.h"
 #include "impl/VitaGxmForwardShaderSources.h"
 #endif
 
@@ -43,6 +43,7 @@
 #include "scene/Light.h"
 #include "scene/LightBox.h"
 #include "scene/LightSpot.h"
+#include "scene/ParticleEmitter.h"
 #include "scene/RenderableContainer.h"
 #include "scene/World.h"
 
@@ -53,10 +54,33 @@
 #include <algorithm>
 #include <cmath>
 
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+#include <psp2/kernel/threadmgr/thread.h>
+#endif
+
 namespace hpl {
 
 	namespace
 	{
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		unsigned int VitaForwardElapsedUs(SceUInt64 alStart)
+		{
+			const SceUInt64 end = sceKernelGetSystemTimeWide();
+			const SceUInt64 elapsed = end >= alStart ? end - alStart : 0;
+			return elapsed > 0xFFFFFFFFull
+				? 0xFFFFFFFFu : static_cast<unsigned int>(elapsed);
+		}
+
+		unsigned int VitaForwardLapUs(SceUInt64& alStart)
+		{
+			const SceUInt64 end = sceKernelGetSystemTimeWide();
+			const SceUInt64 elapsed = end >= alStart ? end - alStart : 0;
+			alStart = end;
+			return elapsed > 0xFFFFFFFFull
+				? 0xFFFFFFFFu : static_cast<unsigned int>(elapsed);
+		}
+#endif
+
 		float MaxLightChannel(const cColor& aColor)
 		{
 			return cMath::Max(aColor.r, cMath::Max(aColor.g, aColor.b));
@@ -171,8 +195,8 @@ namespace hpl {
 			return fX * fX + fY * fY + fZ * fZ <= afRadius * afRadius;
 		}
 
-		bool SpotEnvelopeIntersects(cLightSpot *apLight,
-			cBoundingVolume *apObjectBounds, float afRadius)
+		bool BuildSpotSelectionEnvelopeFrustum(cLightSpot *apLight,
+			float afRadius, cFrustum& aEnvelopeFrustum)
 		{
 			const float fNear = apLight->GetNearClipPlane();
 			const float fAspect = apLight->GetAspect();
@@ -201,16 +225,27 @@ namespace hpl {
 				0, 0, -1.0f, 0);
 			const cMatrixf mtxView = cMath::MatrixInverse(
 				apLight->GetWorldMatrix());
-			cFrustum envelopeFrustum;
-			envelopeFrustum.SetupPerspectiveProj(mtxProjection, mtxView,
+			aEnvelopeFrustum.SetupPerspectiveProj(mtxProjection, mtxView,
 				afRadius, fNear, apLight->GetFOV(), fAspect,
 				apLight->GetWorldPosition(), false);
+			return true;
+		}
+
+		bool SpotEnvelopeIntersects(cLightSpot *apLight,
+			cBoundingVolume *apObjectBounds, float afRadius)
+		{
+			cFrustum envelopeFrustum;
+			if(!BuildSpotSelectionEnvelopeFrustum(apLight, afRadius,
+				envelopeFrustum))
+				return false;
 			return envelopeFrustum.CollideBoundingVolume(apObjectBounds) !=
 				eCollision_Outside;
 		}
 
 		bool LightSelectionIntersects(iLight *apLight,
-			iRenderable *apObject)
+			iRenderable *apObject, cFrustum *apCachedSpotEnvelope,
+			bool abCachedSpotEnvelopePrepared,
+			float afCachedSpotEnvelopeRadius)
 		{
 			cBoundingVolume *pBounds = apObject->GetBoundingVolume();
 			const float fEnvelopeRadius = LightSelectionRadius(apLight);
@@ -219,9 +254,16 @@ namespace hpl {
 					fEnvelopeRadius);
 			if(apLight->GetLightType() == eLightType_Spot)
 			{
-				if(cMath::Abs(fEnvelopeRadius - apLight->GetRadius()) <=
-					0.0001f)
+				if(!VitaForwardSpotSelectionNeedsExpandedFrustum(
+					fEnvelopeRadius, apLight->GetRadius()))
 					return apLight->CheckObjectIntersection(apObject);
+				if(abCachedSpotEnvelopePrepared &&
+					fEnvelopeRadius == afCachedSpotEnvelopeRadius)
+				{
+					return apCachedSpotEnvelope != NULL &&
+						apCachedSpotEnvelope->CollideBoundingVolume(pBounds) !=
+							eCollision_Outside;
+				}
 				return SpotEnvelopeIntersects(
 					static_cast<cLightSpot*>(apLight), pBounds,
 					fEnvelopeRadius);
@@ -247,6 +289,70 @@ namespace hpl {
 			if(sName == "PlayerHands_PointLight_1") return 2;
 			if(sName == "PlayerDarknessAmbient") return 1;
 			return 0;
+		}
+
+		cVitaForwardStaticLightState BuildStaticLightState(iLight *apLight,
+			unsigned int alAuthoredOrder)
+		{
+			cVitaForwardStaticLightState state;
+			state.mpStableId = apLight;
+			state.mlUniqueId = apLight->GetUniqueID();
+			state.mlType = static_cast<int>(apLight->GetLightType());
+			state.mlAuthoredOrder = alAuthoredOrder;
+			state.mlGameplayPriority = GameplayLightPriority(apLight);
+			state.mfSelectionRadius = LightSelectionRadius(apLight);
+			state.mfSelectionIntensity = LightSelectionIntensity(apLight);
+			state.mfPotentialRadius = LightPotentialRadius(apLight);
+			state.mfPotentialIntensity = LightPotentialIntensity(apLight);
+			const cVector3f& position = apLight->GetWorldPosition();
+			state.mvPosition[0] = position.x;
+			state.mvPosition[1] = position.y;
+			state.mvPosition[2] = position.z;
+			const cMatrixf& worldMatrix = apLight->GetWorldMatrix();
+			for(unsigned int i = 0; i < 16; ++i)
+				state.mvWorldMatrix[i] = worldMatrix.v[i];
+#if defined(HPL2_VITA)
+			state.mlFalloffMode = static_cast<int>(apLight->GetVitaFalloffMode());
+#endif
+			if(apLight->GetLightType() == eLightType_Spot)
+			{
+				cLightSpot *pSpot = static_cast<cLightSpot*>(apLight);
+				state.mlSpotUsesExpandedEnvelope =
+					VitaForwardSpotSelectionNeedsExpandedFrustum(
+						state.mfSelectionRadius, apLight->GetRadius()) ? 1 : 0;
+				state.mfSpotFov = pSpot->GetFOV();
+				state.mfSpotAspect = pSpot->GetAspect();
+				state.mfSpotNear = pSpot->GetNearClipPlane();
+			}
+			else if(apLight->GetLightType() == eLightType_Box)
+			{
+				cLightBox *pBox = static_cast<cLightBox*>(apLight);
+				state.mlBoxPriority = pBox->GetBoxLightPrio();
+				const cVector3f& size = pBox->GetSize();
+				state.mvBoxSize[0] = size.x;
+				state.mvBoxSize[1] = size.y;
+				state.mvBoxSize[2] = size.z;
+			}
+			return state;
+		}
+
+		cVitaForwardObjectBoundsState BuildObjectBoundsState(
+			cBoundingVolume *apBounds)
+		{
+			cVitaForwardObjectBoundsState state;
+			const cVector3f& minimum = apBounds->GetMin();
+			const cVector3f& maximum = apBounds->GetMax();
+			const cVector3f center = apBounds->GetWorldCenter();
+			state.mfMinX = minimum.x;
+			state.mfMaxX = maximum.x;
+			state.mfMinY = minimum.y;
+			state.mfMaxY = maximum.y;
+			state.mfMinZ = minimum.z;
+			state.mfMaxZ = maximum.z;
+			state.mfCenterX = center.x;
+			state.mfCenterY = center.y;
+			state.mfCenterZ = center.z;
+			return state;
 		}
 	}
 
@@ -345,9 +451,22 @@ namespace hpl {
 		cResources *apResources)
 		: iRenderer("VitaForward", apGraphics, apResources, 0),
 		  mpForwardProgram(NULL), mpForwardVertexShader(NULL),
-		  mpForwardFragmentShader(NULL), mpActiveForwardProgram(NULL),
+		  mpForwardFragmentShader(NULL),
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		  mpForwardFastLightMathProgram(NULL),
+		  mpForwardFastLightMathVertexShader(NULL),
+		  mpForwardFastLightMathFragmentShader(NULL),
+#endif
+		  mpForwardSharedDiffuseAlphaProgram(NULL),
+		  mpForwardSharedDiffuseAlphaVertexShader(NULL),
+		  mpForwardSharedDiffuseAlphaFragmentShader(NULL),
+		  mpLitDecalProgram(NULL),
+		  mpLitDecalVertexShader(NULL), mpLitDecalFragmentShader(NULL),
+		  mpActiveForwardProgram(NULL),
 		  mpActiveForwardVars(NULL), mpTransProgram(NULL),
 		  mpTransVertexShader(NULL), mpTransFragmentShader(NULL),
+		  mpTransAddProgram(NULL), mpTransAddVertexShader(NULL),
+		  mpTransAddFragmentShader(NULL),
 		  mpSkyBoxProgram(NULL), mpSkyBoxVertexShader(NULL),
 		  mpSkyBoxFragmentShader(NULL),
 		  mpBloomThresholdProgram(NULL),
@@ -375,13 +494,43 @@ namespace hpl {
 		  mpSceneFrameBuffer(NULL), mpSceneDepthBuffer(NULL),
 		  mpScenePostQuad(NULL), mbScenePostResourcesReady(false),
 		  mbScenePostFrameActive(false), mbLoggedScenePostFailure(false),
+		  mbLoggedInternalEffectsResolveFailure(false),
 		  mbSkipImageTrailAccumulationThisFrame(false),
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		  mbTranslucentRenderingEnabledForDiagnostics(true),
+		  mbDirectLightEvaluationEnabledForDiagnostics(true),
+		  mbFastLightMathEnabledForDiagnostics(false),
+		  mbSelectiveLodEnabledForDiagnostics(false),
+		  mbCompositeGammaEnabledForDiagnostics(true),
+		  mbCompositeProbeEnabledForDiagnostics(false),
+		  mbLastCompositeActiveForDiagnostics(false),
+		  mbLastEffectsCompositeForDiagnostics(false),
+		  mbLastInternalEffectsResolveForDiagnostics(false),
+		  mlLastCompositePreFenceUsForDiagnostics(0),
+		  mlLastCompositeFenceUsForDiagnostics(0),
+		  mlLastSuppressedTranslucentObjectCount(0),
+		  mlLastDirectLightObjectCount(0),
+		  mlLastSuppressedDirectLightObjectCount(0),
+		  mlLastFastLightMathObjectCount(0),
+		  mlLastSelectiveLodDecalCandidateCount(0),
+		  mlLastSelectiveLodDecalFadedCount(0),
+		  mlLastSelectiveLodDecalCulledCount(0),
+		  mlLastSelectiveLodParticleCandidateCount(0),
+		  mlLastSelectiveLodParticleFadedCount(0),
+		  mlLastSelectiveLodParticleCulledCount(0),
+		  mlLastSelectiveLodPruneFrame(-1000),
+#endif
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 		  mpForwardShadowProgram(NULL), mpForwardShadowVertexShader(NULL),
 		  mpForwardShadowFragmentShader(NULL),
 		  mpForwardShadowGoboProgram(NULL),
 		  mpForwardShadowGoboVertexShader(NULL),
-		  mpForwardShadowGoboFragmentShader(NULL), mpShadowProgram(NULL),
+		  mpForwardShadowGoboFragmentShader(NULL),
+		  mpLitDecalShadowProgram(NULL), mpLitDecalShadowVertexShader(NULL),
+		  mpLitDecalShadowFragmentShader(NULL),
+		  mpLitDecalShadowGoboProgram(NULL),
+		  mpLitDecalShadowGoboVertexShader(NULL),
+		  mpLitDecalShadowGoboFragmentShader(NULL), mpShadowProgram(NULL),
 		  mpShadowVertexShader(NULL), mpShadowFragmentShader(NULL),
 		  mpShadowColorTexture(NULL), mpShadowFrameBuffer(NULL),
 		  mpShadowDepthBuffer(NULL), mpFrameShadowLight(NULL),
@@ -401,10 +550,20 @@ namespace hpl {
 		  mbCubeReflectionReady(false),
 #endif
 		  mpLightSlotWorld(NULL), mlLastLightSlotPruneFrame(-1000),
+		  mlFrameLightUploadGeneration(0), mlStaticLightRevision(0),
 		  mbForwardProgramReady(false), mbTransProgramReady(false),
 		  mbSkyBoxProgramReady(false),
 		  mbLoggedFallback(false), mbLoggedUnsupportedMaterials(false),
 		  mbLoggedFirstVisibleScene(false),
+		  mlLastRenderListSetupUs(0), mlLastLightListBuildUs(0),
+		  mlLastSolidPassUs(0), mlLastSolidMaterialUs(0),
+		  mlLastSolidLightSelectionUs(0), mlLastSolidProgramChoiceUs(0),
+		  mlLastSolidSetupUs(0), mlLastSolidLightUploadUs(0),
+		  mlLastSolidDrawUs(0), mlLastSolidEmissionUs(0),
+		  mlLastDecalPassUs(0),
+		  mlLastTranslucentPassUs(0), mlLastPostProcessUs(0),
+		  mlLastSolidObjectCount(0), mlLastTranslucentObjectCount(0),
+		  mlLastVisibleLightCount(0),
 		  mPerformanceSettings(VitaForwardPerformanceSettings())
 	{
 		mpInsanityAmpMap[0] = NULL;
@@ -415,6 +574,11 @@ namespace hpl {
 		mpBloomFrameBuffers[1] = NULL;
 		mpImageTrailHistoryTexture = NULL;
 		mpImageTrailHistoryFrameBuffer = NULL;
+		mpSceneEffectsResolveTexture = NULL;
+		mpSceneEffectsResolveFrameBuffer = NULL;
+		m_mtxParticleInverseView = cMatrixf::Identity;
+		m_mtxParticleIdentity = cMatrixf::Identity;
+		mbParticleInverseViewReady = false;
 		mpActiveForwardProgram = mpForwardProgram;
 		mpActiveForwardVars = &mForwardVars;
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
@@ -425,7 +589,10 @@ namespace hpl {
 		mtxCapturedShadowViewProjection = cMatrixf::Identity;
 #endif
 		mbSetFrameBufferAtBeginRendering = true;
-		mbClearFrameBufferAtBeginRendering = true;
+		// BeginScenePostProcess selects and clears the real first target. Clearing
+		// here would draw two full-screen 960x544 clear passes before immediately
+		// replacing that display scene with the smaller scene-color target.
+		mbClearFrameBufferAtBeginRendering = false;
 		mbSetupOcclusionPlaneForFog = false;
 	}
 
@@ -458,6 +625,11 @@ namespace hpl {
 		{
 			Warning("Vita forward shader unavailable; using visible unlit fallback. "
 				"Save hpl.log and the preceding shader diagnostics.\n");
+		}
+		if(mpLitDecalProgram == NULL)
+		{
+			Warning("Vita lit-decal shader unavailable; decals will use the "
+				"translucent fallback.\n");
 		}
 		if(!mbTransProgramReady)
 		{
@@ -589,12 +761,30 @@ namespace hpl {
 		InvalidateImageTrailHistory();
 		mpImageTrailWorld = NULL;
 		mvFrameLocalLights.clear();
+		mvFrameLightUploadPackets.clear();
+		mvFrameLocalLightBroadPhaseStable.clear();
 		mvFrameLocalLightBroadPhase.clear();
+		mvFrameStaticLocalLightBroadPhaseStable.clear();
+		mvFrameStaticLocalLightBroadPhase.clear();
+		mvFrameDynamicLocalLightBroadPhaseStable.clear();
+		mvFrameDynamicLocalLightBroadPhase.clear();
+		mvFrameLocalLightStaticStateIndices.clear();
+		mvFrameStaticLightLocalStableOrders.clear();
 		mvLightBroadPhaseScratch.clear();
+		mvFrameExpandedSpotEnvelopeRefs.clear();
+		mvFrameExpandedSpotEnvelopes.clear();
 		mvFrameBoxLights.clear();
+		mvFrameBoxStaticStateIndices.clear();
+		mvDynamicLightSelectionScratch.clear();
+		mvStaticLightStateSnapshot.clear();
+		mvStaticLightStateScratch.clear();
 		mLightSlotCache.clear();
 		mpLightSlotWorld = NULL;
 		mlLastLightSlotPruneFrame = -1000;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mSelectiveLodHistory.clear();
+		mlLastSelectiveLodPruneFrame = -1000;
+#endif
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 		mbFrameShadowReady = false;
 		mpFrameShadowLight = NULL;
@@ -612,6 +802,103 @@ namespace hpl {
 	{
 		InvalidateWorldCaches();
 	}
+
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	void cRendererVitaForward::SetSelectiveLodEnabledForDiagnostics(
+		bool abEnabled)
+	{
+		if(mbSelectiveLodEnabledForDiagnostics == abEnabled) return;
+		mbSelectiveLodEnabledForDiagnostics = abEnabled;
+		// Enabling an A/B run must never inherit a visibility decision from an
+		// earlier run, and disabling it must immediately release opaque identities.
+		mSelectiveLodHistory.clear();
+		mlLastSelectiveLodPruneFrame = GetRenderFrameCount();
+	}
+
+	void cRendererVitaForward::PruneSelectiveLodHistoryForDiagnostics()
+	{
+		if(!mbSelectiveLodEnabledForDiagnostics)
+		{
+			if(!mSelectiveLodHistory.empty()) mSelectiveLodHistory.clear();
+			return;
+		}
+
+		const int lRenderFrame = GetRenderFrameCount();
+		if(lRenderFrame < mlLastSelectiveLodPruneFrame)
+		{
+			mSelectiveLodHistory.clear();
+			mlLastSelectiveLodPruneFrame = lRenderFrame;
+			return;
+		}
+		if(lRenderFrame - mlLastSelectiveLodPruneFrame < 120) return;
+
+		tVitaSelectiveLodHistoryMap::iterator it =
+			mSelectiveLodHistory.begin();
+		while(it != mSelectiveLodHistory.end())
+		{
+			tVitaSelectiveLodHistoryMap::iterator current = it++;
+			// The key is deliberately never dereferenced. Expiration relies only on
+			// the copied frame/lifetime state and is therefore safe after destruction.
+			if(VitaSelectiveLodHistoryExpired(current->second, lRenderFrame, 120))
+				mSelectiveLodHistory.erase(current);
+		}
+		mlLastSelectiveLodPruneFrame = lRenderFrame;
+	}
+
+	cVitaSelectiveLodDecision
+	cRendererVitaForward::EvaluateSelectiveLodForDiagnostics(
+		iRenderable *apObject, eVitaSelectiveLodKind aKind)
+	{
+		cVitaSelectiveLodDecision decision;
+		if(!mbSelectiveLodEnabledForDiagnostics || apObject == NULL ||
+			mpCurrentFrustum == NULL ||
+			mpCurrentFrustum->GetProjectionType() != eProjectionType_Perspective)
+			return decision;
+
+		// A decal-material submesh can also be a dynamic gameplay entity. The first
+		// experiment is intentionally narrower: only static decal presentation and
+		// particle emitters are eligible, never ordinary/interactable solid objects.
+		if(aKind == eVitaSelectiveLodKind_Decal && !apObject->IsStatic())
+			return decision;
+		if(aKind == eVitaSelectiveLodKind_Particle &&
+			apObject->GetRenderType() != eRenderableType_ParticleEmitter)
+			return decision;
+		if(aKind != eVitaSelectiveLodKind_Decal &&
+			aKind != eVitaSelectiveLodKind_Particle)
+			return decision;
+
+		cBoundingVolume *pBounds = apObject->GetBoundingVolume();
+		const unsigned int lLifetimeId = apObject->GetVitaRendererLifetimeId();
+		const int lRenderFrame = GetRenderFrameCount();
+		const int lViewportHeight = mbScenePostFrameActive
+			? mPerformanceSettings.mlSceneHeight : mvRenderTargetSize.y;
+		if(pBounds == NULL || lLifetimeId == 0 || lRenderFrame < 0 ||
+			lViewportHeight <= 0)
+			return decision;
+
+		cVitaSelectiveLodHistory& history = mSelectiveLodHistory[apObject];
+		cVitaSelectiveLodInput input;
+		input.mKind = aKind;
+		input.mfBoundingRadius = pBounds->GetRadius();
+		const cVector3f vViewCenter = cMath::MatrixMul(
+			mpCurrentFrustum->GetViewMatrix(), pBounds->GetWorldCenter());
+		input.mfPositiveViewDepth = -vViewCenter.z;
+		input.mfVerticalFovRadians = mpCurrentFrustum->GetFOV();
+		input.mlViewportHeight = lViewportHeight;
+		input.mbWasDrawnLastFrame =
+			VitaSelectiveLodHistoryWasDrawnLastFrame(history, lLifetimeId,
+				lRenderFrame);
+		// Classification above admits no gameplay-bearing renderable. Authored
+		// particle fades are rejected by the caller before reaching this helper.
+		input.mbHasAuthoredDistanceFade = false;
+		input.mbHasPhysics = false;
+		input.mbIsInteractable = false;
+		decision = VitaSelectiveLodEvaluate(input);
+		VitaSelectiveLodCommitHistory(history, lLifetimeId, lRenderFrame,
+			decision.mbDraw);
+		return decision;
+	}
+#endif
 
 	void cRendererVitaForward::SetSepiaPostEffect(iTexture *apColorMap,
 		float afAmount)
@@ -648,6 +935,11 @@ namespace hpl {
 		DestroyInlineProgram(mpForwardShadowGoboProgram,
 			mpForwardShadowGoboVertexShader,
 			mpForwardShadowGoboFragmentShader);
+		DestroyInlineProgram(mpLitDecalShadowGoboProgram,
+			mpLitDecalShadowGoboVertexShader,
+			mpLitDecalShadowGoboFragmentShader);
+		DestroyInlineProgram(mpLitDecalShadowProgram,
+			mpLitDecalShadowVertexShader, mpLitDecalShadowFragmentShader);
 		DestroyInlineProgram(mpForwardShadowProgram,
 			mpForwardShadowVertexShader, mpForwardShadowFragmentShader);
 #endif
@@ -656,10 +948,22 @@ namespace hpl {
 			mpForwardCubeFragmentShader);
 		mbCubeReflectionReady = false;
 #endif
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		DestroyInlineProgram(mpForwardFastLightMathProgram,
+			mpForwardFastLightMathVertexShader,
+			mpForwardFastLightMathFragmentShader);
+#endif
+		DestroyInlineProgram(mpForwardSharedDiffuseAlphaProgram,
+			mpForwardSharedDiffuseAlphaVertexShader,
+			mpForwardSharedDiffuseAlphaFragmentShader);
 		DestroyInlineProgram(mpForwardProgram, mpForwardVertexShader,
 			mpForwardFragmentShader);
+		DestroyInlineProgram(mpLitDecalProgram, mpLitDecalVertexShader,
+			mpLitDecalFragmentShader);
 		DestroyInlineProgram(mpTransProgram, mpTransVertexShader,
 			mpTransFragmentShader);
+		DestroyInlineProgram(mpTransAddProgram, mpTransAddVertexShader,
+			mpTransAddFragmentShader);
 		DestroyInlineProgram(mpSkyBoxProgram, mpSkyBoxVertexShader,
 			mpSkyBoxFragmentShader);
 		mbForwardProgramReady = false;
@@ -667,10 +971,24 @@ namespace hpl {
 		mbSkyBoxProgramReady = false;
 		mbScenePostFrameActive = false;
 		mvFrameLocalLights.clear();
+		mvFrameLightUploadPackets.clear();
+		mvFrameLocalLightBroadPhaseStable.clear();
 		mvFrameLocalLightBroadPhase.clear();
+		mvFrameStaticLocalLightBroadPhaseStable.clear();
+		mvFrameStaticLocalLightBroadPhase.clear();
+		mvFrameDynamicLocalLightBroadPhaseStable.clear();
+		mvFrameDynamicLocalLightBroadPhase.clear();
+		mvFrameLocalLightStaticStateIndices.clear();
+		mvFrameStaticLightLocalStableOrders.clear();
 		mvLightBroadPhaseScratch.clear();
+		mvFrameExpandedSpotEnvelopeRefs.clear();
+		mvFrameExpandedSpotEnvelopes.clear();
 		mvFrameBoxLights.clear();
+		mvFrameBoxStaticStateIndices.clear();
 		mvLightSelectionScratch.clear();
+		mvDynamicLightSelectionScratch.clear();
+		mvStaticLightStateSnapshot.clear();
+		mvStaticLightStateScratch.clear();
 		mLightSlotCache.clear();
 		mpLightSlotWorld = NULL;
 		mlLastLightSlotPruneFrame = -1000;
@@ -689,10 +1007,49 @@ namespace hpl {
 		if(mpForwardProgram)
 		{
 			mpForwardProgram->SetSamplerToUnit("uDiffuseMap", 0);
-			mpForwardProgram->SetSamplerToUnit("uNormalMap", 1);
-			mpForwardProgram->SetSamplerToUnit("uSpecularMap", 2);
 			mpForwardProgram->SetSamplerToUnit("uAuxMap", 3);
 			ResolveForwardProgramVariables(mpForwardProgram, mForwardVars);
+		}
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mpForwardFastLightMathProgram = CreateInlineProgram(
+			"VitaForwardSolidFastLightMath",
+			&mpForwardFastLightMathVertexShader,
+			&mpForwardFastLightMathFragmentShader);
+		if(mpForwardFastLightMathProgram)
+		{
+			mpForwardFastLightMathProgram->SetSamplerToUnit("uDiffuseMap", 0);
+			mpForwardFastLightMathProgram->SetSamplerToUnit("uAuxMap", 3);
+			ResolveForwardProgramVariables(mpForwardFastLightMathProgram,
+				mForwardFastLightMathVars);
+		}
+		else
+		{
+			Warning("Vita forward diagnostics: fast-light-math shader is "
+				"unavailable; LIGHTMATH ON will be rejected.\n");
+		}
+#endif
+		if(VitaGxmForwardSharedDiffuseAlphaEnabled())
+		{
+			mpForwardSharedDiffuseAlphaProgram = CreateInlineProgram(
+				"VitaForwardSolidSharedDiffuseAlpha",
+				&mpForwardSharedDiffuseAlphaVertexShader,
+				&mpForwardSharedDiffuseAlphaFragmentShader);
+		}
+		if(mpForwardSharedDiffuseAlphaProgram)
+		{
+			/* The static specialization exposes only the shared texture once. */
+			mpForwardSharedDiffuseAlphaProgram->SetSamplerToUnit(
+				"uDiffuseMap", 0);
+			ResolveForwardProgramVariables(mpForwardSharedDiffuseAlphaProgram,
+				mForwardSharedDiffuseAlphaVars);
+		}
+		mpLitDecalProgram = CreateInlineProgram("VitaForwardLitDecal",
+			&mpLitDecalVertexShader, &mpLitDecalFragmentShader);
+		if(mpLitDecalProgram)
+		{
+			mpLitDecalProgram->SetSamplerToUnit("uDiffuseMap", 0);
+			mpLitDecalProgram->SetSamplerToUnit("uAuxMap", 3);
+			ResolveForwardProgramVariables(mpLitDecalProgram, mLitDecalVars);
 		}
 
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
@@ -710,6 +1067,20 @@ namespace hpl {
 				kVitaForwardShadowTextureUnit);
 			ResolveForwardProgramVariables(mpForwardShadowProgram,
 				mForwardShadowVars);
+		}
+		mpLitDecalShadowProgram = CreateInlineProgram(
+			"VitaForwardLitDecalShadow", &mpLitDecalShadowVertexShader,
+			&mpLitDecalShadowFragmentShader);
+		if(mpLitDecalShadowProgram)
+		{
+			mpLitDecalShadowProgram->SetSamplerToUnit("uDiffuseMap", 0);
+			mpLitDecalShadowProgram->SetSamplerToUnit("uNormalMap", 1);
+			mpLitDecalShadowProgram->SetSamplerToUnit("uSpecularMap", 2);
+			mpLitDecalShadowProgram->SetSamplerToUnit("uAuxMap", 3);
+			mpLitDecalShadowProgram->SetSamplerToUnit("uShadowMap",
+				kVitaForwardShadowTextureUnit);
+			ResolveForwardProgramVariables(mpLitDecalShadowProgram,
+				mLitDecalShadowVars);
 		}
 
 		const int lFragmentTextureUnits =
@@ -739,6 +1110,29 @@ namespace hpl {
 			{
 				Warning("Vita forward: the spotlight-gobo shader is "
 					"unavailable; continuing with ordinary spotlight shadows.\n");
+			}
+
+			mpLitDecalShadowGoboProgram = CreateInlineProgram(
+				"VitaForwardLitDecalShadowGobo",
+				&mpLitDecalShadowGoboVertexShader,
+				&mpLitDecalShadowGoboFragmentShader);
+			if(mpLitDecalShadowGoboProgram)
+			{
+				mpLitDecalShadowGoboProgram->SetSamplerToUnit("uDiffuseMap", 0);
+				mpLitDecalShadowGoboProgram->SetSamplerToUnit("uNormalMap", 1);
+				mpLitDecalShadowGoboProgram->SetSamplerToUnit("uSpecularMap", 2);
+				mpLitDecalShadowGoboProgram->SetSamplerToUnit("uAuxMap", 3);
+				mpLitDecalShadowGoboProgram->SetSamplerToUnit("uShadowMap",
+					kVitaForwardShadowTextureUnit);
+				mpLitDecalShadowGoboProgram->SetSamplerToUnit("uGoboMap",
+					kVitaForwardGoboTextureUnit);
+				ResolveForwardProgramVariables(mpLitDecalShadowGoboProgram,
+					mLitDecalShadowGoboVars);
+			}
+			else
+			{
+				Warning("Vita forward: the lit-decal spotlight-gobo shader is "
+					"unavailable; decals will retain lighting without the gobo.\n");
 			}
 		}
 		else if(mPerformanceSettings.mbSpotGobos)
@@ -818,7 +1212,17 @@ namespace hpl {
 		if(mpTransProgram)
 		{
 			mpTransProgram->SetSamplerToUnit("uDiffuseMap", 0);
-			ResolveTransProgramVariables();
+			ResolveTransProgramVariables(mpTransProgram, mTransVars);
+		}
+		if(VitaGxmForwardTranslucentAddEnabled())
+		{
+			mpTransAddProgram = CreateInlineProgram("VitaForwardTranslucentAdd",
+				&mpTransAddVertexShader, &mpTransAddFragmentShader);
+		}
+		if(mpTransAddProgram)
+		{
+			mpTransAddProgram->SetSamplerToUnit("uDiffuseMap", 0);
+			ResolveTransProgramVariables(mpTransAddProgram, mTransAddVars);
 		}
 
 		mpSkyBoxProgram = CreateInlineProgram("VitaForwardSkyBox",
@@ -1032,18 +1436,18 @@ namespace hpl {
 	}
 #endif
 
-	void cRendererVitaForward::ResolveTransProgramVariables()
+	void cRendererVitaForward::ResolveTransProgramVariables(
+		iGpuProgram *apProgram, cTransProgramVars& aVars)
 	{
-		mTransVars.mlHasDiffuse = mpTransProgram->GetVariableId("uHasDiffuse");
-		mTransVars.mlAlpha = mpTransProgram->GetVariableId("uAlpha");
-		mTransVars.mlBlendMode = mpTransProgram->GetVariableId("uBlendMode");
-		mTransVars.mlCoverage = mpTransProgram->GetVariableId("uCoverage");
-		mTransVars.mlFogEnabled = mpTransProgram->GetVariableId("uFogEnabled");
-		mTransVars.mlFogStartLength = mpTransProgram->GetVariableId("uFogStartLength");
-		mTransVars.mlFogColor = mpTransProgram->GetVariableId("uFogColor");
-		mTransVars.mlFogFalloff = mpTransProgram->GetVariableId("uFogFalloff");
-		mTransVars.mlInverseGamma =
-			mpTransProgram->GetVariableId("uInverseGamma");
+		aVars.mlHasDiffuse = apProgram->GetVariableId("uHasDiffuse");
+		aVars.mlAlpha = apProgram->GetVariableId("uAlpha");
+		aVars.mlBlendMode = apProgram->GetVariableId("uBlendMode");
+		aVars.mlCoverage = apProgram->GetVariableId("uCoverage");
+		aVars.mlFogEnabled = apProgram->GetVariableId("uFogEnabled");
+		aVars.mlFogStartLength = apProgram->GetVariableId("uFogStartLength");
+		aVars.mlFogColor = apProgram->GetVariableId("uFogColor");
+		aVars.mlFogFalloff = apProgram->GetVariableId("uFogFalloff");
+		aVars.mlInverseGamma = apProgram->GetVariableId("uInverseGamma");
 	}
 
 	void cRendererVitaForward::ResolveSkyBoxProgramVariables()
@@ -1118,8 +1522,27 @@ namespace hpl {
 		mpSceneColorTexture = mpGraphics->CreateTexture(
 			"VitaForwardSceneColor", eTextureType_2D,
 			eTextureUsage_RenderTarget);
-		if(mpSceneColorTexture == NULL ||
-			!mpSceneColorTexture->CreateFromRawData(
+		if(mpSceneColorTexture == NULL)
+		{
+			Error("Vita scene post: could not create the scene-color texture.\n");
+			DestroyScenePostResources();
+			return false;
+		}
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS) && \
+	(defined(HPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT) || \
+	 defined(HPL2_VITA_FORWARD_SCENE_COLOR_CDRAM_EXPERIMENT))
+		cTextureVitaGxm *pVitaSceneColor =
+			dynamic_cast<cTextureVitaGxm*>(mpSceneColorTexture);
+		if(pVitaSceneColor == NULL ||
+			!pVitaSceneColor->RequestDedicatedCdramForDiagnostics())
+		{
+			Error("Vita scene post: could not request dedicated CDRAM for the "
+				"scene-color texture.\n");
+			DestroyScenePostResources();
+			return false;
+		}
+#endif
+		if(!mpSceneColorTexture->CreateFromRawData(
 				cVector3l(mPerformanceSettings.mlSceneWidth,
 					mPerformanceSettings.mlSceneHeight, 1),
 				ePixelFormat_RGBA, NULL))
@@ -1130,13 +1553,31 @@ namespace hpl {
 			DestroyScenePostResources();
 			return false;
 		}
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS) && \
+	(defined(HPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT) || \
+	 defined(HPL2_VITA_FORWARD_SCENE_COLOR_CDRAM_EXPERIMENT))
+		Log("[vita-gxm-cdram] scene-color requested=%s actual=%s fallback=%u\n",
+			VitaGxmMemoryDomainName(eVitaGxmMemoryDomain_DedicatedCdram),
+			VitaGxmMemoryDomainName(
+				pVitaSceneColor->GetActualMemoryDomainForDiagnostics()),
+			pVitaSceneColor->UsedMemoryDomainFallbackForDiagnostics()
+				? 1u : 0u);
+#endif
 		mpSceneColorTexture->SetFilter(eTextureFilter_Bilinear);
 		mpSceneColorTexture->SetWrapSTR(eTextureWrap_ClampToEdge);
 
+		const cVector2l vSceneSize(mPerformanceSettings.mlSceneWidth,
+			mPerformanceSettings.mlSceneHeight);
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS) && \
+	(defined(HPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT) || \
+	 defined(HPL2_VITA_FORWARD_SCENE_DEPTH_CDRAM_EXPERIMENT))
+		mpSceneDepthBuffer =
+			mpGraphics->CreateVitaForwardSceneDepthInCdramForDiagnostics(
+				vSceneSize);
+#else
 		mpSceneDepthBuffer = mpGraphics->CreateDepthStencilBuffer(
-			cVector2l(mPerformanceSettings.mlSceneWidth,
-				mPerformanceSettings.mlSceneHeight),
-			16, 0, false);
+			vSceneSize, 16, 0, false);
+#endif
 		mpSceneFrameBuffer = mpGraphics->CreateFrameBuffer(
 			"VitaForwardSceneBuffer");
 		if(mpSceneDepthBuffer == NULL || mpSceneFrameBuffer == NULL)
@@ -1153,6 +1594,65 @@ namespace hpl {
 				"validate.\n");
 			DestroyScenePostResources();
 			return false;
+		}
+
+		/*
+		 * The scene itself is already rendered at this resolution. Keep the
+		 * expensive distortion/radial/sepia shader here too, then let the cheap
+		 * one-sample composite perform the 960x544 upscale and final gamma. This
+		 * cuts effect-fragment coverage by four without changing world projection,
+		 * temporal-trail order, or the authored effect math.
+		 */
+		if(mpSceneEffectsCompositeProgram != NULL)
+		{
+			mpSceneEffectsResolveTexture = mpGraphics->CreateTexture(
+				"VitaForwardSceneEffectsResolve", eTextureType_2D,
+				eTextureUsage_RenderTarget);
+			if(mpSceneEffectsResolveTexture != NULL &&
+				mpSceneEffectsResolveTexture->CreateFromRawData(
+					cVector3l(VitaForwardInternalEffectsResolveDimension(
+							mPerformanceSettings.mlSceneWidth),
+						VitaForwardInternalEffectsResolveDimension(
+							mPerformanceSettings.mlSceneHeight), 1),
+					ePixelFormat_RGBA, NULL))
+			{
+				mpSceneEffectsResolveTexture->SetFilter(eTextureFilter_Bilinear);
+				mpSceneEffectsResolveTexture->SetWrapSTR(
+					eTextureWrap_ClampToEdge);
+				mpSceneEffectsResolveFrameBuffer = mpGraphics->CreateFrameBuffer(
+					"VitaForwardSceneEffectsResolveBuffer");
+				if(mpSceneEffectsResolveFrameBuffer != NULL)
+				{
+					mpSceneEffectsResolveFrameBuffer->SetTexture2D(0,
+						mpSceneEffectsResolveTexture);
+					if(!mpSceneEffectsResolveFrameBuffer->CompileAndValidate())
+					{
+						mpGraphics->DestroyFrameBuffer(
+							mpSceneEffectsResolveFrameBuffer);
+						mpSceneEffectsResolveFrameBuffer = NULL;
+					}
+				}
+			}
+			if(mpSceneEffectsResolveTexture == NULL ||
+				mpSceneEffectsResolveFrameBuffer == NULL)
+			{
+				if(mpSceneEffectsResolveFrameBuffer)
+					mpGraphics->DestroyFrameBuffer(
+						mpSceneEffectsResolveFrameBuffer);
+				if(mpSceneEffectsResolveTexture)
+					mpGraphics->DestroyTexture(mpSceneEffectsResolveTexture);
+				mpSceneEffectsResolveFrameBuffer = NULL;
+				mpSceneEffectsResolveTexture = NULL;
+				Warning("Vita scene post: internal effects resolve allocation "
+					"failed; effects will use the full-display fallback.\n");
+			}
+			else
+			{
+				Log("Vita screen effects resolve: %dx%d linear target before "
+					"the final 960x544 gamma/upscale.\n",
+					mPerformanceSettings.mlSceneWidth,
+					mPerformanceSettings.mlSceneHeight);
+			}
 		}
 
 		for(int i = 0; mPerformanceSettings.mbNativeBloom && i < 2; ++i)
@@ -1198,8 +1698,10 @@ namespace hpl {
 			eTextureUsage_RenderTarget);
 		if(mpImageTrailHistoryTexture != NULL &&
 			mpImageTrailHistoryTexture->CreateFromRawData(
-				cVector3l(mPerformanceSettings.mlSceneWidth,
-					mPerformanceSettings.mlSceneHeight, 1),
+				cVector3l(VitaForwardImageTrailHistoryDimension(
+						mPerformanceSettings.mlSceneWidth),
+					VitaForwardImageTrailHistoryDimension(
+						mPerformanceSettings.mlSceneHeight), 1),
 				ePixelFormat_RGBA, NULL))
 		{
 			mpImageTrailHistoryTexture->SetFilter(eTextureFilter_Bilinear);
@@ -1294,6 +1796,10 @@ namespace hpl {
 			mpGraphics->DestroyFrameBuffer(mpImageTrailHistoryFrameBuffer);
 		if(mpImageTrailHistoryTexture)
 			mpGraphics->DestroyTexture(mpImageTrailHistoryTexture);
+		if(mpSceneEffectsResolveFrameBuffer)
+			mpGraphics->DestroyFrameBuffer(mpSceneEffectsResolveFrameBuffer);
+		if(mpSceneEffectsResolveTexture)
+			mpGraphics->DestroyTexture(mpSceneEffectsResolveTexture);
 		if(mpSceneFrameBuffer)
 			mpGraphics->DestroyFrameBuffer(mpSceneFrameBuffer);
 		if(mpSceneDepthBuffer)
@@ -1305,6 +1811,8 @@ namespace hpl {
 		mpSceneColorTexture = NULL;
 		mpImageTrailHistoryFrameBuffer = NULL;
 		mpImageTrailHistoryTexture = NULL;
+		mpSceneEffectsResolveFrameBuffer = NULL;
+		mpSceneEffectsResolveTexture = NULL;
 	}
 
 	bool cRendererVitaForward::SetScenePostFrameBuffer(
@@ -1369,14 +1877,31 @@ namespace hpl {
 		SetVertexBuffer(mpScenePostQuad);
 	}
 
-	void cRendererVitaForward::DrawSceneComposite(iTexture *apSceneTexture)
+	void cRendererVitaForward::DrawSceneComposite(iTexture *apSceneTexture,
+		bool abRecordDiagnostics)
 	{
+#if !defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		(void)abRecordDiagnostics;
+#endif
 		iTexture *pSceneTexture = apSceneTexture != NULL
 			? apSceneTexture : mpSceneColorTexture;
 		SetupScenePostDraw(mpSceneCompositeProgram);
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const float fInverseGamma = VitaForwardCompositeAbInverseGamma(
+			mpLowLevelGraphics->GetGammaCorrection(),
+			mbCompositeGammaEnabledForDiagnostics);
+		if(abRecordDiagnostics)
+		{
+			mbLastCompositeActiveForDiagnostics = true;
+			mbLastEffectsCompositeForDiagnostics = false;
+		}
+		mpSceneCompositeProgram->SetFloat(mSceneCompositeVars.mlInverseGamma,
+			fInverseGamma);
+#else
 		mpSceneCompositeProgram->SetFloat(mSceneCompositeVars.mlInverseGamma,
 			VitaForwardCompositeInverseGamma(
 				mpLowLevelGraphics->GetGammaCorrection()));
+#endif
 		SetTexture(0, pSceneTexture);
 		SetTextureRange(NULL, 1);
 		DrawCurrent();
@@ -1407,15 +1932,30 @@ namespace hpl {
 
 	void cRendererVitaForward::DrawSceneEffectsComposite(
 		iTexture *apSceneTexture,
-		bool abApplyDistortion)
+		bool abApplyDistortion,
+		bool abApplyFinalGamma)
 	{
 		iTexture *pSceneTexture = apSceneTexture != NULL
 			? apSceneTexture : mpSceneColorTexture;
 		SetupScenePostDraw(mpSceneEffectsCompositeProgram);
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const float fInverseGamma = abApplyFinalGamma
+			? VitaForwardCompositeAbInverseGamma(
+				mpLowLevelGraphics->GetGammaCorrection(),
+				mbCompositeGammaEnabledForDiagnostics)
+			: VitaForwardInternalEffectsInverseGamma();
+		mbLastCompositeActiveForDiagnostics = true;
+		mbLastEffectsCompositeForDiagnostics = true;
+		mpSceneEffectsCompositeProgram->SetFloat(
+			mSceneEffectsCompositeVars.mlInverseGamma, fInverseGamma);
+#else
 		mpSceneEffectsCompositeProgram->SetFloat(
 			mSceneEffectsCompositeVars.mlInverseGamma,
-			VitaForwardCompositeInverseGamma(
-				mpLowLevelGraphics->GetGammaCorrection()));
+			abApplyFinalGamma
+				? VitaForwardCompositeInverseGamma(
+					mpLowLevelGraphics->GetGammaCorrection())
+				: VitaForwardInternalEffectsInverseGamma());
+#endif
 		mpSceneEffectsCompositeProgram->SetVec2f(
 			mSceneEffectsCompositeVars.mlSceneTexel,
 			1.0f / (float)mPerformanceSettings.mlSceneWidth,
@@ -1587,19 +2127,74 @@ namespace hpl {
 		const bool bImageTrailHistoryReady = bImageTrail &&
 			!mbImageTrailHistoryNeedsClear;
 
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		if(mbCompositeProbeEnabledForDiagnostics)
+		{
+			const SceUInt64 probeStart = sceKernelGetSystemTimeWide();
+			mpLowLevelGraphics->WaitAndFinishRendering();
+			mlLastCompositePreFenceUsForDiagnostics =
+				VitaForwardElapsedUs(probeStart);
+		}
+#endif
+		// Distortion is already baked into persistent trail history. Radial blur and
+		// sepia remain after the recurrence, matching the desktop effect order.
+		const bool bHistoryNeedsFinalEffects =
+			mpSceneEffectsCompositeProgram != NULL &&
+			(mfRadialBlurSize > 0.0001f || mfSepiaAmount > 0.0001f);
+		const bool bNeedsFinalEffects = bImageTrailHistoryReady
+			? bHistoryNeedsFinalEffects : HasVisibleSceneEffects();
+		iTexture *pFinalSceneTexture = bImageTrailHistoryReady
+			? mpImageTrailHistoryTexture : mpSceneColorTexture;
+		const bool bApplyFinalDistortion = !bImageTrailHistoryReady;
+		bool bInternalEffectsResolved = false;
+		if(bNeedsFinalEffects && mpSceneEffectsResolveTexture != NULL &&
+			mpSceneEffectsResolveFrameBuffer != NULL)
+		{
+			if(SetScenePostFrameBuffer(mpSceneEffectsResolveFrameBuffer, false))
+			{
+				DrawSceneEffectsComposite(pFinalSceneTexture,
+					bApplyFinalDistortion, false);
+				bInternalEffectsResolved = true;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				mbLastInternalEffectsResolveForDiagnostics = true;
+#endif
+			}
+			else if(!mbLoggedInternalEffectsResolveFailure)
+			{
+				Warning("Vita scene post: internal effects target selection "
+					"failed; using the full-display fallback.\n");
+				mbLoggedInternalEffectsResolveFailure = true;
+			}
+		}
+
 		if(!SetScenePostFrameBuffer(NULL, true))
 		{
 			FailScenePostProcess("final display composite", false);
 			return;
 		}
-		if(bImageTrailHistoryReady && mpSceneEffectsCompositeProgram != NULL)
-			DrawSceneEffectsComposite(mpImageTrailHistoryTexture, false);
-		else if(bImageTrailHistoryReady)
-			DrawSceneComposite(mpImageTrailHistoryTexture);
-		else if(HasVisibleSceneEffects())
-			DrawSceneEffectsComposite();
+		if(bInternalEffectsResolved)
+		{
+			// The effect target remains linear; final gamma is applied exactly once
+			// here. Do not overwrite the per-frame effects diagnostic bit.
+			DrawSceneComposite(mpSceneEffectsResolveTexture, false);
+		}
+		else if(bNeedsFinalEffects)
+		{
+			// Allocation or target selection failure retains the old visible path.
+			DrawSceneEffectsComposite(pFinalSceneTexture,
+				bApplyFinalDistortion, true);
+		}
 		else
-			DrawSceneComposite();
+			DrawSceneComposite(pFinalSceneTexture);
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		if(mbCompositeProbeEnabledForDiagnostics)
+		{
+			const SceUInt64 probeStart = sceKernelGetSystemTimeWide();
+			mpLowLevelGraphics->WaitAndFinishRendering();
+			mlLastCompositeFenceUsForDiagnostics =
+				VitaForwardElapsedUs(probeStart);
+		}
+#endif
 		mbScenePostFrameActive = false;
 	}
 
@@ -1611,11 +2206,25 @@ namespace hpl {
 
 	void cRendererVitaForward::CopyToFrameBuffer()
 	{
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mbLastCompositeActiveForDiagnostics = false;
+		mbLastEffectsCompositeForDiagnostics = false;
+		mbLastInternalEffectsResolveForDiagnostics = false;
+		mlLastCompositePreFenceUsForDiagnostics = 0;
+		mlLastCompositeFenceUsForDiagnostics = 0;
+		const SceUInt64 start = sceKernelGetSystemTimeWide();
+#endif
 		RunScenePostProcess();
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlLastPostProcessUs = VitaForwardElapsedUs(start);
+#endif
 	}
 
 	void cRendererVitaForward::SetupRenderList()
 	{
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const SceUInt64 start = sceKernelGetSystemTimeWide();
+#endif
 		mpCurrentRenderList->Setup(mfCurrentFrameTime, mpCurrentFrustum);
 		CheckForVisibleAndAddToList(
 			mpCurrentWorld->GetRenderableContainer(eWorldContainerType_Static),
@@ -1627,12 +2236,50 @@ namespace hpl {
 		mpCurrentRenderList->Compile(eRenderListCompileFlag_Diffuse |
 			eRenderListCompileFlag_Decal |
 			eRenderListCompileFlag_Translucent);
+		mlLastSolidObjectCount = static_cast<unsigned int>(
+			cMath::Max(mpCurrentRenderList->GetSolidObjectNum(), 0));
+		mlLastTranslucentObjectCount = static_cast<unsigned int>(
+			cMath::Max(mpCurrentRenderList->GetTransObjectNum(), 0));
+		mlLastVisibleLightCount = static_cast<unsigned int>(
+			cMath::Max(mpCurrentRenderList->GetLightNum(), 0));
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlLastRenderListSetupUs = VitaForwardElapsedUs(start);
+#endif
 	}
 
 	void cRendererVitaForward::RenderObjects()
 	{
-		BeginScenePostProcess();
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlLastSuppressedTranslucentObjectCount = 0;
+		mlLastDirectLightObjectCount = 0;
+		mlLastSuppressedDirectLightObjectCount = 0;
+		mlLastFastLightMathObjectCount = 0;
+		mlLastSelectiveLodDecalCandidateCount = 0;
+		mlLastSelectiveLodDecalFadedCount = 0;
+		mlLastSelectiveLodDecalCulledCount = 0;
+		mlLastSelectiveLodParticleCandidateCount = 0;
+		mlLastSelectiveLodParticleFadedCount = 0;
+		mlLastSelectiveLodParticleCulledCount = 0;
+		PruneSelectiveLodHistoryForDiagnostics();
+#endif
+		if(!BeginScenePostProcess())
+		{
+			// Reflection/sub-viewport renders and a failed post resource path still
+			// need the base renderer's ordinary clear, which the Vita fast path
+			// deliberately defers until the actual first target is known.
+			SetFrameBuffer(mpCurrentRenderTarget->mpFrameBuffer, true, true);
+			mpLowLevelGraphics->SetClearColor(mpCurrentSettings->mClearColor);
+			mpLowLevelGraphics->SetClearDepth(1.0f);
+			ClearFrameBuffer(eClearFrameBufferFlag_Color |
+				eClearFrameBufferFlag_Depth, false);
+		}
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		SceUInt64 phaseStart = sceKernelGetSystemTimeWide();
+#endif
 		BuildFrameLightLists();
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlLastLightListBuildUs = VitaForwardElapsedUs(phaseStart);
+#endif
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 		RenderFrameShadowMap();
 #endif
@@ -1648,17 +2295,35 @@ namespace hpl {
 				(int)mvFrameBoxLights.size());
 			mbLoggedFirstVisibleScene = true;
 		}
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		phaseStart = sceKernelGetSystemTimeWide();
+#endif
 		RenderSolidObjects();
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlLastSolidPassUs = VitaForwardElapsedUs(phaseStart);
+#endif
 
 		// Register halo sources for backends that can answer non-blocking queries.
 		// The translucent pass uses a depth-tested fallback when Vita cannot.
 		AssignAndRenderOcclusionQueryObjects(false, NULL, true);
 
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		phaseStart = sceKernelGetSystemTimeWide();
+#endif
 		RenderDecals();
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlLastDecalPassUs = VitaForwardElapsedUs(phaseStart);
+#endif
 		RunCallback(eRendererMessage_PostGBuffer);
 		RenderSkyBox();
 		RunCallback(eRendererMessage_PostSolid);
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		phaseStart = sceKernelGetSystemTimeWide();
+#endif
 		RenderTranslucent();
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlLastTranslucentPassUs = VitaForwardElapsedUs(phaseStart);
+#endif
 		RunCallback(eRendererMessage_PostTranslucent);
 	}
 
@@ -1706,12 +2371,19 @@ namespace hpl {
 
 	void cRendererVitaForward::BuildFrameLightLists()
 	{
+		// This token also distinguishes multiple render views within one engine
+		// frame. Zero remains the never-built value after construction.
+		++mlFrameLightUploadGeneration;
+		if(mlFrameLightUploadGeneration == 0)
+			++mlFrameLightUploadGeneration;
+
 		const int lRenderFrame = GetRenderFrameCount();
 		if(mpLightSlotWorld != mpCurrentWorld)
 		{
 			// A map transition destroys both renderables and lights. Never retain
 			// opaque selection identities across that lifetime boundary.
 			mLightSlotCache.clear();
+			mvStaticLightStateSnapshot.clear();
 			mpLightSlotWorld = mpCurrentWorld;
 			mlLastLightSlotPruneFrame = lRenderFrame;
 		}
@@ -1724,9 +2396,10 @@ namespace hpl {
 		}
 		else if(lRenderFrame - mlLastLightSlotPruneFrame >= 120)
 		{
-			// Static renderables retain their slots indefinitely while they are
-			// drawn. Remove entries not touched for two seconds at 60 Hz so hidden
-			// or destroyed objects cannot grow this bounded cache forever.
+			// Renderables with transform-stable bounds retain exact static-light
+			// influence and optional slot state while they are drawn. Remove entries
+			// not touched for two seconds at 60 Hz so hidden or destroyed objects
+			// cannot grow this bounded cache forever.
 			tLightSlotCache::iterator it = mLightSlotCache.begin();
 			while(it != mLightSlotCache.end())
 			{
@@ -1739,31 +2412,66 @@ namespace hpl {
 		}
 
 		mvFrameLocalLights.resize(0);
+		mvFrameLightUploadPackets.resize(0);
+		mvFrameLocalLightBroadPhaseStable.resize(0);
 		mvFrameLocalLightBroadPhase.resize(0);
+		mvFrameStaticLocalLightBroadPhaseStable.resize(0);
+		mvFrameStaticLocalLightBroadPhase.resize(0);
+		mvFrameDynamicLocalLightBroadPhaseStable.resize(0);
+		mvFrameDynamicLocalLightBroadPhase.resize(0);
+		mvFrameLocalLightStaticStateIndices.resize(0);
+		mvFrameStaticLightLocalStableOrders.resize(0);
+		mvFrameExpandedSpotEnvelopeRefs.resize(0);
+		mvFrameExpandedSpotEnvelopes.resize(0);
 		mvFrameBoxLights.resize(0);
+		mvFrameBoxStaticStateIndices.resize(0);
+		mvStaticLightStateScratch.resize(0);
 		const int lLightCount = (int)mpCurrentWorld->GetLightList()->size();
 		mvFrameLocalLights.reserve(lLightCount);
+		mvFrameLightUploadPackets.reserve(lLightCount);
+		mvFrameLocalLightBroadPhaseStable.reserve(lLightCount);
 		mvFrameLocalLightBroadPhase.reserve(lLightCount);
+		mvFrameStaticLocalLightBroadPhaseStable.reserve(lLightCount);
+		mvFrameStaticLocalLightBroadPhase.reserve(lLightCount);
+		mvFrameDynamicLocalLightBroadPhaseStable.reserve(lLightCount);
+		mvFrameDynamicLocalLightBroadPhase.reserve(lLightCount);
+		mvFrameLocalLightStaticStateIndices.reserve(lLightCount);
+		mvFrameStaticLightLocalStableOrders.reserve(lLightCount);
+		mvFrameExpandedSpotEnvelopeRefs.reserve(lLightCount);
+		mvFrameExpandedSpotEnvelopes.reserve(lLightCount);
 		mvFrameBoxLights.reserve(lLightCount);
+		mvFrameBoxStaticStateIndices.reserve(lLightCount);
+		mvStaticLightStateScratch.reserve(lLightCount);
 		// Capacity is established once per frame, before any renderable enters the
 		// per-object selection hot path. Every object's crowded candidate list can
 		// therefore reuse this storage without allocating.
 		mvLightSelectionScratch.reserve(lLightCount);
+		mvDynamicLightSelectionScratch.reserve(lLightCount);
 		mvLightBroadPhaseScratch.reserve(lLightCount);
 
 		// Use the world's stable light order rather than the camera-frustum light
 		// list. Rotating the camera must not replace a light across an entire
 		// combined static mesh merely because its volume left the render list.
 		cLightListIterator lightIt = mpCurrentWorld->GetLightIterator();
+		unsigned int lAuthoredOrder = 0;
 		while(lightIt.HasNext())
 		{
 			iLight *pLight = lightIt.Next();
+			const unsigned int lThisAuthoredOrder = lAuthoredOrder++;
 			if(pLight == NULL || !pLight->GetVisibleVar() ||
 				LightPotentialIntensity(pLight) <= 0.0001f)
 				continue;
 
 			if(pLight->GetLightType() == eLightType_Box)
+			{
 				mvFrameBoxLights.push_back(static_cast<cLightBox*>(pLight));
+				if(pLight->IsStatic())
+				{
+					mvStaticLightStateScratch.push_back(
+						BuildStaticLightState(pLight, lThisAuthoredOrder));
+					mvFrameStaticLightLocalStableOrders.push_back(0xFFFFFFFFu);
+				}
+			}
 			else if(pLight->GetLightType() == eLightType_Point ||
 				pLight->GetLightType() == eLightType_Spot)
 			{
@@ -1771,18 +2479,97 @@ namespace hpl {
 				if(fPotentialRadius <= 0.0001f) continue;
 				const unsigned int lStableOrder =
 					static_cast<unsigned int>(mvFrameLocalLights.size());
+				unsigned int lStaticStateIndex = 0xFFFFFFFFu;
+				if(pLight->IsStatic())
+				{
+					lStaticStateIndex = static_cast<unsigned int>(
+						mvStaticLightStateScratch.size());
+					mvStaticLightStateScratch.push_back(
+						BuildStaticLightState(pLight, lThisAuthoredOrder));
+					mvFrameStaticLightLocalStableOrders.push_back(lStableOrder);
+				}
 				mvFrameLocalLights.push_back(pLight);
+				mvFrameLocalLightStaticStateIndices.push_back(
+					lStaticStateIndex);
+				cVitaForwardFrameLightUploadPacket uploadPacket;
+				BuildFrameLightUploadPacket(pLight, lStableOrder, uploadPacket);
+				mvFrameLightUploadPackets.push_back(uploadPacket);
 				const cVector3f& vPosition = pLight->GetWorldPosition();
-				mvFrameLocalLightBroadPhase.push_back(
+				const cVitaForwardLightBroadPhaseEntry broadPhaseEntry =
 					VitaForwardMakeLightBroadPhaseEntry(pLight,
 						vPosition.x, vPosition.y, vPosition.z,
-						fPotentialRadius, lStableOrder));
+						fPotentialRadius, lStableOrder);
+				mvFrameLocalLightBroadPhaseStable.push_back(broadPhaseEntry);
+				if(lStaticStateIndex != 0xFFFFFFFFu)
+				{
+					mvFrameStaticLocalLightBroadPhaseStable.push_back(
+						broadPhaseEntry);
+				}
+				else
+				{
+					mvFrameDynamicLocalLightBroadPhaseStable.push_back(
+						broadPhaseEntry);
+				}
+
+				cFrameExpandedSpotEnvelopeRef envelopeRef;
+				if(pLight->GetLightType() == eLightType_Spot)
+				{
+					const float fSelectionRadius =
+						LightSelectionRadius(pLight);
+					if(VitaForwardSpotSelectionNeedsExpandedFrustum(
+						fSelectionRadius, pLight->GetRadius()))
+					{
+						envelopeRef.mfSelectionRadius = fSelectionRadius;
+						envelopeRef.mbPrepared = true;
+						cFrustum envelopeFrustum;
+						if(BuildSpotSelectionEnvelopeFrustum(
+							static_cast<cLightSpot*>(pLight),
+							fSelectionRadius, envelopeFrustum))
+						{
+							envelopeRef.mlFrustumIndex = static_cast<int>(
+								mvFrameExpandedSpotEnvelopes.size());
+							mvFrameExpandedSpotEnvelopes.push_back(
+								envelopeFrustum);
+						}
+					}
+				}
+				mvFrameExpandedSpotEnvelopeRefs.push_back(envelopeRef);
 			}
 		}
 
-		std::sort(mvFrameLocalLightBroadPhase.begin(),
-			mvFrameLocalLightBroadPhase.end(),
-			cVitaForwardLightBroadPhaseMinXLess());
+		// Selection visits modest light lists directly in authored order. Build
+		// and sort the duplicate Min-X arrays only when their corresponding path
+		// will consume them; this leaves candidate membership and order unchanged.
+		if(!VitaForwardLightBroadPhaseUsesStableLinearScan(
+			static_cast<unsigned int>(
+				mvFrameLocalLightBroadPhaseStable.size())))
+		{
+			mvFrameLocalLightBroadPhase =
+				mvFrameLocalLightBroadPhaseStable;
+			std::sort(mvFrameLocalLightBroadPhase.begin(),
+				mvFrameLocalLightBroadPhase.end(),
+				cVitaForwardLightBroadPhaseMinXLess());
+		}
+		if(!VitaForwardLightBroadPhaseUsesStableLinearScan(
+			static_cast<unsigned int>(
+				mvFrameStaticLocalLightBroadPhaseStable.size())))
+		{
+			mvFrameStaticLocalLightBroadPhase =
+				mvFrameStaticLocalLightBroadPhaseStable;
+			std::sort(mvFrameStaticLocalLightBroadPhase.begin(),
+				mvFrameStaticLocalLightBroadPhase.end(),
+				cVitaForwardLightBroadPhaseMinXLess());
+		}
+		if(!VitaForwardLightBroadPhaseUsesStableLinearScan(
+			static_cast<unsigned int>(
+				mvFrameDynamicLocalLightBroadPhaseStable.size())))
+		{
+			mvFrameDynamicLocalLightBroadPhase =
+				mvFrameDynamicLocalLightBroadPhaseStable;
+			std::sort(mvFrameDynamicLocalLightBroadPhase.begin(),
+				mvFrameDynamicLocalLightBroadPhase.end(),
+				cVitaForwardLightBroadPhaseMinXLess());
+		}
 
 		std::stable_sort(mvFrameBoxLights.begin(), mvFrameBoxLights.end(),
 			[](const cLightBox *apA, const cLightBox *apB)
@@ -1790,8 +2577,101 @@ namespace hpl {
 				return apA->GetBoxLightPrio() < apB->GetBoxLightPrio();
 			});
 
+		// Box lights are sorted after the world walk. Resolve their exact static
+		// state indices once so per-object ambient accumulation can merge cached
+		// and live intersections in the unchanged sorted order.
+		for(size_t i = 0; i < mvFrameBoxLights.size(); ++i)
+		{
+			cLightBox *pBox = mvFrameBoxLights[i];
+			unsigned int lStaticStateIndex = 0xFFFFFFFFu;
+			if(pBox->IsStatic())
+			{
+				for(size_t j = 0; j < mvStaticLightStateScratch.size(); ++j)
+				{
+					if(mvStaticLightStateScratch[j].mpStableId != pBox) continue;
+					lStaticStateIndex = static_cast<unsigned int>(j);
+					break;
+				}
+			}
+			mvFrameBoxStaticStateIndices.push_back(lStaticStateIndex);
+		}
+
+		const cVitaForwardStaticLightState *pCurrentStates =
+			mvStaticLightStateScratch.empty()
+				? NULL : &mvStaticLightStateScratch[0];
+		const cVitaForwardStaticLightState *pPreviousStates =
+			mvStaticLightStateSnapshot.empty()
+				? NULL : &mvStaticLightStateSnapshot[0];
+		if(!VitaForwardStaticLightStateListsMatch(pCurrentStates,
+			mvStaticLightStateScratch.size(), pPreviousStates,
+			mvStaticLightStateSnapshot.size()))
+		{
+			mlStaticLightRevision = VitaForwardNextStaticLightRevision(
+				mlStaticLightRevision);
+			mvStaticLightStateSnapshot.swap(mvStaticLightStateScratch);
+		}
+
 		mpCurrentSettings->mlNumberOfLightsRendered =
 			(int)(mvFrameLocalLights.size() + mvFrameBoxLights.size());
+	}
+
+	void cRendererVitaForward::BuildFrameLightUploadPacket(iLight *apLight,
+		unsigned int alStableOrder,
+		cVitaForwardFrameLightUploadPacket& aPacket)
+	{
+		aPacket.mpStableId = apLight;
+		aPacket.mpViewIdentity = mpCurrentFrustum;
+		aPacket.mlStableOrder = alStableOrder;
+		aPacket.mlGeneration = mlFrameLightUploadGeneration;
+		aPacket.mlRenderFrame = GetRenderFrameCount();
+
+		const cMatrixf& mtxView = mpCurrentFrustum->GetViewMatrix();
+#if defined(HPL2_VITA)
+		eVitaForwardFalloffMode spotFalloffMode =
+			eVitaForwardFalloffMode_Core;
+		if(apLight->GetLightType() == eLightType_Spot)
+			spotFalloffMode = static_cast<cLightSpot*>(apLight)->
+				GetVitaSpotFalloffMode();
+		aPacket.mfPackedFalloffMode = static_cast<float>(
+			VitaForwardPackFalloffModes(apLight->GetVitaFalloffMode(),
+				spotFalloffMode));
+#endif
+		const bool bHandLanternLight =
+			apLight->GetName() == "PlayerHands_PointLight_1";
+		const cVector3f vViewPosition = cMath::MatrixMul(mtxView,
+			apLight->GetWorldPosition());
+		aPacket.mfPositionX = vViewPosition.x;
+		aPacket.mfPositionY = vViewPosition.y;
+		aPacket.mfPositionZ = vViewPosition.z;
+		aPacket.mfInverseRadius = 1.0f / cMath::Max(apLight->GetRadius(),
+			0.0001f);
+
+		cColor lightColor = apLight->GetDiffuseColor();
+		if(bHandLanternLight) lightColor.a = 0.0f;
+		aPacket.mfColorR = lightColor.r;
+		aPacket.mfColorG = lightColor.g;
+		aPacket.mfColorB = lightColor.b;
+		aPacket.mfColorA = lightColor.a;
+
+		if(apLight->GetLightType() == eLightType_Spot)
+		{
+			cLightSpot *pSpotLight = static_cast<cLightSpot*>(apLight);
+			const cMatrixf mtxViewLight = cMath::MatrixMul(mtxView,
+				apLight->GetWorldMatrix());
+			const cVector3f vDirection = cMath::MatrixMul3x3(
+				mtxViewLight, cVector3f(0, 0, 1));
+			aPacket.mfDirectionX = vDirection.x;
+			aPacket.mfDirectionY = vDirection.y;
+			aPacket.mfDirectionZ = vDirection.z;
+			aPacket.mfCone = pSpotLight->GetCosHalfFOV();
+		}
+		else
+		{
+			aPacket.mfDirectionX = 0.0f;
+			aPacket.mfDirectionY = 0.0f;
+			aPacket.mfDirectionZ = 1.0f;
+			aPacket.mfCone = bHandLanternLight ? -2.0f : -1.0f;
+		}
 	}
 
 	float cRendererVitaForward::CalculateLightScore(iLight *apLight,
@@ -1846,6 +2726,218 @@ namespace hpl {
 		return cMath::Clamp(fLightAmount, 0.0f, 1.0f);
 	}
 
+	void cRendererVitaForward::PrepareLightCacheEntry(iRenderable *apObject,
+		const cVitaForwardObjectBoundsState& aObjectBounds,
+		cLightSlotCacheEntry& aCache)
+	{
+		cVitaForwardRenderableCacheIdentity objectIdentity;
+#if defined(HPL2_VITA)
+		objectIdentity.mlLifetimeId = apObject->GetVitaRendererLifetimeId();
+#endif
+		objectIdentity.mlUniqueId = apObject->GetUniqueID();
+		objectIdentity.mlRenderType =
+			static_cast<int>(apObject->GetRenderType());
+		objectIdentity.mpVertexBuffer = apObject->GetVertexBuffer();
+		if(!aCache.mbObjectSignatureSet ||
+			!VitaForwardRenderableCacheIdentityMatches(
+				aCache.mObjectIdentity, objectIdentity))
+		{
+			// Allocators may reuse a renderable address within the stale-entry
+			// window. The per-construction lifetime ID proves that boundary even
+			// for transient objects with the same -1 authored ID and shared mesh.
+			// Neither retained slots nor static-light identities may cross it.
+			aCache.mPolicy.Reset();
+			aCache.mvStaticCandidates.clear();
+			aCache.mvStaticBoxStateIndices.clear();
+			aCache.mObjectIdentity = objectIdentity;
+			aCache.mlStaticLightRevision = 0;
+			aCache.mbObjectSignatureSet = true;
+			aCache.mbObjectBoundsSet = false;
+			aCache.mbStaticInfluenceReady = false;
+		}
+		if(!aCache.mbObjectBoundsSet ||
+			!VitaForwardObjectBoundsStateMatches(aCache.mObjectBounds,
+				aObjectBounds))
+		{
+			// Geometry motion invalidates influence without changing the existing
+			// light-slot hysteresis policy.
+			aCache.mObjectBounds = aObjectBounds;
+			aCache.mbObjectBoundsSet = true;
+			aCache.mbStaticInfluenceReady = false;
+		}
+		aCache.mlLastTouchedFrame = GetRenderFrameCount();
+	}
+
+	bool cRendererVitaForward::FrameLightEntryIntersectsObject(
+		const cVitaForwardLightBroadPhaseEntry& aEntry,
+		iRenderable *apObject)
+	{
+		iLight *pLight = static_cast<iLight*>(aEntry.mpStableId);
+		cFrustum *pCachedSpotEnvelope = NULL;
+		bool bCachedSpotEnvelopePrepared = false;
+		float fCachedSpotEnvelopeRadius = 0.0f;
+		if(pLight->GetLightType() == eLightType_Spot &&
+			aEntry.mlStableOrder < mvFrameExpandedSpotEnvelopeRefs.size())
+		{
+			const cFrameExpandedSpotEnvelopeRef& envelopeRef =
+				mvFrameExpandedSpotEnvelopeRefs[aEntry.mlStableOrder];
+			bCachedSpotEnvelopePrepared = envelopeRef.mbPrepared;
+			fCachedSpotEnvelopeRadius = envelopeRef.mfSelectionRadius;
+			if(envelopeRef.mlFrustumIndex >= 0 &&
+				static_cast<size_t>(envelopeRef.mlFrustumIndex) <
+					mvFrameExpandedSpotEnvelopes.size())
+			{
+				pCachedSpotEnvelope = &mvFrameExpandedSpotEnvelopes[
+					static_cast<size_t>(envelopeRef.mlFrustumIndex)];
+			}
+		}
+		return LightSelectionIntersects(pLight, apObject,
+			pCachedSpotEnvelope, bCachedSpotEnvelopePrepared,
+			fCachedSpotEnvelopeRadius);
+	}
+
+	void cRendererVitaForward::CacheStaticLightCandidate(
+		const cVitaForwardLightBroadPhaseEntry& aEntry,
+		iRenderable *apObject, cBoundingVolume *apObjectBounds,
+		cLightSlotCacheEntry& aCache)
+	{
+		if(!FrameLightEntryIntersectsObject(aEntry, apObject) ||
+			aEntry.mlStableOrder >= mvFrameLocalLightStaticStateIndices.size())
+			return;
+		const unsigned int lStaticStateIndex =
+			mvFrameLocalLightStaticStateIndices[aEntry.mlStableOrder];
+		if(lStaticStateIndex == 0xFFFFFFFFu) return;
+		iLight *pLight = static_cast<iLight*>(aEntry.mpStableId);
+		cLightSlotCacheEntry::cCachedStaticCandidate candidate;
+		candidate.mlStaticStateIndex = lStaticStateIndex;
+		candidate.mlGameplayPriority = GameplayLightPriority(pLight);
+		candidate.mfScore = CalculateLightScore(pLight, apObjectBounds);
+		aCache.mvStaticCandidates.push_back(candidate);
+	}
+
+	void cRendererVitaForward::RebuildStaticLightInfluence(
+		iRenderable *apObject, cBoundingVolume *apObjectBounds,
+		const cVitaForwardObjectBoundsState& aObjectBoundsState,
+		cLightSlotCacheEntry& aCache)
+	{
+		aCache.mvStaticCandidates.clear();
+		aCache.mvStaticBoxStateIndices.clear();
+		for(size_t i = 0; i < mvFrameBoxLights.size(); ++i)
+		{
+			const unsigned int lStaticStateIndex =
+				mvFrameBoxStaticStateIndices[i];
+			if(lStaticStateIndex == 0xFFFFFFFFu) continue;
+			if(mvFrameBoxLights[i]->CheckObjectIntersection(apObject))
+				aCache.mvStaticBoxStateIndices.push_back(lStaticStateIndex);
+		}
+
+		if(VitaForwardLightBroadPhaseUsesStableLinearScan(
+			static_cast<unsigned int>(
+				mvFrameStaticLocalLightBroadPhaseStable.size())))
+		{
+			for(size_t i = 0;
+				i < mvFrameStaticLocalLightBroadPhaseStable.size(); ++i)
+			{
+				const cVitaForwardLightBroadPhaseEntry& entry =
+					mvFrameStaticLocalLightBroadPhaseStable[i];
+				if(VitaForwardLightBroadPhaseMayIntersectObject(entry,
+					aObjectBoundsState.mfMinX, aObjectBoundsState.mfMaxX,
+					aObjectBoundsState.mfMinY, aObjectBoundsState.mfMaxY,
+					aObjectBoundsState.mfMinZ, aObjectBoundsState.mfMaxZ))
+					CacheStaticLightCandidate(entry, apObject, apObjectBounds,
+						aCache);
+			}
+		}
+		else
+		{
+			mvLightBroadPhaseScratch.clear();
+			for(size_t i = 0;
+				i < mvFrameStaticLocalLightBroadPhase.size(); ++i)
+			{
+				const cVitaForwardLightBroadPhaseEntry& entry =
+					mvFrameStaticLocalLightBroadPhase[i];
+				if(VitaForwardLightBroadPhaseStartsAfterObject(entry,
+					aObjectBoundsState.mfMaxX))
+					break;
+				if(VitaForwardLightBroadPhaseMayIntersectObject(entry,
+					aObjectBoundsState.mfMinX, aObjectBoundsState.mfMaxX,
+					aObjectBoundsState.mfMinY, aObjectBoundsState.mfMaxY,
+					aObjectBoundsState.mfMinZ, aObjectBoundsState.mfMaxZ))
+					mvLightBroadPhaseScratch.push_back(&entry);
+			}
+			std::sort(mvLightBroadPhaseScratch.begin(),
+				mvLightBroadPhaseScratch.end(),
+				cVitaForwardLightBroadPhaseStableOrderLess());
+			for(size_t i = 0; i < mvLightBroadPhaseScratch.size(); ++i)
+				CacheStaticLightCandidate(*mvLightBroadPhaseScratch[i],
+					apObject, apObjectBounds, aCache);
+		}
+		aCache.mlStaticLightRevision = mlStaticLightRevision;
+		aCache.mbStaticInfluenceReady = true;
+	}
+
+	void cRendererVitaForward::GatherLiveLightCandidates(
+		iRenderable *apObject, cBoundingVolume *apObjectBounds,
+		const cVitaForwardObjectBoundsState& aObjectBoundsState,
+		bool abDynamicOnly)
+	{
+		mvDynamicLightSelectionScratch.clear();
+		const std::vector<cVitaForwardLightBroadPhaseEntry>& stableEntries =
+			abDynamicOnly ? mvFrameDynamicLocalLightBroadPhaseStable
+				: mvFrameLocalLightBroadPhaseStable;
+		const std::vector<cVitaForwardLightBroadPhaseEntry>& sortedEntries =
+			abDynamicOnly ? mvFrameDynamicLocalLightBroadPhase
+				: mvFrameLocalLightBroadPhase;
+		if(VitaForwardLightBroadPhaseUsesStableLinearScan(
+			static_cast<unsigned int>(stableEntries.size())))
+		{
+			for(size_t i = 0; i < stableEntries.size(); ++i)
+			{
+				const cVitaForwardLightBroadPhaseEntry& entry = stableEntries[i];
+				if(!VitaForwardLightBroadPhaseMayIntersectObject(entry,
+					aObjectBoundsState.mfMinX, aObjectBoundsState.mfMaxX,
+					aObjectBoundsState.mfMinY, aObjectBoundsState.mfMaxY,
+					aObjectBoundsState.mfMinZ, aObjectBoundsState.mfMaxZ) ||
+					!FrameLightEntryIntersectsObject(entry, apObject))
+					continue;
+				iLight *pLight = static_cast<iLight*>(entry.mpStableId);
+				mvDynamicLightSelectionScratch.push_back(
+					cLightSlotCandidate(pLight, GameplayLightPriority(pLight),
+						CalculateLightScore(pLight, apObjectBounds),
+						entry.mlStableOrder));
+			}
+			return;
+		}
+
+		mvLightBroadPhaseScratch.clear();
+		for(size_t i = 0; i < sortedEntries.size(); ++i)
+		{
+			const cVitaForwardLightBroadPhaseEntry& entry = sortedEntries[i];
+			if(VitaForwardLightBroadPhaseStartsAfterObject(entry,
+				aObjectBoundsState.mfMaxX))
+				break;
+			if(VitaForwardLightBroadPhaseMayIntersectObject(entry,
+				aObjectBoundsState.mfMinX, aObjectBoundsState.mfMaxX,
+				aObjectBoundsState.mfMinY, aObjectBoundsState.mfMaxY,
+				aObjectBoundsState.mfMinZ, aObjectBoundsState.mfMaxZ))
+				mvLightBroadPhaseScratch.push_back(&entry);
+		}
+		std::sort(mvLightBroadPhaseScratch.begin(),
+			mvLightBroadPhaseScratch.end(),
+			cVitaForwardLightBroadPhaseStableOrderLess());
+		for(size_t i = 0; i < mvLightBroadPhaseScratch.size(); ++i)
+		{
+			const cVitaForwardLightBroadPhaseEntry& entry =
+				*mvLightBroadPhaseScratch[i];
+			if(!FrameLightEntryIntersectsObject(entry, apObject)) continue;
+			iLight *pLight = static_cast<iLight*>(entry.mpStableId);
+			mvDynamicLightSelectionScratch.push_back(cLightSlotCandidate(pLight,
+				GameplayLightPriority(pLight),
+				CalculateLightScore(pLight, apObjectBounds),
+				entry.mlStableOrder));
+		}
+	}
+
 	int cRendererVitaForward::GetMaximumActiveLights() const
 	{
 		return cMath::Clamp(mPerformanceSettings.mlMaximumLights, 1,
@@ -1858,11 +2950,53 @@ namespace hpl {
 	{
 		alSelectedCount = 0;
 		aBoxAmbient = cColor(0.0f, 0.0f, 0.0f, 1.0f);
+		cBoundingVolume *pObjectBounds = apObject->GetBoundingVolume();
+		const cVitaForwardObjectBoundsState objectBoundsState =
+			BuildObjectBoundsState(pObjectBounds);
+		cLightSlotCacheEntry *pObjectCache = NULL;
 
+		// Every exact influence predicate and score below is a function of this
+		// bounds snapshot plus the revisioned static-light snapshot. Reuse is
+		// therefore exact for any renderable whose bounds remain unchanged, not
+		// only objects carrying the authored static flag. Moving/deforming objects
+		// invalidate in PrepareLightCacheEntry and rebuild on the same selection.
+		const bool bUseStaticInfluenceCache =
+			!mvStaticLightStateSnapshot.empty();
+		if(bUseStaticInfluenceCache)
+		{
+			pObjectCache = &mLightSlotCache[apObject];
+			PrepareLightCacheEntry(apObject, objectBoundsState, *pObjectCache);
+			if(!pObjectCache->mbStaticInfluenceReady ||
+				pObjectCache->mlStaticLightRevision != mlStaticLightRevision)
+				RebuildStaticLightInfluence(apObject, pObjectBounds,
+					objectBoundsState, *pObjectCache);
+		}
+
+		// Preserve the stable priority order and exact floating accumulation of
+		// box ambient. Only the static intersection predicate is reused.
+		size_t lCachedBoxIndex = 0;
 		for(size_t i = 0; i < mvFrameBoxLights.size(); ++i)
 		{
 			cLightBox *pBoxLight = mvFrameBoxLights[i];
-			if(!pBoxLight->CheckObjectIntersection(apObject)) continue;
+			bool bIntersects = false;
+			const unsigned int lStaticStateIndex =
+				mvFrameBoxStaticStateIndices[i];
+			if(bUseStaticInfluenceCache && lStaticStateIndex != 0xFFFFFFFFu)
+			{
+				if(lCachedBoxIndex <
+					pObjectCache->mvStaticBoxStateIndices.size() &&
+					pObjectCache->mvStaticBoxStateIndices[lCachedBoxIndex] ==
+						lStaticStateIndex)
+				{
+					bIntersects = true;
+					++lCachedBoxIndex;
+				}
+			}
+			else
+			{
+				bIntersects = pBoxLight->CheckObjectIntersection(apObject);
+			}
+			if(!bIntersects) continue;
 			const cColor& color = pBoxLight->GetDiffuseColor();
 			if(pBoxLight->GetBlendFunc() == eLightBoxBlendFunc_Replace)
 			{
@@ -1878,42 +3012,19 @@ namespace hpl {
 			}
 		}
 
-		cBoundingVolume *pObjectBounds = apObject->GetBoundingVolume();
-		const cVector3f& vObjectMin = pObjectBounds->GetMin();
-		const cVector3f& vObjectMax = pObjectBounds->GetMax();
-		mvLightBroadPhaseScratch.clear();
-		for(size_t i = 0; i < mvFrameLocalLightBroadPhase.size(); ++i)
-		{
-			const cVitaForwardLightBroadPhaseEntry& entry =
-				mvFrameLocalLightBroadPhase[i];
-			if(VitaForwardLightBroadPhaseStartsAfterObject(entry,
-				vObjectMax.x))
-				break;
-			if(!VitaForwardLightBroadPhaseMayIntersectObject(entry,
-				vObjectMin.x, vObjectMax.x, vObjectMin.y, vObjectMax.y,
-				vObjectMin.z, vObjectMax.z))
-				continue;
-			mvLightBroadPhaseScratch.push_back(&entry);
-		}
-		// Broad-phase sorting is spatial, but every exact test, accumulation and
-		// tie-break below must retain the world's authored order byte-for-byte.
-		std::sort(mvLightBroadPhaseScratch.begin(),
-			mvLightBroadPhaseScratch.end(),
-			cVitaForwardLightBroadPhaseStableOrderLess());
-
 		cColor omittedPointAmbient(0.0f, 0.0f, 0.0f, 1.0f);
 		const unsigned int lSlotLimit = static_cast<unsigned int>(
 			GetMaximumActiveLights());
 		cLightSlotCandidate directCandidates[kMaxForwardLights];
 		unsigned int lCandidateCount = 0;
 		mvLightSelectionScratch.clear();
-		for(size_t i = 0; i < mvLightBroadPhaseScratch.size(); ++i)
+		GatherLiveLightCandidates(apObject, pObjectBounds,
+			objectBoundsState, bUseStaticInfluenceCache);
+
+		const auto emitCandidate = [&](const cLightSlotCandidate& candidate)
 		{
-			const cVitaForwardLightBroadPhaseEntry *pBroadPhaseEntry =
-				mvLightBroadPhaseScratch[i];
-			iLight *pLight = static_cast<iLight*>(
-				pBroadPhaseEntry->mpStableId);
-			if(!LightSelectionIntersects(pLight, apObject)) continue;
+			iLight *pLight = const_cast<iLight*>(
+				static_cast<const iLight*>(candidate.mpStableId));
 			if(pLight->GetLightType() == eLightType_Point &&
 				pLight->IsVisible())
 			{
@@ -1925,11 +3036,6 @@ namespace hpl {
 				omittedPointAmbient.g += color.g * fAmbientScale;
 				omittedPointAmbient.b += color.b * fAmbientScale;
 			}
-
-			const cLightSlotCandidate candidate(pLight,
-				GameplayLightPriority(pLight),
-				CalculateLightScore(pLight, pObjectBounds),
-				pBroadPhaseEntry->mlStableOrder);
 			if(lCandidateCount < lSlotLimit)
 			{
 				directCandidates[lCandidateCount] = candidate;
@@ -1947,41 +3053,94 @@ namespace hpl {
 			// Intersection can cover a distant part of a large combined mesh even
 			// when its camera-nearest focus lies outside this light. Keep zero-score
 			// candidates available for otherwise-unused slots in stable order.
+		};
+
+		size_t lStaticCandidateIndex = 0;
+		size_t lLiveCandidateIndex = 0;
+		while((bUseStaticInfluenceCache && lStaticCandidateIndex <
+			pObjectCache->mvStaticCandidates.size()) ||
+			lLiveCandidateIndex < mvDynamicLightSelectionScratch.size())
+		{
+			cLightSlotCandidate staticCandidate;
+			bool bStaticCandidateValid = false;
+			const bool bHasStaticCandidate = bUseStaticInfluenceCache &&
+				lStaticCandidateIndex <
+					pObjectCache->mvStaticCandidates.size();
+			if(bHasStaticCandidate)
+			{
+				const cLightSlotCacheEntry::cCachedStaticCandidate& cached =
+					pObjectCache->mvStaticCandidates[lStaticCandidateIndex];
+				if(cached.mlStaticStateIndex <
+					mvStaticLightStateSnapshot.size() &&
+					cached.mlStaticStateIndex <
+						mvFrameStaticLightLocalStableOrders.size())
+				{
+					const unsigned int lStableOrder =
+						mvFrameStaticLightLocalStableOrders[
+							cached.mlStaticStateIndex];
+					if(lStableOrder != 0xFFFFFFFFu)
+					{
+						staticCandidate = cLightSlotCandidate(
+							mvStaticLightStateSnapshot[
+								cached.mlStaticStateIndex].mpStableId,
+							cached.mlGameplayPriority, cached.mfScore,
+							lStableOrder);
+						bStaticCandidateValid = true;
+					}
+				}
+			}
+
+			if(bHasStaticCandidate && !bStaticCandidateValid)
+			{
+				++lStaticCandidateIndex;
+				continue;
+			}
+
+			const bool bHasLiveCandidate = lLiveCandidateIndex <
+				mvDynamicLightSelectionScratch.size();
+			const bool bTakeStatic =
+				VitaForwardCachedStaticCandidatePrecedesLive(
+					bHasStaticCandidate, staticCandidate.mlStableOrder,
+					bHasLiveCandidate, bHasLiveCandidate
+						? mvDynamicLightSelectionScratch[
+							lLiveCandidateIndex].mlStableOrder : 0);
+			if(bTakeStatic)
+			{
+				emitCandidate(staticCandidate);
+				++lStaticCandidateIndex;
+			}
+			else
+			{
+				emitCandidate(
+					mvDynamicLightSelectionScratch[lLiveCandidateIndex]);
+				++lLiveCandidateIndex;
+			}
 		}
 
 		cLightSlotCandidate selected[kMaxForwardLights];
 		unsigned int lSelectedCount = lCandidateCount;
 		if(lCandidateCount <= lSlotLimit)
 		{
-			// With no contention every light is emitted, so hysteresis cannot
-			// improve the result. Avoid creating or looking up a retained cache
-			// entry on this overwhelmingly common Vita path.
-			mLightSlotCache.erase(apObject);
+			// With no contention every light is emitted. A persistent static
+			// influence entry stays alive, while its slot policy is reset exactly
+			// as erasing the old slot-only entry did.
+			if(pObjectCache != NULL)
+				pObjectCache->mPolicy.Reset();
+			else
+				mLightSlotCache.erase(apObject);
 			for(unsigned int i = 0; i < lCandidateCount; ++i)
 				selected[i] = directCandidates[i];
 		}
 		else
 		{
-			cLightSlotCacheEntry& slotCache = mLightSlotCache[apObject];
-			slotCache.mPolicy.SetSlotLimit(lSlotLimit);
-			const int lObjectUniqueId = apObject->GetUniqueID();
-			const int lObjectRenderType =
-				static_cast<int>(apObject->GetRenderType());
-			const void *pObjectVertexBuffer = apObject->GetVertexBuffer();
-			if(!slotCache.mbObjectSignatureSet ||
-				slotCache.mlObjectUniqueId != lObjectUniqueId ||
-				slotCache.mlObjectRenderType != lObjectRenderType ||
-				slotCache.mpObjectVertexBuffer != pObjectVertexBuffer)
+			if(pObjectCache == NULL)
 			{
-				// Allocators may reuse a renderable address within the stale-entry
-				// window. Do not let the new object inherit the old object's slots.
-				slotCache.mPolicy.Reset();
-				slotCache.mlObjectUniqueId = lObjectUniqueId;
-				slotCache.mlObjectRenderType = lObjectRenderType;
-				slotCache.mpObjectVertexBuffer = pObjectVertexBuffer;
-				slotCache.mbObjectSignatureSet = true;
+				pObjectCache = &mLightSlotCache[apObject];
+				PrepareLightCacheEntry(apObject, objectBoundsState,
+					*pObjectCache);
 			}
-			slotCache.mlLastTouchedFrame = GetRenderFrameCount();
+			cLightSlotCacheEntry& slotCache = *pObjectCache;
+			slotCache.mPolicy.SetSlotLimit(lSlotLimit);
 			lSelectedCount = slotCache.mPolicy.Select(
 				&mvLightSelectionScratch[0],
 				static_cast<unsigned int>(mvLightSelectionScratch.size()),
@@ -2038,17 +3197,38 @@ namespace hpl {
 
 		iGpuProgram *pProgram = mpActiveForwardProgram;
 		cForwardProgramVars& vars = *mpActiveForwardVars;
+		const int lMaximumActiveLights = GetMaximumActiveLights();
+		int lActiveLightCount = cMath::Clamp(alSelectedCount, 0,
+			lMaximumActiveLights);
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		if(lActiveLightCount > 0)
+		{
+			if(mbDirectLightEvaluationEnabledForDiagnostics)
+			{
+				if(mlLastDirectLightObjectCount != 0xFFFFFFFFu)
+					++mlLastDirectLightObjectCount;
+			}
+			else
+			{
+				if(mlLastSuppressedDirectLightObjectCount != 0xFFFFFFFFu)
+					++mlLastSuppressedDirectLightObjectCount;
+				lActiveLightCount = 0;
+			}
+		}
+#endif
 		pProgram->SetColor3f(vars.mlBoxAmbient, aBoxAmbient);
 		pProgram->SetFloat(vars.mlActiveLightCount,
-			static_cast<float>(alSelectedCount));
-		const cMatrixf& mtxView = mpCurrentFrustum->GetViewMatrix();
+			static_cast<float>(lActiveLightCount));
 		float vPackedFalloffModes[kMaxForwardLights] = {
 			0.0f, 0.0f, 0.0f, 0.0f
 		};
 
-		for(int i = 0; i < kMaxForwardLights; ++i)
+		const int lUniformWriteSlotCount =
+			VitaForwardLightUniformWriteSlotCount(lMaximumActiveLights,
+				kMaxForwardLights);
+		for(int i = 0; i < lUniformWriteSlotCount; ++i)
 		{
-			if(i >= alSelectedCount || apSelectedLights[i].mpLight == NULL)
+			if(i >= lActiveLightCount || apSelectedLights[i].mpLight == NULL)
 			{
 				pProgram->SetVec4f(
 					vars.mlLightPositionRadius[i], 0, 0, 0, 1);
@@ -2060,47 +3240,40 @@ namespace hpl {
 			}
 
 			iLight *pLight = apSelectedLights[i].mpLight;
-#if defined(HPL2_VITA)
-			eVitaForwardFalloffMode spotFalloffMode =
-				eVitaForwardFalloffMode_Core;
-			if(pLight->GetLightType() == eLightType_Spot)
-				spotFalloffMode = static_cast<cLightSpot*>(pLight)->
-					GetVitaSpotFalloffMode();
-			vPackedFalloffModes[i] = static_cast<float>(
-				VitaForwardPackFalloffModes(pLight->GetVitaFalloffMode(),
-					spotFalloffMode));
-#endif
-			const bool bHandLanternLight =
-				pLight->GetName() == "PlayerHands_PointLight_1";
-			const cVector3f vViewPosition = cMath::MatrixMul(mtxView,
-				pLight->GetWorldPosition());
-			const float fInvRadius = 1.0f / cMath::Max(pLight->GetRadius(),
-				0.0001f);
-			pProgram->SetVec4f(
-				vars.mlLightPositionRadius[i], vViewPosition.x,
-				vViewPosition.y, vViewPosition.z, fInvRadius);
-			cColor lightColor = pLight->GetDiffuseColor();
-			if(bHandLanternLight) lightColor.a = 0.0f;
-			pProgram->SetColor4f(vars.mlLightColor[i],
-				lightColor);
+			const int lStableOrder = apSelectedLights[i].mlStableOrder;
+			const cVitaForwardFrameLightUploadPacket *pPacket = NULL;
+			if(lStableOrder >= 0 && static_cast<size_t>(lStableOrder) <
+				mvFrameLightUploadPackets.size())
+			{
+				const cVitaForwardFrameLightUploadPacket& candidate =
+					mvFrameLightUploadPackets[static_cast<size_t>(lStableOrder)];
+				if(VitaForwardFrameLightUploadPacketMatches(candidate, pLight,
+					mpCurrentFrustum, static_cast<unsigned int>(lStableOrder),
+					mlFrameLightUploadGeneration, GetRenderFrameCount()))
+					pPacket = &candidate;
+			}
 
-			if(pLight->GetLightType() == eLightType_Spot)
+			// Stable identities can be invalidated by a map/view transition or by a
+			// future selection path which does not originate in the frame list. Keep
+			// that case correct by using the same packet builder as the cached path.
+			cVitaForwardFrameLightUploadPacket fallbackPacket;
+			if(pPacket == NULL)
 			{
-				cLightSpot *pSpotLight = static_cast<cLightSpot*>(pLight);
-				const cMatrixf mtxViewLight = cMath::MatrixMul(mtxView,
-					pLight->GetWorldMatrix());
-				const cVector3f vDirection = cMath::MatrixMul3x3(
-					mtxViewLight, cVector3f(0, 0, 1));
-				pProgram->SetVec4f(
-					vars.mlLightDirectionCone[i], vDirection.x,
-					vDirection.y, vDirection.z, pSpotLight->GetCosHalfFOV());
+				BuildFrameLightUploadPacket(pLight,
+					lStableOrder >= 0 ? static_cast<unsigned int>(lStableOrder) : 0,
+					fallbackPacket);
+				pPacket = &fallbackPacket;
 			}
-			else
-			{
-				pProgram->SetVec4f(
-					vars.mlLightDirectionCone[i], 0, 0, 1,
-					bHandLanternLight ? -2.0f : -1.0f);
-			}
+			vPackedFalloffModes[i] = pPacket->mfPackedFalloffMode;
+			pProgram->SetVec4f(
+				vars.mlLightPositionRadius[i], pPacket->mfPositionX,
+				pPacket->mfPositionY, pPacket->mfPositionZ,
+				pPacket->mfInverseRadius);
+			pProgram->SetVec4f(vars.mlLightColor[i], pPacket->mfColorR,
+				pPacket->mfColorG, pPacket->mfColorB, pPacket->mfColorA);
+			pProgram->SetVec4f(vars.mlLightDirectionCone[i],
+				pPacket->mfDirectionX, pPacket->mfDirectionY,
+				pPacket->mfDirectionZ, pPacket->mfCone);
 		}
 		pProgram->SetVec4f(vars.mlLightFalloffModes,
 			vPackedFalloffModes[0], vPackedFalloffModes[1],
@@ -2647,18 +3820,19 @@ namespace hpl {
 		pProgram->SetFloat(vars.mlInverseGamma, GetSceneInverseGamma());
 	}
 
-	void cRendererVitaForward::SetupTransFog()
+	void cRendererVitaForward::SetupTransFog(iGpuProgram *apProgram,
+		const cTransProgramVars& aVars)
 	{
 		const bool bFog = mpCurrentWorld->GetFogActive();
-		mpTransProgram->SetFloat(mTransVars.mlFogEnabled, bFog ? 1.0f : 0.0f);
-		mpTransProgram->SetVec2f(mTransVars.mlFogStartLength,
+		apProgram->SetFloat(aVars.mlFogEnabled, bFog ? 1.0f : 0.0f);
+		apProgram->SetVec2f(aVars.mlFogStartLength,
 			mpCurrentWorld->GetFogStart(),
 			mpCurrentWorld->GetFogEnd() - mpCurrentWorld->GetFogStart());
-		mpTransProgram->SetColor4f(mTransVars.mlFogColor,
+		apProgram->SetColor4f(aVars.mlFogColor,
 			mpCurrentWorld->GetFogColor());
-		mpTransProgram->SetFloat(mTransVars.mlFogFalloff,
+		apProgram->SetFloat(aVars.mlFogFalloff,
 			mpCurrentWorld->GetFogFalloffExp());
-		mpTransProgram->SetFloat(mTransVars.mlInverseGamma,
+		apProgram->SetFloat(aVars.mlInverseGamma,
 			GetSceneInverseGamma());
 	}
 
@@ -2675,6 +3849,25 @@ namespace hpl {
 
 	void cRendererVitaForward::RenderSolidObjects()
 	{
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		uint64_t lMaterialUs = 0;
+		uint64_t lLightSelectionUs = 0;
+		uint64_t lProgramChoiceUs = 0;
+		uint64_t lSetupUs = 0;
+		uint64_t lLightUploadUs = 0;
+		uint64_t lDrawUs = 0;
+		uint64_t lEmissionUs = 0;
+		unsigned int lObjectIndex = 0;
+		unsigned int lSampledObjectCount = 0;
+		const unsigned int lExpectedObjectCount = static_cast<unsigned int>(
+			cMath::Max(mpCurrentRenderList->GetSolidObjectNum(), 0));
+		const cVitaForwardSolidTimingSamplePlan lSamplePlan =
+			cVitaForwardSolidTimingSamplePolicy::BuildPlan(
+				lExpectedObjectCount,
+				static_cast<unsigned int>(GetRenderFrameCount()));
+		unsigned int lNextSampleObjectIndex = lSamplePlan.mlLane;
+#endif
+
 		START_RENDER_PASS(VitaForwardSolid);
 
 		SetDepthTest(true);
@@ -2688,6 +3881,16 @@ namespace hpl {
 		{
 			ActivateForwardProgram(mpForwardProgram, &mForwardVars);
 			SetupForwardFog();
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			if(mbFastLightMathEnabledForDiagnostics &&
+				mpForwardFastLightMathProgram)
+			{
+				ActivateForwardProgram(mpForwardFastLightMathProgram,
+					&mForwardFastLightMathVars);
+				SetupForwardFog();
+				ActivateForwardProgram(mpForwardProgram, &mForwardVars);
+			}
+#endif
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 			if(mbShadowResourcesReady && mpForwardShadowProgram)
 			{
@@ -2731,13 +3934,46 @@ namespace hpl {
 			mpCurrentRenderList->GetArrayIterator(eRenderListType_Diffuse);
 		while(objectIt.HasNext())
 		{
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			const bool bSampleObject = lSamplePlan.mlStride > 0 &&
+				lNextSampleObjectIndex < lExpectedObjectCount &&
+				lObjectIndex == lNextSampleObjectIndex;
+			++lObjectIndex;
+			if(bSampleObject)
+			{
+				++lSampledObjectCount;
+				lNextSampleObjectIndex =
+					cVitaForwardSolidTimingSamplePolicy::NextSampleIndex(
+						lNextSampleObjectIndex, lExpectedObjectCount,
+						lSamplePlan);
+			}
+			SceUInt64 phaseStart = bSampleObject
+				? sceKernelGetSystemTimeWide() : 0;
+#endif
 			iRenderable *pObject = objectIt.Next();
 			cMaterial *pMaterial = pObject->GetMaterial();
-			if(pMaterial == NULL) continue;
+			if(pMaterial == NULL)
+			{
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				if(bSampleObject)
+					lMaterialUs += VitaForwardElapsedUs(phaseStart);
+#endif
+				continue;
+			}
 
 			if(!mbForwardProgramReady)
 			{
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				if(bSampleObject)
+				{
+					lMaterialUs += VitaForwardLapUs(phaseStart);
+				}
+#endif
 				DrawFallbackObject(pObject, pMaterial, true);
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				if(bSampleObject)
+					lDrawUs += VitaForwardElapsedUs(phaseStart);
+#endif
 				continue;
 			}
 
@@ -2753,15 +3989,28 @@ namespace hpl {
 				pObject->GetIlluminationAmount() > 0.0f;
 			iTexture *pAux = pAlpha ? pAlpha :
 				(bUseIllumination ? pIllumination : NULL);
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			if(bSampleObject)
+			{
+				lMaterialUs += VitaForwardLapUs(phaseStart);
+			}
+#endif
 
 			cSelectedLight selectedLights[kMaxForwardLights];
 			int lSelectedLightCount = 0;
 			cColor boxAmbient;
 			SelectLightsForObject(pObject, selectedLights,
 				lSelectedLightCount, boxAmbient);
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			if(bSampleObject)
+			{
+				lLightSelectionUs += VitaForwardLapUs(phaseStart);
+			}
+#endif
 
 			iGpuProgram *pSolidProgram = mpForwardProgram;
 			cForwardProgramVars *pSolidVars = &mForwardVars;
+			bool bSharedDiffuseAlpha = false;
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 			int lShadowLightIndex = -1;
 			int lGoboLightIndex = -1;
@@ -2822,6 +4071,38 @@ namespace hpl {
 				}
 			}
 #endif
+			/* Diagnostics can replace only an ordinary directly-lit base-solid
+			 * draw. Shadow, gobo, cubemap, decal and emission paths keep their
+			 * existing programs so the A/B isolates the one-light fragment math. */
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			if(mbFastLightMathEnabledForDiagnostics &&
+				lSelectedLightCount > 0 && pSolidProgram == mpForwardProgram &&
+				mpForwardFastLightMathProgram != NULL)
+			{
+				pSolidProgram = mpForwardFastLightMathProgram;
+				pSolidVars = &mForwardFastLightMathVars;
+				if(mlLastFastLightMathObjectCount != 0xFFFFFFFFu)
+					++mlLastFastLightMathObjectCount;
+			}
+#endif
+			/* A separate native permutation guarantees that the compiler sees only
+			 * one texture fetch. Pointer equality is deliberately strict: matching
+			 * names or files would not prove identical runtime sampler storage. Keep
+			 * shadow, gobo and cubemap variants on their existing exact paths. */
+			if(VitaGxmForwardSharedDiffuseAlphaEnabled() &&
+				pSolidProgram == mpForwardProgram && pDiffuse != NULL &&
+				pAlpha == pDiffuse && mpForwardSharedDiffuseAlphaProgram != NULL)
+			{
+				pSolidProgram = mpForwardSharedDiffuseAlphaProgram;
+				pSolidVars = &mForwardSharedDiffuseAlphaVars;
+				bSharedDiffuseAlpha = true;
+			}
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			if(bSampleObject)
+			{
+				lProgramChoiceUs += VitaForwardLapUs(phaseStart);
+			}
+#endif
 			ActivateForwardProgram(pSolidProgram, pSolidVars);
 
 			SetTexture(0, pDiffuse);
@@ -2838,7 +4119,7 @@ namespace hpl {
 			 * backing texture when both branches are inactive. */
 			if(pSharedAux == NULL) pSharedAux = pDiffuse;
 			SetTexture(3, pSharedAux);
-			SetTextureRange(NULL, 4);
+			SetTextureRange(NULL, bSharedDiffuseAlpha ? 1 : 4);
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 			if(bUseShadow) SetTexture(kVitaForwardShadowTextureUnit,
 				mpShadowColorTexture);
@@ -2857,14 +4138,24 @@ namespace hpl {
 				pNormal ? 1.0f : 0.0f);
 			pProgram->SetFloat(vars.mlHasSpecular,
 				pSpecular ? 1.0f : 0.0f);
-			pProgram->SetFloat(vars.mlAuxMode,
-				pAlpha ? 1.0f : (bUseIllumination ? 2.0f : 0.0f));
-			pProgram->SetFloat(vars.mlIlluminationAmount,
-				pObject->GetIlluminationAmount());
+			if(!bSharedDiffuseAlpha)
+			{
+				pProgram->SetFloat(vars.mlAuxMode,
+					pAlpha ? 1.0f : (bUseIllumination ? 2.0f : 0.0f));
+				pProgram->SetFloat(vars.mlIlluminationAmount,
+					pObject->GetIlluminationAmount());
+			}
 			pProgram->SetFloat(vars.mlCoverage,
 				cMath::Clamp(pObject->GetCoverageAmount(), 0.0f, 1.0f));
-			pProgram->SetFloat(vars.mlEmissionOnly, 0.0f);
+			if(!bSharedDiffuseAlpha)
+				pProgram->SetFloat(vars.mlEmissionOnly, 0.0f);
 			SetupMaterialUv(pMaterial);
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			if(bSampleObject)
+			{
+				lSetupUs += VitaForwardLapUs(phaseStart);
+			}
+#endif
 
 			UploadObjectLights(selectedLights, lSelectedLightCount, boxAmbient);
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
@@ -2879,19 +4170,63 @@ namespace hpl {
 				UploadObjectSpotProjection(mpFrameShadowLight,
 					lShadowLightIndex, true);
 #endif
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			if(bSampleObject)
+			{
+				lLightUploadUs += VitaForwardLapUs(phaseStart);
+			}
+#endif
 
 			SetMatrix(pObject->GetModelMatrixPtr());
 			SetVertexBuffer(pObject->GetVertexBuffer());
 			DrawCurrent();
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			if(bSampleObject)
+				lDrawUs += VitaForwardElapsedUs(phaseStart);
+#endif
 
 			// The base material layout reserves units zero through three. An object
 			// which needs both an independent alpha map and illumination uses one
 			// extra depth-equal pass; all other solid objects remain one draw.
 			if(pAlpha && bUseIllumination)
+			{
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				if(bSampleObject)
+					phaseStart = sceKernelGetSystemTimeWide();
+#endif
 				RenderEmissionPass(pObject, pMaterial);
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				if(bSampleObject)
+					lEmissionUs += VitaForwardElapsedUs(phaseStart);
+#endif
+			}
 		}
 
 		END_RENDER_PASS();
+
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlLastSolidMaterialUs =
+			cVitaForwardSolidTimingSamplePolicy::ScaleToObjectCount(
+				lMaterialUs, lObjectIndex, lSampledObjectCount);
+		mlLastSolidLightSelectionUs =
+			cVitaForwardSolidTimingSamplePolicy::ScaleToObjectCount(
+				lLightSelectionUs, lObjectIndex, lSampledObjectCount);
+		mlLastSolidProgramChoiceUs =
+			cVitaForwardSolidTimingSamplePolicy::ScaleToObjectCount(
+				lProgramChoiceUs, lObjectIndex, lSampledObjectCount);
+		mlLastSolidSetupUs =
+			cVitaForwardSolidTimingSamplePolicy::ScaleToObjectCount(
+				lSetupUs, lObjectIndex, lSampledObjectCount);
+		mlLastSolidLightUploadUs =
+			cVitaForwardSolidTimingSamplePolicy::ScaleToObjectCount(
+				lLightUploadUs, lObjectIndex, lSampledObjectCount);
+		mlLastSolidDrawUs =
+			cVitaForwardSolidTimingSamplePolicy::ScaleToObjectCount(
+				lDrawUs, lObjectIndex, lSampledObjectCount);
+		mlLastSolidEmissionUs =
+			cVitaForwardSolidTimingSamplePolicy::ScaleToObjectCount(
+				lEmissionUs, lObjectIndex, lSampledObjectCount);
+#endif
 	}
 
 	void cRendererVitaForward::RenderEmissionPass(iRenderable *apObject,
@@ -2939,7 +4274,7 @@ namespace hpl {
 	}
 
 	void cRendererVitaForward::RenderLitDecal(iRenderable *apObject,
-		cMaterial *apMaterial)
+		cMaterial *apMaterial, float afPresentationOpacity)
 	{
 		cSelectedLight selectedLights[kMaxForwardLights];
 		int lSelectedLightCount = 0;
@@ -2947,27 +4282,28 @@ namespace hpl {
 		SelectLightsForObject(apObject, selectedLights,
 			lSelectedLightCount, boxAmbient);
 
-		iGpuProgram *pProgram = mpForwardProgram;
-		cForwardProgramVars *pVars = &mForwardVars;
+		iGpuProgram *pProgram = mpLitDecalProgram;
+		cForwardProgramVars *pVars = &mLitDecalVars;
 #if defined(HPL2_VITA_FORWARD_SPOT_SHADOWS)
 		const int lShadowLightIndex = FindSelectedShadowLight(
 			selectedLights, lSelectedLightCount);
 		const bool bUseShadow = lShadowLightIndex >= 0 &&
-			mpForwardShadowProgram != NULL;
+			mpLitDecalShadowProgram != NULL;
 		int lGoboLightIndex = -1;
 		iTexture *pProjectedGobo = FindSelectedSpotGobo(selectedLights,
 			lSelectedLightCount, bUseShadow ? lShadowLightIndex : -1,
 			lGoboLightIndex);
-		const bool bUseGobo = pProjectedGobo != NULL;
+		const bool bUseGobo = pProjectedGobo != NULL &&
+			mpLitDecalShadowGoboProgram != NULL;
 		if(bUseGobo)
 		{
-			pProgram = mpForwardShadowGoboProgram;
-			pVars = &mForwardShadowGoboVars;
+			pProgram = mpLitDecalShadowGoboProgram;
+			pVars = &mLitDecalShadowGoboVars;
 		}
 		else if(bUseShadow)
 		{
-			pProgram = mpForwardShadowProgram;
-			pVars = &mForwardShadowVars;
+			pProgram = mpLitDecalShadowProgram;
+			pVars = &mLitDecalShadowVars;
 		}
 #endif
 
@@ -3012,8 +4348,8 @@ namespace hpl {
 		pProgram->SetFloat(pVars->mlHasSpecular, 0.0f);
 		pProgram->SetFloat(pVars->mlAuxMode, 0.0f);
 		pProgram->SetFloat(pVars->mlIlluminationAmount, 0.0f);
-		pProgram->SetFloat(pVars->mlCoverage,
-			cMath::Clamp(apObject->GetCoverageAmount(), 0.0f, 1.0f));
+		pProgram->SetFloat(pVars->mlCoverage, cMath::Clamp(
+			apObject->GetCoverageAmount() * afPresentationOpacity, 0.0f, 1.0f));
 		pProgram->SetFloat(pVars->mlEmissionOnly, 0.0f);
 		SetupMaterialUv(apMaterial);
 		UploadObjectLights(selectedLights, lSelectedLightCount, boxAmbient);
@@ -3048,7 +4384,7 @@ namespace hpl {
 		if(mbTransProgramReady)
 		{
 			SetProgram(mpTransProgram);
-			SetupTransFog();
+			SetupTransFog(mpTransProgram, mTransVars);
 		}
 
 		cRenderableVecIterator objectIt =
@@ -3058,13 +4394,33 @@ namespace hpl {
 			iRenderable *pObject = objectIt.Next();
 			cMaterial *pMaterial = pObject->GetMaterial();
 			if(pMaterial == NULL) continue;
+			float fPresentationOpacity = 1.0f;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			if(mbSelectiveLodEnabledForDiagnostics && pObject->IsStatic())
+			{
+				++mlLastSelectiveLodDecalCandidateCount;
+				const cVitaSelectiveLodDecision lodDecision =
+					EvaluateSelectiveLodForDiagnostics(pObject,
+						eVitaSelectiveLodKind_Decal);
+				if(!lodDecision.mbDraw)
+				{
+					++mlLastSelectiveLodDecalCulledCount;
+					continue;
+				}
+				fPresentationOpacity = cMath::Clamp(
+					lodDecision.mfOpacityMultiplier, 0.0f, 1.0f);
+				if(lodDecision.mbUseFallbackOpacity &&
+					fPresentationOpacity < 0.999f)
+					++mlLastSelectiveLodDecalFadedCount;
+			}
+#endif
 			SetBlendMode(pMaterial->GetBlendMode());
-			if(mbForwardProgramReady &&
+			if(mpLitDecalProgram != NULL &&
 				VitaForwardDecalUsesExplicitLighting(
 					VitaForwardDecalBlendBehaviorFromMaterialBlendMode(
 						pMaterial->GetBlendMode())))
 			{
-				RenderLitDecal(pObject, pMaterial);
+				RenderLitDecal(pObject, pMaterial, fPresentationOpacity);
 				continue;
 			}
 
@@ -3074,7 +4430,7 @@ namespace hpl {
 				continue;
 			}
 
-			// RenderLitDecal may have selected the solid, shadow, or gobo program
+			// RenderLitDecal may have selected its base, shadow, or gobo program
 			// for the preceding object. Multiplicative decals inherit lighting from
 			// the destination, so restore their translucent program before updating
 			// its uniforms and drawing. SetTextureRange below also clears any stale
@@ -3088,7 +4444,8 @@ namespace hpl {
 			const float fDecalLightLevel =
 				pMaterial->GetBlendMode() == eMaterialBlendMode_Add
 					? CalculateObjectLightLevel(pObject) : 1.0f;
-			mpTransProgram->SetFloat(mTransVars.mlAlpha, fDecalLightLevel);
+			mpTransProgram->SetFloat(mTransVars.mlAlpha,
+				fDecalLightLevel * fPresentationOpacity);
 			mpTransProgram->SetFloat(mTransVars.mlBlendMode,
 				(float)pMaterial->GetBlendMode());
 			mpTransProgram->SetFloat(mTransVars.mlCoverage,
@@ -3103,8 +4460,24 @@ namespace hpl {
 
 	void cRendererVitaForward::RenderTranslucent()
 	{
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		if(!mbTranslucentRenderingEnabledForDiagnostics)
+		{
+			mlLastSuppressedTranslucentObjectCount =
+				static_cast<unsigned int>(cMath::Max(
+					mpCurrentRenderList->GetTransObjectNum(), 0));
+			return;
+		}
+#endif
 		if(!mpCurrentRenderList->ArrayHasObjects(eRenderListType_Translucent)) return;
 		START_RENDER_PASS(VitaForwardTranslucent);
+		// FixedPoint, DynamicPoint and Line particle vertices are generated in
+		// view space for both World and Local emitter coordinates. Their model
+		// matrix is therefore the inverse view matrix, which is identical for
+		// every such emitter in this pass. Axis particles generate world-space
+		// vertices and continue to use identity. Lazily cache both renderer-owned
+		// matrix paths so a particle-free translucent pass pays no inversion cost.
+		mbParticleInverseViewReady = false;
 		const bool bCanUseOcclusionQueries =
 			mpLowLevelGraphics->GetCaps(
 				eGraphicCaps_NonBlockingOcclusionQueries) != 0;
@@ -3118,7 +4491,13 @@ namespace hpl {
 		if(mbTransProgramReady)
 		{
 			SetProgram(mpTransProgram);
-			SetupTransFog();
+			SetupTransFog(mpTransProgram, mTransVars);
+			if(mpTransAddProgram)
+			{
+				SetProgram(mpTransAddProgram);
+				SetupTransFog(mpTransAddProgram, mTransAddVars);
+				SetProgram(mpTransProgram);
+			}
 		}
 
 		cRenderableVecIterator objectIt =
@@ -3129,9 +4508,62 @@ namespace hpl {
 			cMaterial *pMaterial = pObject->GetMaterial();
 			if(pMaterial == NULL) continue;
 
-			if(!pObject->UpdateGraphicsForViewport(mpCurrentFrustum,
-				mfCurrentFrameTime))
+			const bool bViewportAccepted = pObject->UpdateGraphicsForViewport(
+				mpCurrentFrustum, mfCurrentFrameTime);
+			if(!bViewportAccepted)
 				continue;
+
+			float fPresentationOpacity = 1.0f;
+			float fPresentationCoverage = cMath::Clamp(
+				pObject->GetCoverageAmount(), 0.0f, 1.0f);
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			if(mbSelectiveLodEnabledForDiagnostics &&
+				pObject->GetRenderType() == eRenderableType_ParticleEmitter)
+			{
+				iParticleEmitter *pEmitter =
+					static_cast<iParticleEmitter*>(pObject);
+				++mlLastSelectiveLodParticleCandidateCount;
+				bool bPresentationReduced = false;
+				// Preserve the engine-authored near/far fade as the sole authority. This
+				// check intentionally follows UpdateGraphicsForViewport so LOD never
+				// changes particle simulation or the existing Vita sleep bookkeeping.
+				if(!pEmitter->HasAuthoredDistanceFade())
+				{
+					const cVitaSelectiveLodDecision lodDecision =
+						EvaluateSelectiveLodForDiagnostics(pObject,
+							eVitaSelectiveLodKind_Particle);
+					if(!lodDecision.mbDraw)
+					{
+						++mlLastSelectiveLodParticleCulledCount;
+						continue;
+					}
+					fPresentationOpacity = cMath::Clamp(
+						lodDecision.mfOpacityMultiplier, 0.0f, 1.0f);
+					if(lodDecision.mbUseFallbackOpacity &&
+						fPresentationOpacity < 0.999f)
+						bPresentationReduced = true;
+				}
+
+				cVitaSparseParticleCoverageInput sparseInput;
+				sparseInput.mbDynamicPoint =
+					pEmitter->UsesDynamicPointDrawMode();
+				sparseInput.mbAlphaBlend =
+					pMaterial->GetBlendMode() == eMaterialBlendMode_Alpha;
+				sparseInput.mlMaximumParticles =
+					pEmitter->GetMaximumParticleCount();
+				sparseInput.mfMaximumHalfExtent =
+					pEmitter->GetMaximumDrawHalfExtent();
+				const float fSparseCoverage =
+					VitaSelectiveLodSparseParticleCoverage(sparseInput);
+				if(fSparseCoverage < 0.999f)
+				{
+					fPresentationCoverage *= fSparseCoverage;
+					bPresentationReduced = true;
+				}
+				if(bPresentationReduced)
+					++mlLastSelectiveLodParticleFadedCount;
+			}
+#endif
 
 			// Halo materials deliberately disable depth testing on the desktop and
 			// use a pair of occlusion queries to fade when their light source is
@@ -3183,26 +4615,58 @@ namespace hpl {
 			// while their separate solid detail submeshes remain visible.
 			const bool bNeutralMulRefraction = bAuthoredRefraction &&
 				pMaterial->GetBlendMode() == eMaterialBlendMode_Mul;
-			iTexture *pDiffuse = bNeutralMulRefraction ? NULL :
+			// White multiplied into the destination is an exact no-op. Avoid the
+			// otherwise fill-rate-heavy glass shell while retaining its solid detail
+			// submeshes and every non-multiplicative translucent material.
+			if(bNeutralMulRefraction) continue;
+			const bool bUseAddProgram =
+				VitaGxmForwardTranslucentAddEnabled() &&
+				pMaterial->GetBlendMode() == eMaterialBlendMode_Add &&
+				mpTransAddProgram != NULL;
+			iGpuProgram *pTransProgram = bUseAddProgram
+				? mpTransAddProgram : mpTransProgram;
+			cTransProgramVars& transVars = bUseAddProgram
+				? mTransAddVars : mTransVars;
+			SetProgram(pTransProgram);
+			iTexture *pDiffuse =
 				pMaterial->GetTexture(eMaterialTexture_Diffuse);
 			SetTexture(0, pDiffuse);
 			SetTextureRange(NULL, 1);
-			mpTransProgram->SetFloat(mTransVars.mlFogEnabled,
+			pTransProgram->SetFloat(transVars.mlFogEnabled,
 				mpCurrentWorld->GetFogActive() && pMaterial->GetAffectedByFog()
 					? 1.0f : 0.0f);
-			mpTransProgram->SetFloat(mTransVars.mlHasDiffuse,
+			pTransProgram->SetFloat(transVars.mlHasDiffuse,
 				pDiffuse ? 1.0f : 0.0f);
-			mpTransProgram->SetFloat(mTransVars.mlAlpha, 1.0f);
-			mpTransProgram->SetFloat(mTransVars.mlBlendMode,
-				(float)pMaterial->GetBlendMode());
-			mpTransProgram->SetFloat(mTransVars.mlCoverage,
-				cMath::Clamp(pObject->GetCoverageAmount(), 0.0f, 1.0f));
-			SetMatrix(pObject->GetModelMatrix(mpCurrentFrustum));
+			pTransProgram->SetFloat(transVars.mlAlpha, fPresentationOpacity);
+			if(!bUseAddProgram)
+				pTransProgram->SetFloat(transVars.mlBlendMode,
+					(float)pMaterial->GetBlendMode());
+			pTransProgram->SetFloat(transVars.mlCoverage,
+				fPresentationCoverage);
+			SetMatrix(GetTranslucentObjectMatrix(pObject));
 			SetVertexBuffer(pObject->GetVertexBuffer());
 			DrawCurrent();
 		}
 
 		END_RENDER_PASS();
+	}
+
+	cMatrixf *cRendererVitaForward::GetTranslucentObjectMatrix(
+		iRenderable *apObject)
+	{
+		if(apObject->GetRenderType() != eRenderableType_ParticleEmitter)
+			return apObject->GetModelMatrix(mpCurrentFrustum);
+
+		iParticleEmitter *pEmitter = static_cast<iParticleEmitter*>(apObject);
+		if(pEmitter->UsesAxisDrawMode()) return &m_mtxParticleIdentity;
+
+		if(!mbParticleInverseViewReady)
+		{
+			m_mtxParticleInverseView =
+				cMath::MatrixInverse(mpCurrentFrustum->GetViewMatrix());
+			mbParticleInverseViewReady = true;
+		}
+		return &m_mtxParticleInverseView;
 	}
 
 	void cRendererVitaForward::DrawFallbackObject(iRenderable *apObject,
@@ -3219,7 +4683,7 @@ namespace hpl {
 		SetTextureRange(NULL, 1);
 		mpLowLevelGraphics->SetColor(cColor(1.0f));
 		SetMatrix(abUseObjectMatrix ? apObject->GetModelMatrixPtr() :
-			apObject->GetModelMatrix(mpCurrentFrustum));
+			GetTranslucentObjectMatrix(apObject));
 		SetVertexBuffer(apObject->GetVertexBuffer());
 		DrawCurrent();
 	}

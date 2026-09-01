@@ -25,6 +25,8 @@
 #include "LuxBase.h"
 #include "impl/scriptstring.h"
 
+#include <set>
+
 //----------------------------------------------
 
 using namespace std;
@@ -38,11 +40,13 @@ public:
 	void OnStart();
 	void Update(float afTimeStep);
 	void Reset();
+	void ClearMissingReferenceWarnings();
 
 	void OnDraw(float afFrameTime);
 
 private:
 	iLowLevelSystem *mpLowLevelSystem;
+	std::set<tString> m_setMissingLightWarnings;
 
 	//Temp:
 	static int mlRopeIdCount;
@@ -53,6 +57,7 @@ private:
 	// Helpers
 	void InitScriptFunctions();
 	void AddFunc(const tString& asFunc, void *apFuncPtr);
+	bool ShouldLogMissingLight(const tString& asName);
 
 	static bool GetEntities(const tString& asName,tLuxEntityList &alstEntities, eLuxEntityType aType, int alSubType);
 	static iLuxEntity* GetEntity(const tString& asName, eLuxEntityType aType, int alSubType);

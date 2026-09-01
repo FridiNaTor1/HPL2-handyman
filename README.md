@@ -17,20 +17,27 @@ yet verified. Frictional Games' copyrighted retail assets are not included.
 - Native SDL2 Wayland support on Linux.
 - Linux support for x86-64 and 64-bit ARM.
 - Android and PS Vita/PS TV ports with platform-appropriate controls and
-  graphics settings. Android uses Vulkan; Vita uses a purpose-built native
-  low-level GXM forward renderer with a hardware-tuned configuration,
-  lighting-aware decals,
-  gameplay screen effects, and memory-conscious loading.
+  graphics settings. Android requires Android 13 / API 33 or newer and supports
+  Vulkan 1.1 or newer on devices with the required dynamic-rendering features;
+  Vita uses a purpose-built native
+  low-level GXM forward renderer with a hardware-tested 480x272 scene target,
+  native-resolution menus and text, lighting-aware decals, gameplay screen
+  effects, and memory-conscious loading.
 - Better ultrawide behavior, live display-mode changes, high-refresh support,
   and an optional ultrawide projection correction.
 - Performance and compatibility work including cached animation poses,
-  optional parallel skinning, and Android dynamic resolution.
+  optional parallel skinning, Android dynamic resolution, and substantial Vita
+  1.5 loading, audio-stutter, screen-effect, and frame-time improvements.
+- Small, Medium, and Large hint text settings, with the more readable Medium
+  size selected by default on Vita.
+- A non-blocking Android startup check for newer stable GitHub releases, with
+  user-controlled download, installation, and per-version skipping.
 - In-game ZIP, TAR, TAR.GZ, and TGZ Custom Story import on Android and Linux.
   Android can also import the required retail game data from an archive.
 
 These changes and the new ports have **not** received complete playthrough
 coverage across every platform, Custom Story, hardware combination, and
-graphics setting. Vita 1.0 passes automated map-load and save probes for all 33
+graphics setting. Vita 1.5 passes automated map-load and save probes for all 33
 campaign maps. The demanding Simulacrum 1.1 Custom Story also passes all 18
 tested map-entry targets. Emulator coverage is not a substitute for physical
 Vita or PS TV testing. Limited physical-Vita testing has reached gameplay
@@ -52,7 +59,16 @@ Your retail root is the directory containing both `resources.cfg` and
 | Windows | Run the complete package from the Steam retail root with `-cwd`, or copy it beside `resources.cfg`. |
 | Linux | Keep the executable and `lib64/` together; run from the Steam retail root with `-cwd`. |
 | Android | Install the APK and use **Import Game Data** with a ZIP/TAR archive of the Steam installation. |
-| PS Vita / PS TV | Install `Amnesia-Vita-01.00.vpk`, then copy the Steam folder directly into `ux0:data/Amnesia/game/`. First launch recognizes the supported layout; no data-conversion or shader-module step is required. |
+| PS Vita / PS TV | Install `Amnesia-Vita-01.50.vpk`, then copy the Steam folder directly into `ux0:data/Amnesia/game/`. First launch recognizes the supported layout; no staging script, mandatory data conversion, or shader module is required. |
+
+On Vita, first launch offers an optional, resumable **Optimize game data** step.
+It creates a disposable Vita-sized material-texture cache under
+`ux0:data/Amnesia/cache/` while keeping the copied Steam files unchanged;
+**Play now** skips it, and it can be started later from Graphics Options. Map
+caches are created separately after maps are loaded from source. See the Vita
+guide for cache and storage details. Graphics Options also provides a
+separately confirmed installation compactor for a narrow allowlist of unneeded
+PC files; it never removes textures or Custom Stories.
 
 Desktop example:
 

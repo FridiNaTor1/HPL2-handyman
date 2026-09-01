@@ -25,6 +25,29 @@ namespace hpl {
 		return true;
 	}
 
+	eVulkanDynamicRenderingPath SelectVulkanDynamicRenderingPath(
+		unsigned int alInstanceApiVersion, unsigned int alDeviceApiVersion,
+		bool abHasKhrExtension, bool abHasDepthStencilResolveExtension,
+		bool abHasCreateRenderPass2Extension, bool abDynamicRenderingFeature)
+	{
+		if(!abDynamicRenderingFeature)
+			return eVulkanDynamicRenderingPath_Unavailable;
+		if(alInstanceApiVersion >= VK_API_VERSION_1_3 &&
+			alDeviceApiVersion >= VK_API_VERSION_1_3)
+			return eVulkanDynamicRenderingPath_Core13;
+		if(alInstanceApiVersion >= VK_API_VERSION_1_1 &&
+			alDeviceApiVersion >= VK_API_VERSION_1_1 && abHasKhrExtension)
+		{
+			const bool dependenciesAreCore =
+				alInstanceApiVersion >= VK_API_VERSION_1_2 &&
+				alDeviceApiVersion >= VK_API_VERSION_1_2;
+			if(dependenciesAreCore || (abHasDepthStencilResolveExtension &&
+				abHasCreateRenderPass2Extension))
+				return eVulkanDynamicRenderingPath_KhrExtension;
+		}
+		return eVulkanDynamicRenderingPath_Unavailable;
+	}
+
 	bool VulkanSwapchainNeedsRecreation(VkResult aResult,
 		bool abExplicitlyDirty, bool abAcceptPersistentSuboptimal)
 	{

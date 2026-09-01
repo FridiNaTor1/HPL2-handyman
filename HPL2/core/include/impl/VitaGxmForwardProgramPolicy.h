@@ -40,6 +40,16 @@ namespace hpl {
 		eVitaGxmForwardProgram_SolidShadowGobo,
 		eVitaGxmForwardProgram_SceneEffectsComposite,
 		eVitaGxmForwardProgram_ImageTrailAccum,
+		/* Dedicated decal permutations retain the original program identifiers. */
+		eVitaGxmForwardProgram_LitDecal,
+		eVitaGxmForwardProgram_LitDecalShadow,
+		eVitaGxmForwardProgram_LitDecalShadowGobo,
+		/* Appended to preserve every existing persistent-cache identifier. */
+		eVitaGxmForwardProgram_SolidSharedDiffuseAlpha,
+		/* Appended to preserve every existing persistent-cache identifier. */
+		eVitaGxmForwardProgram_TranslucentAdd,
+		/* Diagnostics-only math-equivalent base-solid A/B permutation. */
+		eVitaGxmForwardProgram_SolidFastLightMath,
 		eVitaGxmForwardProgram_Count
 	};
 
@@ -200,6 +210,44 @@ namespace hpl {
 	static const uint32_t kVitaGxmForwardImageTrailAccumMask =
 		static_cast<uint32_t>(1) <<
 			eVitaGxmForwardProgram_ImageTrailAccum;
+	static const uint32_t kVitaGxmForwardLitDecalMask =
+		static_cast<uint32_t>(1) << eVitaGxmForwardProgram_LitDecal;
+	static const uint32_t kVitaGxmForwardLitDecalShadowMask =
+		static_cast<uint32_t>(1) << eVitaGxmForwardProgram_LitDecalShadow;
+	static const uint32_t kVitaGxmForwardLitDecalShadowGoboMask =
+		static_cast<uint32_t>(1) <<
+			eVitaGxmForwardProgram_LitDecalShadowGobo;
+	static const uint32_t kVitaGxmForwardSolidSharedDiffuseAlphaMask =
+		static_cast<uint32_t>(1) <<
+			eVitaGxmForwardProgram_SolidSharedDiffuseAlpha;
+	static const uint32_t kVitaGxmForwardTranslucentAddMask =
+		static_cast<uint32_t>(1) <<
+			eVitaGxmForwardProgram_TranslucentAdd;
+	static const uint32_t kVitaGxmForwardSolidFastLightMathMask =
+		static_cast<uint32_t>(1) <<
+			eVitaGxmForwardProgram_SolidFastLightMath;
+	static const uint32_t kVitaGxmForwardTranslucentFamilyMask =
+		kVitaGxmForwardTranslucentMask |
+		kVitaGxmForwardTranslucentAddMask;
+
+	/* Vita3K accepts this specialization, but the same native program produces
+	 * saturated yellow alpha-cutout geometry and white torch sprites on retail
+	 * GXM hardware. Keep its catalog entry available for isolated compiler
+	 * investigation while routing shipping draws through the proven generic
+	 * solid program. */
+	inline bool VitaGxmForwardSharedDiffuseAlphaEnabled()
+	{
+		return false;
+	}
+
+	/* Keep newly generated native permutations dormant until they have passed
+	 * a real-hardware image A/B. Vita3K is a load/crash gate, but the shared
+	 * diffuse/alpha incident proved that it is not a sufficient colour-output
+	 * oracle for retail GXM. */
+	inline bool VitaGxmForwardTranslucentAddEnabled()
+	{
+		return false;
+	}
 	static const uint32_t kVitaGxmForwardPostMask =
 		kVitaGxmForwardBloomThresholdMask |
 		kVitaGxmForwardBloomBlurMask |
@@ -211,11 +259,36 @@ namespace hpl {
 		kVitaGxmForwardSolidMask | kVitaGxmForwardSolidShadowMask |
 		kVitaGxmForwardSolidCubeMask |
 		kVitaGxmForwardSolidShadowCubeMask |
-		kVitaGxmForwardSolidShadowGoboMask;
+		kVitaGxmForwardSolidShadowGoboMask |
+		kVitaGxmForwardLitDecalMask |
+		kVitaGxmForwardLitDecalShadowMask |
+		kVitaGxmForwardLitDecalShadowGoboMask |
+		kVitaGxmForwardSolidSharedDiffuseAlphaMask |
+		kVitaGxmForwardSolidFastLightMathMask;
+	/* The shipping Vita performance policy fixes these two hot programs to one
+	 * light with vertex normals and no normal/specular material maps. Keep the
+	 * dormant shadow/cubemap variants on the complete interface so those
+	 * features can still be developed without silently changing their ABI. */
+	static const uint32_t kVitaGxmForwardFixedOneLightMask =
+		kVitaGxmForwardSolidMask | kVitaGxmForwardLitDecalMask |
+		kVitaGxmForwardSolidSharedDiffuseAlphaMask |
+		kVitaGxmForwardSolidFastLightMathMask;
+	/* The shared diffuse/alpha specialization has no auxiliary texture or
+	 * emission path. It is selected only for the base alpha-tested draw; an
+	 * independent illumination map continues through the ordinary depth-equal
+	 * emission pass. */
+	static const uint32_t kVitaGxmForwardAuxMaterialMask =
+		kVitaGxmForwardSolidFamilyMask &
+		~kVitaGxmForwardSolidSharedDiffuseAlphaMask;
+	static const uint32_t kVitaGxmForwardMappedSolidFamilyMask =
+		kVitaGxmForwardSolidFamilyMask &
+		~kVitaGxmForwardFixedOneLightMask;
 	static const uint32_t kVitaGxmForwardShadowReceiverMask =
 		kVitaGxmForwardSolidShadowMask |
 		kVitaGxmForwardSolidShadowCubeMask |
-		kVitaGxmForwardSolidShadowGoboMask;
+		kVitaGxmForwardSolidShadowGoboMask |
+		kVitaGxmForwardLitDecalShadowMask |
+		kVitaGxmForwardLitDecalShadowGoboMask;
 	static const uint32_t kVitaGxmForwardCubeMask =
 		kVitaGxmForwardSolidCubeMask |
 		kVitaGxmForwardSolidShadowCubeMask;
@@ -248,7 +321,19 @@ namespace hpl {
 		{ eVitaGxmForwardProgram_SceneEffectsComposite,
 			"VitaForwardSceneEffectsComposite", false, false },
 		{ eVitaGxmForwardProgram_ImageTrailAccum,
-			"VitaForwardImageTrailAccum", false, false }
+			"VitaForwardImageTrailAccum", false, false },
+		{ eVitaGxmForwardProgram_LitDecal,
+			"VitaForwardLitDecal", false, false },
+		{ eVitaGxmForwardProgram_LitDecalShadow,
+			"VitaForwardLitDecalShadow", true, false },
+		{ eVitaGxmForwardProgram_LitDecalShadowGobo,
+			"VitaForwardLitDecalShadowGobo", true, false },
+		{ eVitaGxmForwardProgram_SolidSharedDiffuseAlpha,
+			"VitaForwardSolidSharedDiffuseAlpha", false, false },
+		{ eVitaGxmForwardProgram_TranslucentAdd,
+			"VitaForwardTranslucentAdd", false, false },
+		{ eVitaGxmForwardProgram_SolidFastLightMath,
+			"VitaForwardSolidFastLightMath", false, false }
 	};
 
 	/*
@@ -264,11 +349,11 @@ namespace hpl {
 		{ "aNormal", eVitaGxmForwardVertexSemantic_Normal, 0, 3,
 			kVitaGxmForwardSolidFamilyMask },
 		{ "aColor", eVitaGxmForwardVertexSemantic_Color, 0, 4,
-			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentMask },
+			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentFamilyMask },
 		{ "aTexCoord0", eVitaGxmForwardVertexSemantic_TexCoord, 0, 3,
 			kVitaGxmForwardAllProgramsMask },
 		{ "aTangent", eVitaGxmForwardVertexSemantic_Tangent, 0, 4,
-			kVitaGxmForwardSolidFamilyMask }
+			kVitaGxmForwardMappedSolidFamilyMask }
 	};
 
 	static const cVitaGxmForwardUniformContract
@@ -279,7 +364,7 @@ namespace hpl {
 			kVitaGxmForwardAllProgramsMask },
 		{ "gl_ModelViewMatrix", eVitaGxmForwardStage_Vertex,
 			eVitaGxmForwardValueShape_Float4x4,
-			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentMask },
+			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentFamilyMask },
 		{ "gl_NormalMatrix", eVitaGxmForwardStage_Vertex,
 			eVitaGxmForwardValueShape_Float3x3,
 			kVitaGxmForwardSolidFamilyMask },
@@ -293,67 +378,78 @@ namespace hpl {
 		/* Solid-family fragment interface. */
 		{ "uHasDiffuse", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float,
-			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentMask },
+			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentFamilyMask },
 		{ "uHasNormal", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float, kVitaGxmForwardSolidFamilyMask },
+			eVitaGxmForwardValueShape_Float,
+			kVitaGxmForwardMappedSolidFamilyMask },
 		{ "uHasSpecular", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float, kVitaGxmForwardSolidFamilyMask },
+			eVitaGxmForwardValueShape_Float,
+			kVitaGxmForwardMappedSolidFamilyMask },
 		{ "uAuxMode", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float, kVitaGxmForwardSolidFamilyMask },
+			eVitaGxmForwardValueShape_Float, kVitaGxmForwardAuxMaterialMask },
 		{ "uIlluminationAmount", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float, kVitaGxmForwardSolidFamilyMask },
+			eVitaGxmForwardValueShape_Float, kVitaGxmForwardAuxMaterialMask },
 		{ "uCoverage", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float,
 			kVitaGxmForwardSolidFamilyMask |
 			kVitaGxmForwardShadowCasterMask |
-			kVitaGxmForwardTranslucentMask },
+			kVitaGxmForwardTranslucentFamilyMask },
 		{ "uEmissionOnly", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float, kVitaGxmForwardSolidFamilyMask },
+			eVitaGxmForwardValueShape_Float, kVitaGxmForwardAuxMaterialMask },
 		{ "uBoxAmbient", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float3, kVitaGxmForwardSolidFamilyMask },
 		{ "uLightPositionRadius0", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSolidFamilyMask },
 		{ "uLightPositionRadius1", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSolidFamilyMask },
+			eVitaGxmForwardValueShape_Float4,
+			kVitaGxmForwardMappedSolidFamilyMask },
 		{ "uLightPositionRadius2", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSolidFamilyMask },
+			eVitaGxmForwardValueShape_Float4,
+			kVitaGxmForwardMappedSolidFamilyMask },
 		{ "uLightPositionRadius3", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSolidFamilyMask },
+			eVitaGxmForwardValueShape_Float4,
+			kVitaGxmForwardMappedSolidFamilyMask },
 		{ "uLightColor0", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSolidFamilyMask },
 		{ "uLightColor1", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSolidFamilyMask },
+			eVitaGxmForwardValueShape_Float4,
+			kVitaGxmForwardMappedSolidFamilyMask },
 		{ "uLightColor2", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSolidFamilyMask },
+			eVitaGxmForwardValueShape_Float4,
+			kVitaGxmForwardMappedSolidFamilyMask },
 		{ "uLightColor3", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSolidFamilyMask },
+			eVitaGxmForwardValueShape_Float4,
+			kVitaGxmForwardMappedSolidFamilyMask },
 		{ "uLightDirectionCone0", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSolidFamilyMask },
 		{ "uLightDirectionCone1", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSolidFamilyMask },
+			eVitaGxmForwardValueShape_Float4,
+			kVitaGxmForwardMappedSolidFamilyMask },
 		{ "uLightDirectionCone2", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSolidFamilyMask },
+			eVitaGxmForwardValueShape_Float4,
+			kVitaGxmForwardMappedSolidFamilyMask },
 		{ "uLightDirectionCone3", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSolidFamilyMask },
+			eVitaGxmForwardValueShape_Float4,
+			kVitaGxmForwardMappedSolidFamilyMask },
 		{ "uLightFalloffModes", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float4, kVitaGxmForwardSolidFamilyMask },
 		{ "uActiveLightCount", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float, kVitaGxmForwardSolidFamilyMask },
 		{ "uFogEnabled", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float,
-			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentMask },
+			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentFamilyMask },
 		{ "uFogStartLength", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float2,
-			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentMask },
+			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentFamilyMask },
 		{ "uFogColor", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float4,
-			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentMask },
+			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentFamilyMask },
 		{ "uFogFalloff", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float,
-			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentMask },
+			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentFamilyMask },
 		{ "uInverseGamma", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float,
-			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentMask |
+			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentFamilyMask |
 			kVitaGxmForwardSkyBoxMask |
 			kVitaGxmForwardSceneCompositeMask |
 			kVitaGxmForwardSceneEffectsCompositeMask },
@@ -409,7 +505,7 @@ namespace hpl {
 		{ "uHasAlpha", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float, kVitaGxmForwardShadowCasterMask },
 		{ "uAlpha", eVitaGxmForwardStage_Fragment,
-			eVitaGxmForwardValueShape_Float, kVitaGxmForwardTranslucentMask },
+			eVitaGxmForwardValueShape_Float, kVitaGxmForwardTranslucentFamilyMask },
 		{ "uBlendMode", eVitaGxmForwardStage_Fragment,
 			eVitaGxmForwardValueShape_Float, kVitaGxmForwardTranslucentMask }
 	};
@@ -422,13 +518,13 @@ namespace hpl {
 		 * non-dense shadow/cubemap slot with the matching TEXUNIT semantic.
 		 */
 		{ "uDiffuseMap", 0, eVitaGxmForwardSamplerDimension_2D,
-			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentMask },
+			kVitaGxmForwardSolidFamilyMask | kVitaGxmForwardTranslucentFamilyMask },
 		{ "uNormalMap", 1, eVitaGxmForwardSamplerDimension_2D,
-			kVitaGxmForwardSolidFamilyMask },
+			kVitaGxmForwardMappedSolidFamilyMask },
 		{ "uSpecularMap", 2, eVitaGxmForwardSamplerDimension_2D,
-			kVitaGxmForwardSolidFamilyMask },
+			kVitaGxmForwardMappedSolidFamilyMask },
 		{ "uAuxMap", 3, eVitaGxmForwardSamplerDimension_2D,
-			kVitaGxmForwardSolidFamilyMask },
+			kVitaGxmForwardAuxMaterialMask },
 		{ "uShadowMap", kVitaForwardShadowTextureUnit,
 			eVitaGxmForwardSamplerDimension_2D,
 			kVitaGxmForwardShadowReceiverMask },
@@ -458,7 +554,8 @@ namespace hpl {
 			kVitaGxmForwardSceneEffectsCompositeMask },
 		{ "uGoboMap", kVitaForwardGoboTextureUnit,
 			eVitaGxmForwardSamplerDimension_2D,
-			kVitaGxmForwardSolidShadowGoboMask }
+			kVitaGxmForwardSolidShadowGoboMask |
+			kVitaGxmForwardLitDecalShadowGoboMask }
 	};
 
 	inline bool VitaGxmForwardNameEquals(const char *apLeft,

@@ -127,6 +127,18 @@ namespace hpl {
 		void SetRenderableUserData(void* apData) { mpRenderableUserData = apData; }
 		void* GetRenderableUserData() { return mpRenderableUserData; }
 
+#if defined(HPL2_VITA)
+		/*
+		 * Stable for this C++ object's lifetime, including when an allocator later
+		 * reuses its address for another renderable. Renderer caches must not use
+		 * authored IDs alone: many transient renderables intentionally keep -1.
+		 */
+		unsigned int GetVitaRendererLifetimeId() const
+		{
+			return mlVitaRendererLifetimeId;
+		}
+#endif
+
 	protected:
 		cMatrixf m_mtxInvModel;
 		cMatrixf m_mtxPrevious;
@@ -162,6 +174,10 @@ namespace hpl {
 		iRenderableContainerNode *mpRenderContainerNode;
 
 		void* mpRenderableUserData;
+
+#if defined(HPL2_VITA)
+		unsigned int mlVitaRendererLifetimeId;
+#endif
 	};
 };
 #endif // HPL_RENDERABLE_H

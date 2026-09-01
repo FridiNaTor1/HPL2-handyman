@@ -38,6 +38,10 @@ amnesia/src/android/local.properties
 amnesia/src/android/app/.cxx/
 amnesia/src/android/app/build/
 
+# Signing credentials must always remain outside the repository.
+*.jks
+*.keystore
+
 # Build results
 [Dd]ebug/
 [Dd]ebugPublic/

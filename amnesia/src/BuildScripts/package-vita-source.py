@@ -25,8 +25,8 @@ import tempfile
 from typing import Iterable
 
 
-DEFAULT_RELEASE_STEM = "Amnesia-Vita-01.00"
-DEFAULT_RELEASE_LABEL = "Amnesia Vita 01.00"
+DEFAULT_RELEASE_STEM = "Amnesia-Vita-01.50"
+DEFAULT_RELEASE_LABEL = "Amnesia Vita 01.50"
 
 # The Vita target compiles this extracted, gitignored tree directly.  A second
 # copy also exists in the legacy dependency source bundle, but that is not a
@@ -394,6 +394,22 @@ def command_version(command: list[str]) -> str:
         return "unavailable"
 
 
+def normalize_manifest_paths(
+        value: str, repo: Path, vita_build: Path, sdk: Path) -> str:
+    """Replace machine-local build roots with reproducible placeholders."""
+
+    replacements = (
+        (str(vita_build.resolve()), "${VITA_BUILD_DIR}"),
+        (str(repo.resolve()), "${REPO_ROOT}"),
+        (str(sdk.resolve()), "${VITASDK}"),
+    )
+    normalized = value
+    for source, replacement in sorted(
+            replacements, key=lambda item: len(item[0]), reverse=True):
+        normalized = normalized.replace(source, replacement)
+    return normalized
+
+
 def write_manifest(
         path: Path, repo: Path, vita_build: Path, sdk: Path,
         vpk: Path, elf: Path | None, source_lines: list[str],
@@ -409,6 +425,7 @@ def write_manifest(
             if line.startswith("  LINK_LIBRARIES =") and "libHPL2.a" in line:
                 link_line = line.removeprefix("  LINK_LIBRARIES = ")
                 break
+    link_line = normalize_manifest_paths(link_line, repo, vita_build, sdk)
     sdk_info = (sdk / "version_info.txt")
     sdk_text = sdk_info.read_text(errors="replace").strip() \
         if sdk_info.is_file() else "missing version_info.txt"

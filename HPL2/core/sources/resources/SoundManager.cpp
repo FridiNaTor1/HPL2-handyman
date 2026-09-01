@@ -160,26 +160,41 @@ namespace hpl {
 	//////////////////////////////////////////////////////////////////////////
 
 	//-----------------------------------------------------------------------
-	
-	iSoundData *cSoundManager::FindSampleData(const tString &asName, tWString &asFilePath)
+
+	bool cSoundManager::ResolveSoundPath(const tString& asName,
+		tWString& asFilePath, tString* apResolvedName)
 	{
-		iSoundData *pData=NULL;
+		asFilePath = _W("");
+		if(apResolvedName) *apResolvedName = "";
 
 		if(cString::GetFileExt(asName)=="")
 		{
-			for(tStringListIt it = mlstFileFormats.begin();it!=mlstFileFormats.end();++it)
+			for(tStringListIt it = mlstFileFormats.begin();
+				it != mlstFileFormats.end(); ++it)
 			{
-				tString sNewName = cString::SetFileExt(asName,*it);
-				
-				pData = static_cast<iSoundData*> (FindLoadedResource(sNewName, asFilePath));
-				if((pData==NULL && asFilePath!=_W("")) || pData!=NULL)break;
+				const tString sCandidate = cString::SetFileExt(asName, *it);
+				asFilePath = mpFileSearcher->GetFilePath(sCandidate);
+				if(asFilePath == _W("")) continue;
+
+				if(apResolvedName) *apResolvedName = sCandidate;
+				return true;
 			}
-		}
-		else
-		{
-			pData = static_cast<iSoundData*> (FindLoadedResource(asName, asFilePath));
+			return false;
 		}
 
+		asFilePath = mpFileSearcher->GetFilePath(asName);
+		if(asFilePath == _W("")) return false;
+		if(apResolvedName) *apResolvedName = asName;
+		return true;
+	}
+
+	//-----------------------------------------------------------------------
+
+	iSoundData *cSoundManager::FindSampleData(const tString &asName, tWString &asFilePath)
+	{
+		if(!ResolveSoundPath(asName, asFilePath)) return NULL;
+		iSoundData *pData = static_cast<iSoundData*>(GetResource(asFilePath));
+		if(pData != NULL) asFilePath = _W("");
 		return pData;
 	}
 
@@ -187,22 +202,7 @@ namespace hpl {
 
 	void cSoundManager::FindStreamPath(const tString &asName, tWString &asFilePath)
 	{
-		iSoundData *pData=NULL;
-
-		if(cString::GetFileExt(asName)=="")
-		{
-			for(tStringListIt it = mlstFileFormats.begin();it!=mlstFileFormats.end();++it)
-			{
-				tString sNewName = cString::SetFileExt(asName,*it);
-
-				asFilePath = mpFileSearcher->GetFilePath(sNewName);
-				if(asFilePath != _W("")) break;
-			}
-		}
-		else
-		{
-			asFilePath = mpFileSearcher->GetFilePath(asName);
-		}
+		ResolveSoundPath(asName, asFilePath);
 	}
 
 	//-----------------------------------------------------------------------

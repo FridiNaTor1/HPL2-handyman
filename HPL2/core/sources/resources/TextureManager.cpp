@@ -29,8 +29,25 @@
 #include "graphics/Bitmap.h"
 #include "resources/BitmapLoaderHandler.h"
 
+#ifdef HPL2_VITA
+#include "impl/VitaDdsMipReader.h"
+#endif
+
 
 namespace hpl {
+
+#ifdef HPL2_VITA
+	namespace {
+		bool IsVitaDirectDdsCandidate(const tWString& asPath,
+			eTextureUsage aUsage, eTextureType aType)
+		{
+			if(aUsage != eTextureUsage_Normal || aType != eTextureType_2D)
+				return false;
+			return cString::ToLowerCase(cString::GetFileExt(
+				cString::To8Char(asPath))) == "dds";
+		}
+	}
+#endif
 
 	//////////////////////////////////////////////////////////////////////////
 	// CONSTRUCTORS
@@ -375,8 +392,21 @@ namespace hpl {
 		if(pTexture==NULL && sPath!=_W(""))
 		{
 			//Load the bitmap
-			cBitmap *pBmp;
-			pBmp = mpBitmapLoaderHandler->LoadBitmap(sPath,0);
+			cBitmap *pBmp = NULL;
+			bool bVitaSelectedDdsMip = false;
+#ifdef HPL2_VITA
+			if(IsVitaDirectDdsCandidate(sPath, aUsage, aType))
+			{
+				pBmp = VitaDdsLoadPreferredSelectedMip(sPath,
+					alTextureSizeLevel);
+				bVitaSelectedDdsMip = pBmp != NULL;
+			}
+#endif
+			// Unsupported, unusual or invalid DDS files retain the exact established
+			// loader. Strict ordinary Custom Story DDS files are safe on the same
+			// direct/cache path. Non-Vita builds always take this branch.
+			if(pBmp == NULL)
+				pBmp = mpBitmapLoaderHandler->LoadBitmap(sPath,0);
 			if(pBmp==NULL)
 			{
 				Error("Texture manager Couldn't load bitmap '%s'\n", cString::To8Char(sPath).c_str());
@@ -388,8 +418,12 @@ namespace hpl {
 			pTexture = mpGraphics->GetLowLevel()->CreateTexture(asName,aType,aUsage);
 			pTexture->SetFullPath(sPath);
 			
-			pTexture->SetUseMipMaps(abUseMipMaps);
-			pTexture->SetSizeDownScaleLevel(alTextureSizeLevel);
+			// The fixed Vita material policy uses bilinear filtering, which never
+			// samples a mip chain. A selected DDS level is already the requested
+			// base size, so prevent the backend from selecting it a second time.
+			pTexture->SetUseMipMaps(bVitaSelectedDdsMip ? false : abUseMipMaps);
+			pTexture->SetSizeDownScaleLevel(
+				bVitaSelectedDdsMip ? 0 : alTextureSizeLevel);
 			
 			if(pTexture->CreateFromBitmap(pBmp)==false)
 			{

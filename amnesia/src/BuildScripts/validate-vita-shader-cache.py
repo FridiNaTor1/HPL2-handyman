@@ -34,6 +34,12 @@ PROGRAM_NAMES = (
     "VitaForwardSolidShadowGobo",
     "VitaForwardSceneEffectsComposite",
     "VitaForwardImageTrailAccum",
+    "VitaForwardLitDecal",
+    "VitaForwardLitDecalShadow",
+    "VitaForwardLitDecalShadowGobo",
+    "VitaForwardSolidSharedDiffuseAlpha",
+    "VitaForwardTranslucentAdd",
+    "VitaForwardSolidFastLightMath",
 )
 STAGES = (("vert", 0), ("frag", 1))
 
@@ -222,7 +228,8 @@ def validate_cache_directory(
         missing = sorted(set(expected_names) - set(manifest_names))
         extra = sorted(set(manifest_names) - set(expected_names))
         raise CacheValidationError(
-            "manifest is not the exact 13-program/26-stage catalog "
+            f"manifest is not the exact {len(PROGRAM_NAMES)}-program/"
+            f"{len(expected_names)}-stage catalog "
             f"(missing={missing}, extra={extra})"
         )
 

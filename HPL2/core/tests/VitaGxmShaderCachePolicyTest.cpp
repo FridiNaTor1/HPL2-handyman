@@ -122,8 +122,9 @@ namespace
 				++roundTrips;
 			}
 		}
-		Check(roundTrips == 26,
-			"the cache policy round-trips exactly thirteen two-stage catalog programs");
+		Check(roundTrips ==
+			static_cast<unsigned int>(eVitaGxmForwardProgram_Count) * 2u,
+			"the cache policy round-trips every two-stage catalog program");
 	}
 
 	void TestEnvelopeFailsClosed()

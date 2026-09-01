@@ -24,6 +24,9 @@
 #include "sound/SoundHandler.h"
 #include "sound/MusicHandler.h"
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+#include <psp2/kernel/threadmgr/thread.h>
+#endif
 
 namespace hpl {
 
@@ -36,6 +39,19 @@ namespace hpl {
 	cSound::cSound(iLowLevelSound *apLowLevelSound) : iUpdateable("HPL_Sound")
 	{
 		mpLowLevelSound = apLowLevelSound;
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlVitaUpdateCallsSinceRender = 0;
+		mlVitaSoundHandlerMicrosecondsSinceRender = 0;
+		mlVitaMusicHandlerMicrosecondsSinceRender = 0;
+		mlVitaLowLevelMicrosecondsSinceRender = 0;
+		mlVitaMaximumSoundHandlerMicrosecondsSinceRender = 0;
+		mlVitaMaximumMusicHandlerMicrosecondsSinceRender = 0;
+		mlVitaMaximumLowLevelMicrosecondsSinceRender = 0;
+		mlVitaMaximumUpdateMicrosecondsSinceRender = 0;
+		mlVitaMaximumUpdateSoundHandlerMicrosecondsSinceRender = 0;
+		mlVitaMaximumUpdateMusicHandlerMicrosecondsSinceRender = 0;
+		mlVitaMaximumUpdateLowLevelMicrosecondsSinceRender = 0;
+#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -61,13 +77,110 @@ namespace hpl {
 
 	void cSound::Update(float afTimeStep)
 	{
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const SceUInt64 lUpdateStart = sceKernelGetSystemTimeWide();
+#endif
 		mpSoundHandler->Update(afTimeStep);
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const SceUInt64 lSoundHandlerEnd = sceKernelGetSystemTimeWide();
+#endif
 		mpMusicHandler->Update(afTimeStep);
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const SceUInt64 lMusicHandlerEnd = sceKernelGetSystemTimeWide();
+#endif
 
 		mpLowLevelSound->UpdateSound(afTimeStep);
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const SceUInt64 lUpdateEnd = sceKernelGetSystemTimeWide();
+		const unsigned long long lSoundHandlerMicroseconds =
+			lSoundHandlerEnd - lUpdateStart;
+		const unsigned long long lMusicHandlerMicroseconds =
+			lMusicHandlerEnd - lSoundHandlerEnd;
+		const unsigned long long lLowLevelMicroseconds =
+			lUpdateEnd - lMusicHandlerEnd;
+		const unsigned long long lUpdateMicroseconds =
+			lUpdateEnd - lUpdateStart;
+		if(mlVitaUpdateCallsSinceRender != 0xFFFFFFFFu)
+			++mlVitaUpdateCallsSinceRender;
+		mlVitaSoundHandlerMicrosecondsSinceRender += lSoundHandlerMicroseconds;
+		mlVitaMusicHandlerMicrosecondsSinceRender += lMusicHandlerMicroseconds;
+		mlVitaLowLevelMicrosecondsSinceRender += lLowLevelMicroseconds;
+		if(lSoundHandlerMicroseconds >
+			mlVitaMaximumSoundHandlerMicrosecondsSinceRender)
+		{
+			mlVitaMaximumSoundHandlerMicrosecondsSinceRender =
+				lSoundHandlerMicroseconds;
+		}
+		if(lMusicHandlerMicroseconds >
+			mlVitaMaximumMusicHandlerMicrosecondsSinceRender)
+		{
+			mlVitaMaximumMusicHandlerMicrosecondsSinceRender =
+				lMusicHandlerMicroseconds;
+		}
+		if(lLowLevelMicroseconds > mlVitaMaximumLowLevelMicrosecondsSinceRender)
+			mlVitaMaximumLowLevelMicrosecondsSinceRender = lLowLevelMicroseconds;
+		if(lUpdateMicroseconds > mlVitaMaximumUpdateMicrosecondsSinceRender)
+		{
+			mlVitaMaximumUpdateMicrosecondsSinceRender = lUpdateMicroseconds;
+			mlVitaMaximumUpdateSoundHandlerMicrosecondsSinceRender =
+				lSoundHandlerMicroseconds;
+			mlVitaMaximumUpdateMusicHandlerMicrosecondsSinceRender =
+				lMusicHandlerMicroseconds;
+			mlVitaMaximumUpdateLowLevelMicrosecondsSinceRender =
+				lLowLevelMicroseconds;
+		}
+#endif
 	}
 
 	//-----------------------------------------------------------------------
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	void cSound::ConsumeVitaUpdateDiagnostics(unsigned int& alCalls,
+		unsigned long long& alSoundHandlerMicroseconds,
+		unsigned long long& alMusicHandlerMicroseconds,
+		unsigned long long& alLowLevelMicroseconds,
+		unsigned long long& alMaximumSoundHandlerMicroseconds,
+		unsigned long long& alMaximumMusicHandlerMicroseconds,
+		unsigned long long& alMaximumLowLevelMicroseconds,
+		unsigned long long& alMaximumUpdateMicroseconds,
+		unsigned long long& alMaximumUpdateSoundHandlerMicroseconds,
+		unsigned long long& alMaximumUpdateMusicHandlerMicroseconds,
+		unsigned long long& alMaximumUpdateLowLevelMicroseconds)
+	{
+		alCalls = mlVitaUpdateCallsSinceRender;
+		alSoundHandlerMicroseconds =
+			mlVitaSoundHandlerMicrosecondsSinceRender;
+		alMusicHandlerMicroseconds = mlVitaMusicHandlerMicrosecondsSinceRender;
+		alLowLevelMicroseconds = mlVitaLowLevelMicrosecondsSinceRender;
+		alMaximumSoundHandlerMicroseconds =
+			mlVitaMaximumSoundHandlerMicrosecondsSinceRender;
+		alMaximumMusicHandlerMicroseconds =
+			mlVitaMaximumMusicHandlerMicrosecondsSinceRender;
+		alMaximumLowLevelMicroseconds =
+			mlVitaMaximumLowLevelMicrosecondsSinceRender;
+		alMaximumUpdateMicroseconds =
+			mlVitaMaximumUpdateMicrosecondsSinceRender;
+		alMaximumUpdateSoundHandlerMicroseconds =
+			mlVitaMaximumUpdateSoundHandlerMicrosecondsSinceRender;
+		alMaximumUpdateMusicHandlerMicroseconds =
+			mlVitaMaximumUpdateMusicHandlerMicrosecondsSinceRender;
+		alMaximumUpdateLowLevelMicroseconds =
+			mlVitaMaximumUpdateLowLevelMicrosecondsSinceRender;
+		mlVitaUpdateCallsSinceRender = 0;
+		mlVitaSoundHandlerMicrosecondsSinceRender = 0;
+		mlVitaMusicHandlerMicrosecondsSinceRender = 0;
+		mlVitaLowLevelMicrosecondsSinceRender = 0;
+		mlVitaMaximumSoundHandlerMicrosecondsSinceRender = 0;
+		mlVitaMaximumMusicHandlerMicrosecondsSinceRender = 0;
+		mlVitaMaximumLowLevelMicrosecondsSinceRender = 0;
+		mlVitaMaximumUpdateMicrosecondsSinceRender = 0;
+		mlVitaMaximumUpdateSoundHandlerMicrosecondsSinceRender = 0;
+		mlVitaMaximumUpdateMusicHandlerMicrosecondsSinceRender = 0;
+		mlVitaMaximumUpdateLowLevelMicrosecondsSinceRender = 0;
+	}
+
+	//-----------------------------------------------------------------------
+#endif
 
 	void cSound::Init(	cResources *apResources, int alSoundDeviceID, bool abUseEnvAudio, int alMaxChannels, 
 						int alStreamUpdateFreq, bool abUseThreading, bool abUseVoiceManagement,

@@ -44,6 +44,7 @@
 #endif
 #if defined(HPL2_VITA)
 #include "LuxVitaCrosshairPolicy.h"
+#include "LuxVitaGraphicsPolicy.h"
 #endif
 
 #include "LuxEntity.h"
@@ -56,6 +57,7 @@
 
 #include "LuxAreaNodes.h"
 
+#include <cmath>
 
 //////////////////////////////////////////////////////////////////////////
 // CONSTRUCTORS
@@ -1072,6 +1074,25 @@ void cLuxPlayer::SetRoll(float afX)
 
 }
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEVLINK)
+void cLuxPlayer::SetVitaDevLinkViewProjection(float afRoll, float afFOV)
+{
+	const float fBaseFOV = LuxCalcAspectCorrectedFOV(mfFOV, mfAspect);
+	if(std::isfinite(afFOV) && fBaseFOV > 0.0001f)
+	{
+		mfFOVMul = afFOV / fBaseFOV;
+		mfFOVMulGoal = mfFOVMul;
+		mfFOVMulSpeed = 0.0f;
+	}
+	mfRoll = afRoll;
+	mfRollGoal = afRoll;
+	mfLeanRoll = 0.0f;
+	mfLeanRollGoal = 0.0f;
+	mpCamera->SetRoll(afRoll);
+	ApplyCameraProjection();
+}
+#endif
+
 //-----------------------------------------------------------------------
 
 eLuxFocusIconStyle cLuxPlayer::StringToFocusIconStyle(const tString& asX)
@@ -1293,6 +1314,14 @@ void cLuxPlayer::UpdateHeadPosAdd(float afTimeStep)
 
 void cLuxPlayer::UpdateCamera(float afTimeStep)
 {
+#if defined(HPL2_VITA)
+	// Sanitize projection state before the free-camera early return as well, so
+	// a legacy corrupt save cannot keep an invalid frustum alive in debug mode.
+	mfFOVMul = LuxVitaAdvanceProjectionMultiplier(mfFOVMul,
+		mfFOVMulGoal, mfFOVMulSpeed, afTimeStep);
+	mfAspectMul = LuxVitaAdvanceProjectionMultiplier(mfAspectMul,
+		mfAspectMulGoal, mfAspectMulSpeed, afTimeStep);
+#endif
 	if (mbFreeCameraActive)
 	{
 		ApplyCameraProjection();
@@ -1302,6 +1331,10 @@ void cLuxPlayer::UpdateCamera(float afTimeStep)
 
 	////////////////
 	// FOV
+#if defined(HPL2_VITA)
+	if(cMath::Abs(mfFOVMulGoal - mfFOVMul) < 0.004f)
+		mfFOVMul = mfFOVMulGoal;
+#else
 	if(mfFOVMul != mfFOVMulGoal)
 	{
 		float fSpeed = (mfFOVMulGoal - mfFOVMul) * mfFOVMulSpeed;
@@ -1311,9 +1344,14 @@ void cLuxPlayer::UpdateCamera(float afTimeStep)
 			mfFOVMul = mfFOVMulGoal;
 
 	}
+#endif
 
 	////////////////
 	// Aspect
+#if defined(HPL2_VITA)
+	if(cMath::Abs(mfAspectMulGoal - mfAspectMul) < 0.004f)
+		mfAspectMul = mfAspectMulGoal;
+#else
 	if(mfAspectMul != mfAspectMulGoal)
 	{
 		float fSpeed = (mfAspectMulGoal - mfAspectMul) * mfAspectMulSpeed;
@@ -1322,6 +1360,7 @@ void cLuxPlayer::UpdateCamera(float afTimeStep)
 		if(cMath::Abs(mfAspectMulGoal - mfAspectMul) < 0.004f) mfAspectMul = mfAspectMulGoal;
 
 	}
+#endif
 
 	ApplyCameraProjection();
 

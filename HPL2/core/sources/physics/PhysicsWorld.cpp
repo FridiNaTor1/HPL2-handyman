@@ -35,6 +35,10 @@
 #include "system/Platform.h"
 #include "scene/SoundEntity.h"
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+#include <psp2/kernel/threadmgr/thread.h>
+#endif
+
 namespace hpl {
 
 	//////////////////////////////////////////////////////////////////////////
@@ -47,6 +51,10 @@ namespace hpl {
 	{
 		mbLogDebug = false;
 		mbSaveContactPoints = false;
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlVitaRaycastDepth = 0;
+		mlVitaRaycastSampleCursor = 0;
+#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -66,6 +74,9 @@ namespace hpl {
 
 	void iPhysicsWorld::Update(float afTimeStep)
 	{
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const SceUInt64 lUpdateStart = sceKernelGetSystemTimeWide();
+#endif
 		//Clear all contact points.
 		mvContactPoints.clear();
 
@@ -89,18 +100,35 @@ namespace hpl {
 
 		////////////////////////////////////
 		//Update character bodies
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const SceUInt64 lCharacterStart = sceKernelGetSystemTimeWide();
+#endif
 		START_TIMING(PhysicsCharacters)		
 		for(tCharacterBodyListIt CharIt = mlstCharBodies.begin(); CharIt != mlstCharBodies.end(); ++CharIt)
 		{
 			iCharacterBody *pBody = *CharIt;
 
 			pBody->Update(afTimeStep);
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			mVitaLastUpdateDiagnostics.mlCharacterUpdates =
+				cVitaPhysicsUpdateDiagnostics::SaturatingAdd32(
+					mVitaLastUpdateDiagnostics.mlCharacterUpdates, 1u);
+#endif
 		}
 		STOP_TIMING(PhysicsCharacters)
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mVitaLastUpdateDiagnostics.mlCharacterMicroseconds =
+			cVitaPhysicsUpdateDiagnostics::SaturatingAdd64(
+				mVitaLastUpdateDiagnostics.mlCharacterMicroseconds,
+				sceKernelGetSystemTimeWide() - lCharacterStart);
+#endif
 
 		
 		////////////////////////////////////
 		//Update the rigid bodies before simulation.
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const SceUInt64 lBodyBeforeStart = sceKernelGetSystemTimeWide();
+#endif
 		START_TIMING(BodyBeforeSimulate)
 		tPhysicsBodyList lstRemoveUpdateBodies;
 		for(tPhysicsBodySetIt BodyIt = m_setUpdateBodies.begin(); BodyIt != m_setUpdateBodies.end(); ++BodyIt)
@@ -112,6 +140,11 @@ namespace hpl {
 				//Add to remove list
 				lstRemoveUpdateBodies.push_back(pBody);
 			}
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			mVitaLastUpdateDiagnostics.mlBodyUpdates =
+				cVitaPhysicsUpdateDiagnostics::SaturatingAdd32(
+					mVitaLastUpdateDiagnostics.mlBodyUpdates, 1u);
+#endif
 		}
 				
 		//Iterate remove list and remove all bodies in it from the update list.
@@ -125,13 +158,36 @@ namespace hpl {
 			}
 		}
 		STOP_TIMING(BodyBeforeSimulate)
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mVitaLastUpdateDiagnostics.mlBodyMicroseconds =
+			cVitaPhysicsUpdateDiagnostics::SaturatingAdd64(
+				mVitaLastUpdateDiagnostics.mlBodyMicroseconds,
+				sceKernelGetSystemTimeWide() - lBodyBeforeStart);
+#endif
 		
 
 		////////////////////////////////////
 		//Simulate the physics
 		START_TIMING(Simulate)				
-		Simulate(afTimeStep);
+		const bool bSimulated = Simulate(afTimeStep);
 		STOP_TIMING(Simulate)	
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		// In the opt-in Newton-30 A/B mode, no post-solve observer may run on
+		// the retained 60 Hz tick which intentionally omitted Newton. The
+		// controllers, characters, ropes-before-solve and body force producers
+		// above still ran at their ordinary 60 Hz cadence.
+		if(GetVitaNewton30HzDiagnosticsEnabled() && !bSimulated)
+		{
+			mVitaLastUpdateDiagnostics.mlUpdateMicroseconds =
+				cVitaPhysicsUpdateDiagnostics::SaturatingAdd64(
+					mVitaLastUpdateDiagnostics.mlUpdateMicroseconds,
+					sceKernelGetSystemTimeWide() - lUpdateStart);
+			return;
+		}
+#else
+		(void)bSimulated;
+#endif
 				
 		////////////////////////////////////
 		//Update the joints after simulation.
@@ -157,6 +213,9 @@ namespace hpl {
 		}
 		////////////////////////////////////
 		//Update the rigid bodies after simulation.
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const SceUInt64 lBodyAfterStart = sceKernelGetSystemTimeWide();
+#endif
 		START_TIMING(BodyAfterSimulate)	
 		for(tPhysicsBodySetIt BodyIt = m_setUpdateBodies.begin(); BodyIt != m_setUpdateBodies.end(); ++BodyIt)
 		{
@@ -165,6 +224,12 @@ namespace hpl {
 			pBody->UpdateAfterSimulate(afTimeStep);
 		}
 		STOP_TIMING(BodyAfterSimulate)	
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mVitaLastUpdateDiagnostics.mlBodyMicroseconds =
+			cVitaPhysicsUpdateDiagnostics::SaturatingAdd64(
+				mVitaLastUpdateDiagnostics.mlBodyMicroseconds,
+				sceKernelGetSystemTimeWide() - lBodyAfterStart);
+#endif
 
 		////////////////////////////////////
 		//Update Ropes after simulate
@@ -174,7 +239,77 @@ namespace hpl {
 
 			pRope->UpdateAfterSimulate(afTimeStep);
 		}
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mVitaLastUpdateDiagnostics.mlUpdateMicroseconds =
+			cVitaPhysicsUpdateDiagnostics::SaturatingAdd64(
+				mVitaLastUpdateDiagnostics.mlUpdateMicroseconds,
+				sceKernelGetSystemTimeWide() - lUpdateStart);
+#endif
 	}
+
+	//-----------------------------------------------------------------------
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	void iPhysicsWorld::ConsumeVitaUpdateDiagnostics(
+		cVitaPhysicsUpdateDiagnostics& aDiagnostics)
+	{
+		aDiagnostics = mVitaLastUpdateDiagnostics;
+		mVitaLastUpdateDiagnostics.Reset();
+	}
+
+	//-----------------------------------------------------------------------
+
+	void iPhysicsWorld::AddVitaNewtonUpdateDiagnostics(
+		unsigned long long alMicroseconds, unsigned int alSteps)
+	{
+		mVitaLastUpdateDiagnostics.mlNewtonMicroseconds =
+			cVitaPhysicsUpdateDiagnostics::SaturatingAdd64(
+				mVitaLastUpdateDiagnostics.mlNewtonMicroseconds,
+				alMicroseconds);
+		mVitaLastUpdateDiagnostics.mlNewtonSteps =
+			cVitaPhysicsUpdateDiagnostics::SaturatingAdd32(
+				mVitaLastUpdateDiagnostics.mlNewtonSteps, alSteps);
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool iPhysicsWorld::BeginVitaRaycastDiagnostics()
+	{
+		const bool outermost = mlVitaRaycastDepth == 0;
+		mlVitaRaycastDepth =
+			cVitaPhysicsUpdateDiagnostics::SaturatingAdd32(
+				mlVitaRaycastDepth, 1u);
+		mVitaLastUpdateDiagnostics.mlRaycastCalls =
+			cVitaPhysicsUpdateDiagnostics::SaturatingAdd32(
+				mVitaLastUpdateDiagnostics.mlRaycastCalls, 1u);
+		if(!outermost) return false;
+		mVitaLastUpdateDiagnostics.mlRaycastOutermostCalls =
+			cVitaPhysicsUpdateDiagnostics::SaturatingAdd32(
+				mVitaLastUpdateDiagnostics.mlRaycastOutermostCalls, 1u);
+		const bool sample = mlVitaRaycastSampleCursor %
+			kVitaPhysicsRaycastTimingSampleStride == 0;
+		++mlVitaRaycastSampleCursor;
+		return sample;
+	}
+
+	//-----------------------------------------------------------------------
+
+	void iPhysicsWorld::EndVitaRaycastDiagnostics(bool abSampledOutermost,
+		unsigned long long alMicroseconds)
+	{
+		if(mlVitaRaycastDepth != 0) --mlVitaRaycastDepth;
+		if(!abSampledOutermost || mlVitaRaycastDepth != 0) return;
+		mVitaLastUpdateDiagnostics.mlRaycastSampleMicroseconds =
+			cVitaPhysicsUpdateDiagnostics::SaturatingAdd64(
+				mVitaLastUpdateDiagnostics.mlRaycastSampleMicroseconds,
+				alMicroseconds);
+		mVitaLastUpdateDiagnostics.mlRaycastSampledCalls =
+			cVitaPhysicsUpdateDiagnostics::SaturatingAdd32(
+				mVitaLastUpdateDiagnostics.mlRaycastSampledCalls, 1u);
+	}
+
+	//-----------------------------------------------------------------------
+#endif
 	
 	//-----------------------------------------------------------------------
 

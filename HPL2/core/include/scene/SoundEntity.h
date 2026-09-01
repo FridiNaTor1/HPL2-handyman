@@ -153,6 +153,10 @@ namespace hpl {
 
 		float mfSleepCount;
 
+#if defined(HPL2_VITA)
+		int mlVitaSoundStartRetryCount;
+#endif
+
 		static tSoundEntityGlobalCallbackList mlstGobalCallbacks;
 	};
 

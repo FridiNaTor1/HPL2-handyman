@@ -74,6 +74,9 @@ namespace hpl {
 	class cXmlElement;
 	class cEntFile;
 	class cDummyRenderable;
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	struct cVitaPhysicsUpdateDiagnostics;
+#endif
 	
 
 	//-------------------------------------------------------------------
@@ -163,8 +166,27 @@ namespace hpl {
 
 		void SetActive(bool abX) {mbActive = abX;}
 		inline bool IsActive()  const { return mbActive;}
+#if defined(HPL2_VITA)
+		void SetPhysicsUpdateActive(bool abActive)
+		{
+			mbPhysicsUpdateActive = abActive;
+		}
+#endif
 
 		void Update(float afTimeStep);
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		void GetVitaLastUpdateDiagnostics(
+			unsigned long long& alPhysicsMicroseconds,
+			unsigned long long& alEntitiesMicroseconds,
+			unsigned long long& alParticlesMicroseconds,
+			unsigned long long& alLightsMicroseconds,
+			unsigned long long& alSoundsMicroseconds,
+			cVitaPhysicsUpdateDiagnostics& aPhysicsDiagnostics);
+		void GetVitaDiagnosticCounts(unsigned int& alDynamicMeshes,
+			unsigned int& alParticleSystems, unsigned int& alLights,
+			unsigned int& alSoundEntities) const;
+#endif
 
 		void PreUpdate(float afTotalTime, float afTimeStep);
 
@@ -367,6 +389,9 @@ namespace hpl {
 		tString msName;
 		tWString msFilePath;
 		bool mbActive;
+#if defined(HPL2_VITA)
+		bool mbPhysicsUpdateActive;
+#endif
 
 		cGraphics *mpGraphics;
 		cSound* mpSound;
@@ -408,6 +433,14 @@ namespace hpl {
 		tGuiSetEntityList mlstGuiSetEntities;
 		tRopeEntityList mlstRopeEntities;
 		tSoundEntityList mlstSoundEntities;
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		unsigned long long mlVitaLastPhysicsMicroseconds;
+		unsigned long long mlVitaLastEntitiesMicroseconds;
+		unsigned long long mlVitaLastParticlesMicroseconds;
+		unsigned long long mlVitaLastLightsMicroseconds;
+		unsigned long long mlVitaLastSoundsMicroseconds;
+#endif
 		tStartPosEntityList mlstStartPosEntities;
 		tAreaEntityMap m_mapAreaEntities;
 		tFogAreaList mlstFogAreas;

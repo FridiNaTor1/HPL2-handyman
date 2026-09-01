@@ -861,8 +861,8 @@ namespace hpl {
 		renderingInfo.colorAttachmentCount = 1;
 		renderingInfo.pColorAttachments = &colorAttachment;
 		VkCommandBuffer commandBuffer = mContext.GetCurrentCommandBuffer();
-		vkCmdBeginRendering(commandBuffer, &renderingInfo);
-		vkCmdEndRendering(commandBuffer);
+		mContext.CmdBeginRendering(commandBuffer, &renderingInfo);
+		mContext.CmdEndRendering(commandBuffer);
 		mbDefaultTargetNeedsClear = false;
 		mBoundGraphicsPipeline = VK_NULL_HANDLE;
 		return true;
@@ -1298,7 +1298,7 @@ namespace hpl {
 		renderingInfo.layerCount = 1;
 		renderingInfo.colorAttachmentCount = 1;
 		renderingInfo.pColorAttachments = &colorAttachment;
-		vkCmdBeginRendering(commandBuffer, &renderingInfo);
+		mContext.CmdBeginRendering(commandBuffer, &renderingInfo);
 
 		vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
 			mGamma.mPipeline);
@@ -1321,7 +1321,7 @@ namespace hpl {
 		scissor.extent = extent;
 		vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
 		vkCmdDraw(commandBuffer, 3, 1, 0, 0);
-		vkCmdEndRendering(commandBuffer);
+		mContext.CmdEndRendering(commandBuffer);
 		return true;
 	}
 
@@ -2253,7 +2253,7 @@ namespace hpl {
 		renderingInfo.renderArea.offset.y = renderPos.y;
 		renderingInfo.renderArea.extent.width = (unsigned int)renderSize.x;
 		renderingInfo.renderArea.extent.height = (unsigned int)renderSize.y;
-		vkCmdBeginRendering(commandBuffer, &renderingInfo);
+		mContext.CmdBeginRendering(commandBuffer, &renderingInfo);
 		mbRendering = true;
 		if(foldDefaultClear) mbDefaultTargetNeedsClear = false;
 		return true;
@@ -2264,7 +2264,7 @@ namespace hpl {
 	{
 		if(!mbRendering || !mContext.IsFrameActive()) return;
 		VkCommandBuffer commandBuffer = mContext.GetCurrentCommandBuffer();
-		vkCmdEndRendering(commandBuffer);
+		mContext.CmdEndRendering(commandBuffer);
 		mbRendering = false;
 		if(abTransitionForSampling && mpFrameBuffer != NULL)
 		{

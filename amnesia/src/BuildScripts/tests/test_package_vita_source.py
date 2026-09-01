@@ -39,8 +39,12 @@ class PackageVitaSourceTest(unittest.TestCase):
 
     def test_local_libpng_is_a_fetch_tree_not_an_sdk_tree(self) -> None:
         self.assertEqual(
-            "Amnesia-Vita-01.00",
+            "Amnesia-Vita-01.50",
             package_vita_source.DEFAULT_RELEASE_STEM,
+        )
+        self.assertEqual(
+            "Amnesia Vita 01.50",
+            package_vita_source.DEFAULT_RELEASE_LABEL,
         )
         self.assertNotIn(
             "Debug Preview",
@@ -188,6 +192,27 @@ class PackageVitaSourceTest(unittest.TestCase):
                 encoding="utf-8"
             ),
         )
+
+    def test_manifest_paths_do_not_expose_machine_local_roots(self) -> None:
+        repository = Path(self.temporary.name) / "private-user/repository"
+        build = repository / "build/vita-release"
+        sdk = Path(self.temporary.name) / "private-user/vitasdk"
+        link_line = (
+            f"{build}/amnesia/core2/libHPL2.a "
+            f"{repository}/vendor/libLocal.a {sdk}/arm-vita-eabi/lib/libogg.a"
+        )
+
+        normalized = package_vita_source.normalize_manifest_paths(
+            link_line, repository, build, sdk
+        )
+
+        self.assertEqual(
+            "${VITA_BUILD_DIR}/amnesia/core2/libHPL2.a "
+            "${REPO_ROOT}/vendor/libLocal.a "
+            "${VITASDK}/arm-vita-eabi/lib/libogg.a",
+            normalized,
+        )
+        self.assertNotIn(self.temporary.name, normalized)
 
 
 if __name__ == "__main__":

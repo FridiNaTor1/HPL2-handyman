@@ -137,6 +137,10 @@ namespace
 	void TestProgramInventory()
 	{
 		using namespace hpl;
+		Check(!VitaGxmForwardSharedDiffuseAlphaEnabled(),
+			"retail GXM keeps the hardware-corrupt shared diffuse/alpha program quarantined");
+		Check(!VitaGxmForwardTranslucentAddEnabled(),
+			"new translucent permutations remain quarantined until a retail-GXM image A/B");
 		const char *expectedNames[] = {
 			"VitaForwardSolid",
 			"VitaForwardSolidShadow",
@@ -150,20 +154,28 @@ namespace
 			"VitaForwardSceneComposite",
 			"VitaForwardSolidShadowGobo",
 			"VitaForwardSceneEffectsComposite",
-			"VitaForwardImageTrailAccum"
+			"VitaForwardImageTrailAccum",
+			"VitaForwardLitDecal",
+			"VitaForwardLitDecalShadow",
+			"VitaForwardLitDecalShadowGobo",
+			"VitaForwardSolidSharedDiffuseAlpha",
+			"VitaForwardTranslucentAdd",
+			"VitaForwardSolidFastLightMath"
 		};
 		const uint32_t expectedAttributeCounts[] =
-			{ 5, 5, 2, 5, 5, 3, 2, 2, 2, 2, 5, 2, 2 };
+			{ 4, 5, 2, 5, 5, 3, 2, 2, 2, 2, 5, 2, 2, 4, 5, 5, 4, 3, 4 };
 		const uint32_t expectedVertexUniformCounts[] =
-			{ 4, 5, 2, 4, 5, 2, 1, 1, 1, 1, 5, 1, 1 };
+			{ 4, 5, 2, 4, 5, 2, 1, 1, 1, 1, 5, 1, 1, 4, 5, 5, 4, 2, 4 };
 		const uint32_t expectedFragmentUniformCounts[] =
-			{ 27, 29, 2, 31, 33, 9, 2, 1, 1, 1, 29, 6, 4 };
+			{ 16, 29, 2, 31, 33, 9, 2, 1, 1, 1, 29, 6, 4, 16, 29, 29,
+			  13, 8, 16 };
 		const uint32_t expectedSamplerCounts[] =
-			{ 4, 5, 1, 5, 6, 1, 1, 1, 1, 1, 6, 5, 4 };
+			{ 2, 5, 1, 5, 6, 1, 1, 1, 1, 1, 6, 5, 4, 2, 5, 6, 1, 1, 2 };
 		const uint32_t expectedVertexParameterCounts[] =
-			{ 9, 10, 4, 9, 10, 5, 3, 3, 3, 3, 10, 3, 3 };
+			{ 8, 10, 4, 9, 10, 5, 3, 3, 3, 3, 10, 3, 3, 8, 10, 10, 8, 5, 8 };
 		const uint32_t expectedFragmentParameterCounts[] =
-			{ 31, 34, 3, 36, 39, 10, 3, 2, 2, 2, 35, 11, 8 };
+			{ 18, 34, 3, 36, 39, 10, 3, 2, 2, 2, 35, 11, 8, 18, 34, 35,
+			  14, 9, 18 };
 		Check(sizeof(expectedNames) / sizeof(expectedNames[0]) ==
 			static_cast<size_t>(eVitaGxmForwardProgram_Count) &&
 			sizeof(expectedAttributeCounts) /
@@ -183,7 +195,7 @@ namespace
 			sizeof(expectedFragmentParameterCounts) /
 				sizeof(expectedFragmentParameterCounts[0]) ==
 				static_cast<size_t>(eVitaGxmForwardProgram_Count),
-			"all exact inventory tables cover thirteen programs");
+			"all exact inventory tables cover every program");
 		for(uint32_t i = 0; i < eVitaGxmForwardProgram_Count; ++i)
 		{
 			const eVitaGxmForwardProgram program =
@@ -194,7 +206,7 @@ namespace
 				VitaGxmFindForwardProgramContract(expectedNames[i]);
 			Check(pByIndex != NULL && pByName == pByIndex &&
 				VitaGxmForwardNameEquals(pByIndex->mpName, expectedNames[i]),
-				"program name lookup is a stable thirteen-entry mapping");
+				"program name lookup is a stable complete mapping");
 			Check(VitaGxmGetForwardAttributeCount(program) ==
 				expectedAttributeCounts[i],
 				"program exposes its exact required vertex attribute count");
@@ -228,16 +240,28 @@ namespace
 			eVitaGxmForwardProgram_Solid,
 			static_cast<eVitaGxmForwardStage>(99)) == 0,
 			"invalid reflected stages fail closed");
+		const cVitaGxmForwardUniformContract *pBlendMode = NULL;
+		Check(!VitaGxmFindForwardUniform(
+			eVitaGxmForwardProgram_TranslucentAdd,
+			eVitaGxmForwardStage_Fragment, "uBlendMode", pBlendMode) &&
+			VitaGxmFindForwardUniform(eVitaGxmForwardProgram_Translucent,
+				eVitaGxmForwardStage_Fragment, "uBlendMode", pBlendMode),
+			"only the generic translucent interface exposes the dynamic blend selector");
 		const cVitaGxmForwardProgramContract *pGobo =
 			VitaGxmGetForwardProgramContract(
 				eVitaGxmForwardProgram_SolidShadowGobo);
 		const cVitaGxmForwardProgramContract *pShadowCube =
 			VitaGxmGetForwardProgramContract(
 				eVitaGxmForwardProgram_SolidShadowCube);
+		const cVitaGxmForwardProgramContract *pDecalGobo =
+			VitaGxmGetForwardProgramContract(
+				eVitaGxmForwardProgram_LitDecalShadowGobo);
 		Check(pGobo != NULL && pGobo->mbSpotShadow &&
-			!pGobo->mbCubeReflection && pShadowCube != NULL &&
+			!pGobo->mbCubeReflection && pDecalGobo != NULL &&
+			pDecalGobo->mbSpotShadow && !pDecalGobo->mbCubeReflection &&
+			pShadowCube != NULL &&
 			pShadowCube->mbSpotShadow && pShadowCube->mbCubeReflection,
-			"gobo is exactly one shadow-only permutation while shadow/cube stays distinct");
+			"solid and decal gobos stay shadow-only while shadow/cube stays distinct");
 	}
 
 	void TestAttributeAndSamplerMappings()
@@ -248,6 +272,14 @@ namespace
 			"aNormal", pAttribute) && pAttribute->mlStreamComponentCount == 3 &&
 			pAttribute->mSemantic == eVitaGxmForwardVertexSemantic_Normal,
 			"solid normals retain their authored float3 stream width and semantic");
+		Check(!VitaGxmFindForwardAttribute(eVitaGxmForwardProgram_Solid,
+			"aTangent", pAttribute) &&
+			!VitaGxmFindForwardAttribute(
+				eVitaGxmForwardProgram_SolidSharedDiffuseAlpha,
+				"aTangent", pAttribute) &&
+			VitaGxmFindForwardAttribute(
+				eVitaGxmForwardProgram_SolidShadow, "aTangent", pAttribute),
+			"fixed base solids drop tangent fetch while full permutations retain it");
 		Check(!VitaGxmFindForwardAttribute(
 			eVitaGxmForwardProgram_ShadowCaster, "aNormal", pAttribute),
 			"shadow caster does not require an unused normal stream");
@@ -260,6 +292,22 @@ namespace
 			"uDiffuseMap", pSampler) && pSampler->mlTextureUnit == 0 &&
 			pSampler->mDimension == eVitaGxmForwardSamplerDimension_2D,
 			"solid diffuse texture maps to fragment unit zero");
+		Check(!VitaGxmFindForwardSampler(eVitaGxmForwardProgram_Solid,
+			"uNormalMap", pSampler) &&
+			!VitaGxmFindForwardSampler(eVitaGxmForwardProgram_Solid,
+				"uSpecularMap", pSampler) &&
+			VitaGxmFindForwardSampler(eVitaGxmForwardProgram_SolidShadow,
+				"uNormalMap", pSampler),
+			"fixed base solid omits disabled material samplers only");
+		Check(VitaGxmFindForwardSampler(
+				eVitaGxmForwardProgram_SolidSharedDiffuseAlpha,
+				"uDiffuseMap", pSampler) && pSampler->mlTextureUnit == 0 &&
+			!VitaGxmFindForwardSampler(
+				eVitaGxmForwardProgram_SolidSharedDiffuseAlpha,
+				"uAuxMap", pSampler) &&
+			VitaGxmGetForwardSamplerCount(
+				eVitaGxmForwardProgram_SolidSharedDiffuseAlpha) == 1,
+			"shared diffuse-alpha solid exposes exactly one fragment sampler");
 		Check(VitaGxmFindForwardSampler(eVitaGxmForwardProgram_SolidShadow,
 			"uShadowMap", pSampler) &&
 			pSampler->mlTextureUnit == kVitaForwardShadowTextureUnit,
@@ -318,6 +366,20 @@ namespace
 			pSampler->mlTextureUnit == kVitaForwardGoboTextureUnit &&
 			pSampler->mDimension == eVitaGxmForwardSamplerDimension_2D,
 			"bounded spotlight gobo maps to 2D fragment unit seven");
+		Check(VitaGxmFindForwardSampler(
+			eVitaGxmForwardProgram_LitDecal, "uDiffuseMap", pSampler) &&
+			pSampler->mlTextureUnit == 0 &&
+			!VitaGxmFindForwardSampler(eVitaGxmForwardProgram_LitDecal,
+				"uShadowMap", pSampler) &&
+			VitaGxmFindForwardSampler(
+				eVitaGxmForwardProgram_LitDecalShadow,
+				"uShadowMap", pSampler) &&
+			pSampler->mlTextureUnit == kVitaForwardShadowTextureUnit &&
+			VitaGxmFindForwardSampler(
+				eVitaGxmForwardProgram_LitDecalShadowGobo,
+				"uGoboMap", pSampler) &&
+			pSampler->mlTextureUnit == kVitaForwardGoboTextureUnit,
+			"dedicated decal programs expose the matching base, shadow and gobo samplers");
 		Check(!VitaGxmFindForwardSampler(
 			eVitaGxmForwardProgram_SolidShadowCube, "uGoboMap", pSampler) &&
 			VitaGxmGetForwardSamplerCount(
@@ -371,9 +433,31 @@ namespace
 			eVitaGxmForwardValueShape_Float3,
 			"solid ambient term is an F32 vec3");
 		CheckUniform(eVitaGxmForwardProgram_Solid,
-			eVitaGxmForwardStage_Fragment, "uLightDirectionCone3",
+			eVitaGxmForwardStage_Fragment, "uLightDirectionCone0",
 			eVitaGxmForwardValueShape_Float4,
-			"fourth light cone is an F32 vec4");
+			"fixed solid direct-light cone is an F32 vec4");
+		const cVitaGxmForwardUniformContract *pFixedUniform = NULL;
+		Check(!VitaGxmFindForwardUniform(eVitaGxmForwardProgram_Solid,
+			eVitaGxmForwardStage_Fragment, "uLightDirectionCone1",
+			pFixedUniform) &&
+			!VitaGxmFindForwardUniform(eVitaGxmForwardProgram_Solid,
+				eVitaGxmForwardStage_Fragment, "uHasNormal", pFixedUniform) &&
+			!VitaGxmFindForwardUniform(eVitaGxmForwardProgram_LitDecal,
+				eVitaGxmForwardStage_Fragment, "uHasSpecular", pFixedUniform) &&
+			!VitaGxmFindForwardUniform(
+				eVitaGxmForwardProgram_SolidSharedDiffuseAlpha,
+				eVitaGxmForwardStage_Fragment, "uAuxMode", pFixedUniform) &&
+			!VitaGxmFindForwardUniform(
+				eVitaGxmForwardProgram_SolidSharedDiffuseAlpha,
+				eVitaGxmForwardStage_Fragment, "uIlluminationAmount",
+				pFixedUniform) &&
+			!VitaGxmFindForwardUniform(
+				eVitaGxmForwardProgram_SolidSharedDiffuseAlpha,
+				eVitaGxmForwardStage_Fragment, "uEmissionOnly", pFixedUniform) &&
+			VitaGxmFindForwardUniform(eVitaGxmForwardProgram_SolidShadow,
+				eVitaGxmForwardStage_Fragment, "uLightDirectionCone3",
+				pFixedUniform),
+			"fixed hot programs omit dead map controls and light slots one through three");
 		CheckUniform(eVitaGxmForwardProgram_SolidShadowGobo,
 			eVitaGxmForwardStage_Fragment, "uLightFalloffModes",
 			eVitaGxmForwardValueShape_Float4,
@@ -638,6 +722,23 @@ namespace
 			source.find("SetSamplerToUnit(\"uAuxMap\", 3)") !=
 			std::string::npos,
 			"base material sampler bindings remain units zero through three");
+		Check(source.find("pAlpha == pDiffuse") != std::string::npos &&
+			source.find("VitaGxmForwardSharedDiffuseAlphaEnabled()") !=
+				std::string::npos &&
+			source.find("pSolidProgram == mpForwardProgram") !=
+				std::string::npos &&
+			source.find("mpForwardSharedDiffuseAlphaProgram != NULL") !=
+				std::string::npos &&
+			source.find("bSharedDiffuseAlpha ? 1 : 4") !=
+				std::string::npos,
+			"renderer keeps the hardware-quarantined one-sampler path behind its exact alias guard");
+		Check(source.find("VitaGxmForwardTranslucentAddEnabled()") !=
+				std::string::npos &&
+			source.find("pMaterial->GetBlendMode() == eMaterialBlendMode_Add") !=
+				std::string::npos &&
+			source.find("mpTransAddProgram != NULL") != std::string::npos &&
+			source.find("if(!bUseAddProgram)") != std::string::npos,
+			"renderer keeps the static additive program behind its real-hardware quarantine, strict blend check and fallback uploads");
 		Check(source.find("SetSamplerToUnit(\"uSkyBoxMap\", 0)") !=
 			std::string::npos &&
 			source.find("RenderBasicSkyBox()") == std::string::npos,

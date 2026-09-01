@@ -24,6 +24,10 @@
 
 #include "LuxBase.h"
 
+#if defined(HPL2_VITA)
+class cLuxVitaDataOptimizer;
+#endif
+
 enum eLuxPreMenuState
 {
 	eLuxPreMenuState_Initial,
@@ -31,6 +35,9 @@ enum eLuxPreMenuState
 	eLuxPreMenuState_FadeOut,
 	eLuxPreMenuState_FastFadeOut,
 	eLuxPreMenuState_ShowPremenuSection,
+#if defined(HPL2_VITA)
+	eLuxPreMenuState_VitaOptimization,
+#endif
 	eLuxPreMenuState_Final,
 
 	eLuxPreMenuState_LastEnum,
@@ -120,6 +127,12 @@ public:
 	cGuiSet* GetSet() { return mpGuiSet; }
 	eLuxPreMenuState GetState() { return mCurrentState; }
 	bool IsContinueButtonVisible() { return mpBContinue->IsVisible(); }
+#if defined(HPL2_VITA)
+	cLuxVitaDataOptimizer* GetVitaDataOptimizer()
+	{
+		return mpVitaDataOptimizer;
+	}
+#endif
 
 private:
 	void UpdateActions(float afTimeStep);
@@ -130,6 +143,10 @@ private:
 	void SetGammaValueToInput(float afGamma, bool abGenCallback=false);
 #if defined(HPL2_VITA)
 	void UpdateVitaGammaPreview(float afGamma);
+	void CreateVitaDataOptimizerOverlay();
+	void SetVitaDataOptimizerOverlayVisible(bool abVisible);
+	void UpdateVitaDataOptimizerOverlay();
+	void ContinueFromVitaDataOptimizerOverlay();
 #endif
 
 	bool Gamma_ChangeValue(iWidget* apWidget, const cGuiMessageData& aData);
@@ -143,6 +160,15 @@ private:
 
 	bool Gamma_UIArrowPressed(iWidget* apWidget, const cGuiMessageData& aData);
 	kGuiCallbackDeclarationEnd(Gamma_UIArrowPressed);
+#if defined(HPL2_VITA)
+	bool VitaDataOptimizer_PrimaryPressed(iWidget* apWidget,
+		const cGuiMessageData& aData);
+	kGuiCallbackDeclarationEnd(VitaDataOptimizer_PrimaryPressed);
+
+	bool VitaDataOptimizer_SecondaryPressed(iWidget* apWidget,
+		const cGuiMessageData& aData);
+	kGuiCallbackDeclarationEnd(VitaDataOptimizer_SecondaryPressed);
+#endif
 	///////////////////////
 	// Settings
 	
@@ -183,6 +209,14 @@ private:
 #if defined(HPL2_VITA)
 	cWidgetImage* mpIVitaGammaPreviewLeft;
 	cWidgetImage* mpIVitaGammaPreviewRight;
+
+	cLuxVitaDataOptimizer* mpVitaDataOptimizer;
+	cWidgetFrame* mpFVitaDataOptimizer;
+	cWidgetLabel* mpLVitaDataOptimizerStatus;
+	cWidgetLabel* mpLVitaDataOptimizerProgress;
+	cWidgetButton* mpBVitaDataOptimizerPrimary;
+	cWidgetButton* mpBVitaDataOptimizerSecondary;
+	bool mbVitaDataOptimizerOverlayActive;
 #endif
 	cWidgetLabel* mpLGamma;
 	cWidgetSlider* mpSGamma;

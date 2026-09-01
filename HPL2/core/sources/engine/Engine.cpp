@@ -51,7 +51,28 @@
 
 #include "impl/SDLEngineSetup.h"
 
+#if defined(HPL2_VITA)
+#include <psp2/kernel/threadmgr/thread.h>
+#endif
+
 namespace hpl {
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	static unsigned long long GetVitaLogicElapsedMicroseconds(
+		SceUInt64 alStart, SceUInt64 alEnd)
+	{
+		return alEnd >= alStart
+			? static_cast<unsigned long long>(alEnd - alStart) : 0ull;
+	}
+
+	static void AddVitaLogicMicroseconds(unsigned long long& alTotal,
+		unsigned long long alElapsed)
+	{
+		const unsigned long long lMaximum = ~0ull;
+		alTotal = alTotal > lMaximum - alElapsed
+			? lMaximum : alTotal + alElapsed;
+	}
+#endif
 
 	//////////////////////////////////////////////////////////////////////////
 	// FPS COUNTER
@@ -367,6 +388,36 @@ namespace hpl {
 		mlMaxRenderFPS = 0;
 		mRenderFramePolicy.Reset();
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlVitaLogicTicksSinceRender = 0;
+		mlVitaLogicUpdateMicrosecondsSinceRender = 0;
+		mlVitaLogicPreUpdateMicrosecondsSinceRender = 0;
+		mlVitaLogicUpdatePhaseMicrosecondsSinceRender = 0;
+		mlVitaLogicPostUpdateMicrosecondsSinceRender = 0;
+		mlVitaLogicMaximumTickMicrosecondsSinceRender = 0;
+		mlVitaFramePacingSleepCallsSinceRender = 0;
+		mlVitaFramePacingRequestedMicrosecondsSinceRender = 0;
+		mlVitaFramePacingActualMicrosecondsSinceRender = 0;
+		mlVitaFramePacingMaximumOversleepMicrosecondsSinceRender = 0;
+		mlVitaFramePacingIdleSleepCallsSinceRender = 0;
+		mlVitaFramePacingIdleRequestedMicrosecondsSinceRender = 0;
+		mlVitaFramePacingIdleActualMicrosecondsSinceRender = 0;
+		mlVitaFramePacingIdleMaximumOversleepMicrosecondsSinceRender = 0;
+		mlVitaEngineFrameDiagnosticsSequence = 0;
+		mlVitaEngineOnDrawMicrosecondsAccumulator = 0;
+		mlVitaEngineSceneRenderMicrosecondsAccumulator = 0;
+		mlVitaEnginePostRenderMicrosecondsAccumulator = 0;
+		mlVitaEngineFlushMicrosecondsAccumulator = 0;
+		mlVitaEngineSwapMicrosecondsAccumulator = 0;
+		mlVitaEnginePostSwapMicrosecondsAccumulator = 0;
+		mlVitaEngineOnDrawMicrosecondsCompleted = 0;
+		mlVitaEngineSceneRenderMicrosecondsCompleted = 0;
+		mlVitaEnginePostRenderMicrosecondsCompleted = 0;
+		mlVitaEngineFlushMicrosecondsCompleted = 0;
+		mlVitaEngineSwapMicrosecondsCompleted = 0;
+		mlVitaEnginePostSwapMicrosecondsCompleted = 0;
+#endif
+
 		mpFPSCounter = hplNew( cFPSCounter,(mpSystem->GetLowLevel()) );
 		mpFrameTimer = cPlatform::CreateTimer();
 		Log("--------------------------------------------------------\n\n");
@@ -452,10 +503,26 @@ namespace hpl {
 			if(bBufferSwap)
 			{
 				bBufferSwap = false;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				const SceUInt64 lSwapStart = sceKernelGetSystemTimeWide();
+#endif
 				START_TIMING(SwapBuffers)
-				mpGraphics->GetLowLevel()->SwapBuffers();
+					mpGraphics->GetLowLevel()->SwapBuffers();
 				STOP_TIMING(SwapBuffers)
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				const SceUInt64 lSwapEnd = sceKernelGetSystemTimeWide();
+				AddVitaLogicMicroseconds(
+					mlVitaEngineSwapMicrosecondsAccumulator,
+					GetVitaLogicElapsedMicroseconds(lSwapStart, lSwapEnd));
+				const SceUInt64 lPostSwapStart = lSwapEnd;
+#endif
 				mpUpdater->RunMessage(eUpdateableMessage_OnPostBufferSwap);
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				const SceUInt64 lPostSwapEnd = sceKernelGetSystemTimeWide();
+				AddVitaLogicMicroseconds(
+					mlVitaEnginePostSwapMicrosecondsAccumulator,
+					GetVitaLogicElapsedMicroseconds(lPostSwapStart, lPostSwapEnd));
+#endif
 				bSwappedOnce = true;
 				if(mbRenderOnce) continue;
 			}
@@ -469,7 +536,8 @@ namespace hpl {
 
 			//////////////////////////
 			//Check if paused
-			if(GetPaused())
+			const bool bPausedThisIteration = GetPaused();
+			if(bPausedThisIteration)
 			{
 				cPlatform::Sleep(10);
 				mpInput->Update(1.0f/100.0f);
@@ -483,11 +551,27 @@ namespace hpl {
 				//Update logic.
 				while(mpLogicTimer->WantUpdate() && !GetGameIsDone())
 				{
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+					const SceUInt64 lLogicUpdateStart =
+						sceKernelGetSystemTimeWide();
+#endif
 					/////////////////////////////////////////////
 					// Run Update callback in updater
 					mpUpdater->RunMessage(eUpdateableMessage_PreUpdate, GetStepSize());
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+					const SceUInt64 lPreUpdateEnd =
+						sceKernelGetSystemTimeWide();
+#endif
 					mpUpdater->RunMessage(eUpdateableMessage_Update, GetStepSize());
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+					const SceUInt64 lUpdateEnd =
+						sceKernelGetSystemTimeWide();
+#endif
 					mpUpdater->RunMessage(eUpdateableMessage_PostUpdate, GetStepSize());
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+					const SceUInt64 lPostUpdateEnd =
+						sceKernelGetSystemTimeWide();
+#endif
 					bIsUpdated = true;
 
                     if (mpInput->isQuitMessagePosted()) {
@@ -518,6 +602,37 @@ namespace hpl {
 				
 					//Increase game time.
 					mfGameTime += GetStepSize();
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+					const SceUInt64 lLogicUpdateEnd =
+						sceKernelGetSystemTimeWide();
+					const unsigned long long lLogicUpdateElapsed =
+						GetVitaLogicElapsedMicroseconds(lLogicUpdateStart,
+							lLogicUpdateEnd);
+					if(mlVitaLogicTicksSinceRender != 0xFFFFFFFFu)
+						++mlVitaLogicTicksSinceRender;
+					AddVitaLogicMicroseconds(
+						mlVitaLogicUpdateMicrosecondsSinceRender,
+						lLogicUpdateElapsed);
+					AddVitaLogicMicroseconds(
+						mlVitaLogicPreUpdateMicrosecondsSinceRender,
+						GetVitaLogicElapsedMicroseconds(lLogicUpdateStart,
+							lPreUpdateEnd));
+					AddVitaLogicMicroseconds(
+						mlVitaLogicUpdatePhaseMicrosecondsSinceRender,
+						GetVitaLogicElapsedMicroseconds(lPreUpdateEnd,
+							lUpdateEnd));
+					AddVitaLogicMicroseconds(
+						mlVitaLogicPostUpdateMicrosecondsSinceRender,
+						GetVitaLogicElapsedMicroseconds(lUpdateEnd,
+							lPostUpdateEnd));
+					if(lLogicUpdateElapsed >
+						mlVitaLogicMaximumTickMicrosecondsSinceRender)
+					{
+						mlVitaLogicMaximumTickMicrosecondsSinceRender =
+							lLogicUpdateElapsed;
+					}
+#endif
 				}
 				mpLogicTimer->EndUpdateLoop();
 			}
@@ -559,32 +674,102 @@ namespace hpl {
 			////////////////////////////////////
 			// Render frame
 			const bool bLegacyRenderDue = mbLimitFPS==false || bIsUpdated;
-			const bool bRenderRateDue = bLegacyRenderDue &&
-				mRenderFramePolicy.ShouldRender(
-					mpFrameTimer->GetTimeInMicroSec(), mlMaxRenderFPS);
+			double fElapsedSinceLastRenderMicroseconds = -1.0;
+			bool bRenderRateDue = false;
+			if(bLegacyRenderDue)
+			{
+				fElapsedSinceLastRenderMicroseconds =
+					mpFrameTimer->GetTimeInMicroSec();
+				bRenderRateDue = mRenderFramePolicy.ShouldRender(
+					fElapsedSinceLastRenderMicroseconds, mlMaxRenderFPS);
+			}
 			if(bRenderRateDue)
 			{
 				///////////////////////////////////////
 				//Get the the from the last frame.
 				UpdateFrameTimer();
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				// Latch before broadcasting the current OnDraw. DevLink therefore
+				// consumes a complete previous render-start interval, while every
+				// phase below belongs exclusively to the newly started interval.
+				mlVitaEngineOnDrawMicrosecondsCompleted =
+					mlVitaEngineOnDrawMicrosecondsAccumulator;
+				mlVitaEngineSceneRenderMicrosecondsCompleted =
+					mlVitaEngineSceneRenderMicrosecondsAccumulator;
+				mlVitaEnginePostRenderMicrosecondsCompleted =
+					mlVitaEnginePostRenderMicrosecondsAccumulator;
+				mlVitaEngineFlushMicrosecondsCompleted =
+					mlVitaEngineFlushMicrosecondsAccumulator;
+				mlVitaEngineSwapMicrosecondsCompleted =
+					mlVitaEngineSwapMicrosecondsAccumulator;
+				mlVitaEnginePostSwapMicrosecondsCompleted =
+					mlVitaEnginePostSwapMicrosecondsAccumulator;
+				mlVitaEngineOnDrawMicrosecondsAccumulator = 0;
+				mlVitaEngineSceneRenderMicrosecondsAccumulator = 0;
+				mlVitaEnginePostRenderMicrosecondsAccumulator = 0;
+				mlVitaEngineFlushMicrosecondsAccumulator = 0;
+				mlVitaEngineSwapMicrosecondsAccumulator = 0;
+				mlVitaEnginePostSwapMicrosecondsAccumulator = 0;
+				if(mlVitaEngineFrameDiagnosticsSequence != 0xFFFFFFFFu)
+					++mlVitaEngineFrameDiagnosticsSequence;
+#endif
+
 				//On draw callback sending that to gui, etc
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				const SceUInt64 lOnDrawStart = sceKernelGetSystemTimeWide();
+#endif
 				START_TIMING(OnDraw)
-				mpUpdater->RunMessage(eUpdateableMessage_OnDraw, mfFrameTime);
+					mpUpdater->RunMessage(eUpdateableMessage_OnDraw, mfFrameTime);
 				STOP_TIMING(OnDraw)
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				const SceUInt64 lOnDrawEnd = sceKernelGetSystemTimeWide();
+				AddVitaLogicMicroseconds(
+					mlVitaEngineOnDrawMicrosecondsAccumulator,
+					GetVitaLogicElapsedMicroseconds(lOnDrawStart, lOnDrawEnd));
+#endif
 				
 				//Render this frame
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				const SceUInt64 lSceneRenderStart = sceKernelGetSystemTimeWide();
+#endif
 				START_TIMING(RenderAll)
-				mpScene->Render(mfFrameTime, tSceneRenderFlag_All);
+					mpScene->Render(mfFrameTime, tSceneRenderFlag_All);
 				STOP_TIMING(RenderAll)
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				const SceUInt64 lSceneRenderEnd = sceKernelGetSystemTimeWide();
+				AddVitaLogicMicroseconds(
+					mlVitaEngineSceneRenderMicrosecondsAccumulator,
+					GetVitaLogicElapsedMicroseconds(lSceneRenderStart,
+						lSceneRenderEnd));
+#endif
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				const SceUInt64 lPostRenderStart = sceKernelGetSystemTimeWide();
+#endif
 				START_TIMING(PostRender)
-				mpUpdater->RunMessage(eUpdateableMessage_OnPostRender, mfFrameTime);
+					mpUpdater->RunMessage(eUpdateableMessage_OnPostRender, mfFrameTime);
 				STOP_TIMING(PostRender)
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				const SceUInt64 lPostRenderEnd = sceKernelGetSystemTimeWide();
+				AddVitaLogicMicroseconds(
+					mlVitaEnginePostRenderMicrosecondsAccumulator,
+					GetVitaLogicElapsedMicroseconds(lPostRenderStart,
+						lPostRenderEnd));
+#endif
 				
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				const SceUInt64 lFlushStart = sceKernelGetSystemTimeWide();
+#endif
 				START_TIMING(FlushRender)
-				mpGraphics->GetLowLevel()->FlushRendering();
+					mpGraphics->GetLowLevel()->FlushRendering();
 				STOP_TIMING(FlushRender)
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				const SceUInt64 lFlushEnd = sceKernelGetSystemTimeWide();
+				AddVitaLogicMicroseconds(
+					mlVitaEngineFlushMicrosecondsAccumulator,
+					GetVitaLogicElapsedMicroseconds(lFlushStart, lFlushEnd));
+#endif
 				
 				//Update fps counter.
 				mpFPSCounter->AddFrame();
@@ -594,11 +779,71 @@ namespace hpl {
 				bBufferSwap = true;
 			}
 #if defined(HPL2_VITA)
-			else if(bLegacyRenderDue && mlMaxRenderFPS == 30)
+			else if(!bPausedThisIteration && mlMaxRenderFPS == 30)
 			{
-				// A 30 FPS cap otherwise busy-spins for roughly half of each
-				// 60 Hz refresh interval, wasting Vita CPU and thermal budget.
-				cPlatform::Sleep(1);
+				const bool bIdleBeforeLogicUpdate = !bLegacyRenderDue;
+				if(fElapsedSinceLastRenderMicroseconds < 0.0)
+				{
+					fElapsedSinceLastRenderMicroseconds =
+						mpFrameTimer->GetTimeInMicroSec();
+				}
+				// Always wake for the next fixed-logic deadline as well as the render
+				// deadline. A 30 FPS render interval contains two 60 Hz logic ticks.
+				// Sleeping directly to the render deadline after the first tick makes
+				// the second tick run late, adding its full cost after the intended
+				// frame boundary (especially expensive when Newton needs 6-10 ms).
+				const unsigned int lSleepMicroseconds =
+					mRenderFramePolicy.GetIdleCoarseSleepMicroseconds(
+						fElapsedSinceLastRenderMicroseconds, mlMaxRenderFPS,
+						mpLogicTimer->GetLocalTime(),
+						static_cast<unsigned int>(
+							cPlatform::GetApplicationTime()));
+				if(lSleepMicroseconds != 0)
+				{
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+					const SceUInt64 lSleepStart = sceKernelGetSystemTimeWide();
+#endif
+					sceKernelDelayThread(lSleepMicroseconds);
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+					const SceUInt64 lSleepEnd = sceKernelGetSystemTimeWide();
+					const unsigned long long lActualMicroseconds =
+						GetVitaLogicElapsedMicroseconds(lSleepStart, lSleepEnd);
+					if(mlVitaFramePacingSleepCallsSinceRender != 0xFFFFFFFFu)
+						++mlVitaFramePacingSleepCallsSinceRender;
+					AddVitaLogicMicroseconds(
+						mlVitaFramePacingRequestedMicrosecondsSinceRender,
+						static_cast<unsigned long long>(lSleepMicroseconds));
+					AddVitaLogicMicroseconds(
+						mlVitaFramePacingActualMicrosecondsSinceRender,
+						lActualMicroseconds);
+					const unsigned long long lOversleepMicroseconds =
+						lActualMicroseconds > lSleepMicroseconds
+						? lActualMicroseconds - lSleepMicroseconds : 0ull;
+					if(lOversleepMicroseconds >
+						mlVitaFramePacingMaximumOversleepMicrosecondsSinceRender)
+					{
+						mlVitaFramePacingMaximumOversleepMicrosecondsSinceRender =
+							lOversleepMicroseconds;
+					}
+					if(bIdleBeforeLogicUpdate)
+					{
+						if(mlVitaFramePacingIdleSleepCallsSinceRender != 0xFFFFFFFFu)
+							++mlVitaFramePacingIdleSleepCallsSinceRender;
+						AddVitaLogicMicroseconds(
+							mlVitaFramePacingIdleRequestedMicrosecondsSinceRender,
+							static_cast<unsigned long long>(lSleepMicroseconds));
+						AddVitaLogicMicroseconds(
+							mlVitaFramePacingIdleActualMicrosecondsSinceRender,
+							lActualMicroseconds);
+						if(lOversleepMicroseconds >
+							mlVitaFramePacingIdleMaximumOversleepMicrosecondsSinceRender)
+						{
+							mlVitaFramePacingIdleMaximumOversleepMicrosecondsSinceRender =
+								lOversleepMicroseconds;
+						}
+					}
+#endif
+				}
 			}
 #endif
 
@@ -620,6 +865,92 @@ namespace hpl {
 		
 		mpUpdater->BroadcastMessageToAll(eUpdateableMessage_OnExit);
 	}
+	//-----------------------------------------------------------------------
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	void cEngine::ConsumeVitaLogicUpdateDiagnostics(unsigned int& alTicks,
+		unsigned long long& alMicroseconds,
+		unsigned long long& alPreUpdateMicroseconds,
+		unsigned long long& alUpdateMicroseconds,
+		unsigned long long& alPostUpdateMicroseconds,
+		unsigned long long& alMaximumTickMicroseconds)
+	{
+		alTicks = mlVitaLogicTicksSinceRender;
+		alMicroseconds = mlVitaLogicUpdateMicrosecondsSinceRender;
+		alPreUpdateMicroseconds =
+			mlVitaLogicPreUpdateMicrosecondsSinceRender;
+		alUpdateMicroseconds =
+			mlVitaLogicUpdatePhaseMicrosecondsSinceRender;
+		alPostUpdateMicroseconds =
+			mlVitaLogicPostUpdateMicrosecondsSinceRender;
+		alMaximumTickMicroseconds =
+			mlVitaLogicMaximumTickMicrosecondsSinceRender;
+		mlVitaLogicTicksSinceRender = 0;
+		mlVitaLogicUpdateMicrosecondsSinceRender = 0;
+		mlVitaLogicPreUpdateMicrosecondsSinceRender = 0;
+		mlVitaLogicUpdatePhaseMicrosecondsSinceRender = 0;
+		mlVitaLogicPostUpdateMicrosecondsSinceRender = 0;
+		mlVitaLogicMaximumTickMicrosecondsSinceRender = 0;
+	}
+
+	void cEngine::ConsumeVitaFramePacingDiagnostics(unsigned int& alSleepCalls,
+		unsigned long long& alRequestedMicroseconds,
+		unsigned long long& alActualMicroseconds,
+		unsigned long long& alMaximumOversleepMicroseconds,
+		unsigned int& alIdleSleepCalls,
+		unsigned long long& alIdleRequestedMicroseconds,
+		unsigned long long& alIdleActualMicroseconds,
+		unsigned long long& alIdleMaximumOversleepMicroseconds)
+	{
+		alSleepCalls = mlVitaFramePacingSleepCallsSinceRender;
+		alRequestedMicroseconds =
+			mlVitaFramePacingRequestedMicrosecondsSinceRender;
+		alActualMicroseconds = mlVitaFramePacingActualMicrosecondsSinceRender;
+		alMaximumOversleepMicroseconds =
+			mlVitaFramePacingMaximumOversleepMicrosecondsSinceRender;
+		alIdleSleepCalls = mlVitaFramePacingIdleSleepCallsSinceRender;
+		alIdleRequestedMicroseconds =
+			mlVitaFramePacingIdleRequestedMicrosecondsSinceRender;
+		alIdleActualMicroseconds =
+			mlVitaFramePacingIdleActualMicrosecondsSinceRender;
+		alIdleMaximumOversleepMicroseconds =
+			mlVitaFramePacingIdleMaximumOversleepMicrosecondsSinceRender;
+		mlVitaFramePacingSleepCallsSinceRender = 0;
+		mlVitaFramePacingRequestedMicrosecondsSinceRender = 0;
+		mlVitaFramePacingActualMicrosecondsSinceRender = 0;
+		mlVitaFramePacingMaximumOversleepMicrosecondsSinceRender = 0;
+		mlVitaFramePacingIdleSleepCallsSinceRender = 0;
+		mlVitaFramePacingIdleRequestedMicrosecondsSinceRender = 0;
+		mlVitaFramePacingIdleActualMicrosecondsSinceRender = 0;
+		mlVitaFramePacingIdleMaximumOversleepMicrosecondsSinceRender = 0;
+	}
+
+	void cEngine::ConsumeVitaEngineFrameDiagnostics(unsigned int& alSequence,
+		unsigned long long& alOnDrawMicroseconds,
+		unsigned long long& alSceneRenderMicroseconds,
+		unsigned long long& alPostRenderMicroseconds,
+		unsigned long long& alFlushMicroseconds,
+		unsigned long long& alSwapMicroseconds,
+		unsigned long long& alPostSwapMicroseconds)
+	{
+		alSequence = mlVitaEngineFrameDiagnosticsSequence;
+		alOnDrawMicroseconds = mlVitaEngineOnDrawMicrosecondsCompleted;
+		alSceneRenderMicroseconds =
+			mlVitaEngineSceneRenderMicrosecondsCompleted;
+		alPostRenderMicroseconds =
+			mlVitaEnginePostRenderMicrosecondsCompleted;
+		alFlushMicroseconds = mlVitaEngineFlushMicrosecondsCompleted;
+		alSwapMicroseconds = mlVitaEngineSwapMicrosecondsCompleted;
+		alPostSwapMicroseconds = mlVitaEnginePostSwapMicrosecondsCompleted;
+		mlVitaEngineOnDrawMicrosecondsCompleted = 0;
+		mlVitaEngineSceneRenderMicrosecondsCompleted = 0;
+		mlVitaEnginePostRenderMicrosecondsCompleted = 0;
+		mlVitaEngineFlushMicrosecondsCompleted = 0;
+		mlVitaEngineSwapMicrosecondsCompleted = 0;
+		mlVitaEnginePostSwapMicrosecondsCompleted = 0;
+	}
+#endif
+
 	//-----------------------------------------------------------------------
 
 	void cEngine::Exit()

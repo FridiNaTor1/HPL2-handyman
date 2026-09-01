@@ -18,8 +18,11 @@
 #include "impl/VitaGxmClipPolicy.h"
 #include "impl/VitaGxmCompressedTexturePolicy.h"
 #include "impl/VitaGxmForwardMeshPolicy.h"
+#include "impl/VitaGxmMemoryDomainPolicy.h"
 #include "impl/VitaGxmPipelineKey.h"
+#include "impl/VitaGxmRetirementBatchPolicy.h"
 #include "impl/VitaGxmTexturePolicy.h"
+#include "impl/VitaGxmVisibilityPolicy.h"
 
 #include <psp2/gxm.h>
 #include <psp2/types.h>
@@ -110,6 +113,15 @@ namespace hpl {
 		unsigned int GetStorageByteSize() const { return mlStorageByteSize; }
 		bool IsCompressed() const { return mbCompressed; }
 		bool IsCube() const { return mbCube; }
+		eVitaGxmMemoryDomain GetRequestedMemoryDomain() const
+		{
+			return mRequestedMemoryDomain;
+		}
+		eVitaGxmMemoryDomain GetActualMemoryDomain() const
+		{
+			return mActualMemoryDomain;
+		}
+		bool UsedMemoryDomainFallback() const { return mbMemoryDomainFallback; }
 		const SceGxmTexture* GetNativeTexture() const { return &mTexture; }
 		const cVitaGxmContext* GetOwnerContext() const { return mpOwner; }
 
@@ -126,6 +138,9 @@ namespace hpl {
 		unsigned int mlStorageByteSize;
 		bool mbCompressed;
 		bool mbCube;
+		eVitaGxmMemoryDomain mRequestedMemoryDomain;
+		eVitaGxmMemoryDomain mActualMemoryDomain;
+		bool mbMemoryDomainFallback;
 		SceGxmTexture mTexture;
 		cVitaGxmContext* mpOwner;
 		/** Preallocated when the native texture slice is created. During deferred
@@ -243,6 +258,16 @@ namespace hpl {
 		void Shutdown();
 
 		bool BeginFrame();
+		/** Starts a logical frame directly on an offscreen target. This avoids an
+		 * empty native-resolution display scene when a renderer's first useful
+		 * pass is scene color. The frame must still return to the display target
+		 * before EndFrame queues it for presentation.
+		 */
+		bool BeginFrameOffscreen(
+			const SceGxmRenderTarget* apRenderTarget,
+			const SceGxmColorSurface* apColorSurface,
+			const SceGxmDepthStencilSurface* apDepthStencilSurface,
+			unsigned int alWidth, unsigned int alHeight);
 		/** Ends the current scene and begins a bounded offscreen scene inside the
 		 * same logical frame. The supplied surface descriptors and render target
 		 * remain owned by the caller and must outlive the scene. Display-to-
@@ -279,6 +304,20 @@ namespace hpl {
 			unsigned int alWidth, unsigned int alHeight,
 			unsigned int alDestinationX = 0,
 			unsigned int alDestinationY = 0);
+		/** Reads a rectangle from the most recently submitted linear display
+		 * surface into tightly packed RGBA8 CPU memory. This is intentionally a
+		 * synchronous, post-swap diagnostics path: no logical frame may be active,
+		 * and all submitted GXM work is finished before the row copies begin.
+		 */
+		bool CopyPresentedColorSurfaceToRgba8(
+			unsigned char* apDestination, unsigned int alDestinationPitch,
+			unsigned int alSourceX, unsigned int alSourceY,
+			unsigned int alWidth, unsigned int alHeight);
+		/** Reads the presented 960x544 display into a tightly packed 480x272
+		 * RGB8 diagnostics image. Point sampling keeps the one-shot developer
+		 * capture bounded without allocating a full-size bitmap on the Vita. */
+		bool CopyPresentedColorSurfaceToHalfRgb8(
+			unsigned char* apDestination, unsigned int alDestinationPitch);
 		/** Submit and finish the active scene, then resume the same target with
 		 * its color/depth contents retained. This is the synchronous implementation
 		 * of HPL's WaitAndFinishRendering contract and consumes one scene slot.
@@ -299,7 +338,9 @@ namespace hpl {
 		bool CreateTexture2D(cVitaGxmTexture2D& aTexture,
 			unsigned int alWidth, unsigned int alHeight,
 			eVitaGxmTextureSourceFormat aSourceFormat, const void* apPixels,
-			unsigned int alSourcePitch = 0);
+			unsigned int alSourcePitch = 0,
+			eVitaGxmMemoryDomain aRequestedMemoryDomain =
+				eVitaGxmMemoryDomain_MainArena);
 		bool CreateTextureRgba8(cVitaGxmTexture2D& aTexture,
 			unsigned int alWidth, unsigned int alHeight, const void* apPixels,
 			unsigned int alSourcePitch = 0);
@@ -418,6 +459,29 @@ namespace hpl {
 		bool DisableGuiClipRect();
 		bool EndFrame();
 		void WaitIdle();
+		/** Establishes one between-frame idle point shared by all immediate
+		 * texture/forward-mesh retirements in this (possibly nested) scope. */
+		bool BeginRetirementBatch();
+		bool EndRetirementBatch();
+		/** Begins one context-private native visibility batch in the active scene.
+		 * A false return is fail-open: all three banks may still be owned by prior
+		 * fragment workloads, and this function never waits for one to finish.
+		 */
+		bool BeginVisibilityBatch(cVitaGxmVisibilityBatchHandle& aHandle);
+		/** Allocates and enables the next front-facing SET query in a batch. The
+		 * returned index addresses the matching entry in PollVisibilityBatch.
+		 */
+		bool BeginVisibilityQuery(
+			const cVitaGxmVisibilityBatchHandle& aHandle,
+			unsigned int& alQueryIndex);
+		bool EndVisibilityQuery(
+			const cVitaGxmVisibilityBatchHandle& aHandle);
+		/** Polls the fragment notification without waiting. Ready results sum the
+		 * four native GXM lanes and release the bank for later reuse.
+		 */
+		eVitaGxmVisibilityPollResult PollVisibilityBatch(
+			const cVitaGxmVisibilityBatchHandle& aHandle,
+			cVitaGxmVisibilityBatchResults& aResults);
 
 		void SetVsync(bool abEnabled) { mbVsync = abEnabled; }
 		bool IsInitialized() const { return mbInitialized; }
@@ -463,6 +527,26 @@ namespace hpl {
 		unsigned int GetDeferredForwardMeshCountForPreview() const
 		{
 			return mlDeferredForwardMeshCount;
+		}
+		unsigned int GetLastDynamicVertexWaitUsForPreview() const
+		{
+			return mlLastDynamicVertexWaitUs;
+		}
+		unsigned int GetLastDisplayQueueWaitUsForPreview() const
+		{
+			return mlLastDisplayQueueWaitUs;
+		}
+		unsigned int GetLastSceneCountForPreview() const
+		{
+			return mlLastSceneCount;
+		}
+		unsigned int GetLastDisplaySceneCountForPreview() const
+		{
+			return mlLastDisplaySceneCount;
+		}
+		unsigned int GetLastOffscreenSceneCountForPreview() const
+		{
+			return mlLastOffscreenSceneCount;
 		}
 
 	private:
@@ -513,6 +597,12 @@ namespace hpl {
 			cVitaGxmDeferredTexture*& apRecord, SceUID& aUid,
 			void*& apPixels, unsigned int& alAllocationSize);
 		bool ReturnTextureArenaSlice(cVitaGxmDeferredTexture* apRecord);
+		bool AllocateDedicatedTextureStorage(unsigned int alByteSize,
+			cVitaGxmDeferredTexture*& apRecord, SceUID& aUid,
+			void*& apPixels, unsigned int& alAllocationSize);
+		bool ReleaseTextureStorage(cVitaGxmDeferredTexture* apRecord);
+		bool TextureStorageMatches(const cVitaGxmTexture2D& aTexture,
+			const cVitaGxmDeferredTexture* apRecord) const;
 		bool ReleaseTextureArenaPages();
 		bool RetryDeferredTextureRetirements();
 		void ResetTextureHandle(cVitaGxmTexture2D& aTexture);
@@ -520,6 +610,7 @@ namespace hpl {
 		bool ReleaseDeferredForwardMesh(
 			cVitaGxmDeferredForwardMesh& aRecord);
 		void ResetForwardMeshHandle(cVitaGxmForwardMesh& aMesh);
+		void PrepareImmediateRetirement();
 		bool RegisterFrameBufferResource();
 		bool UnregisterFrameBufferResource();
 		bool RegisterDepthStencilResource();
@@ -532,8 +623,11 @@ namespace hpl {
 			bool abDisplayScene);
 		int EndNativeScene(
 			const SceGxmNotification* apVertexNotification = NULL);
+		bool PrepareLogicalFrame();
 		bool ActiveSceneStateIsConsistent() const;
 		int WaitForDynamicVertexArena(unsigned int alDisplaySlot);
+		void DisableNativeVisibilityTest();
+		bool AbortActiveVisibilityBatch(const char* apOperation);
 		void ResetActiveSceneDefaults(unsigned int alWidth,
 			unsigned int alHeight);
 		void ResetActiveSceneTracking();
@@ -557,6 +651,11 @@ namespace hpl {
 		unsigned int mlSceneCount;
 		unsigned int mlDisplaySceneCount;
 		unsigned int mlOffscreenSceneCount;
+		unsigned int mlLastDynamicVertexWaitUs;
+		unsigned int mlLastDisplayQueueWaitUs;
+		unsigned int mlLastSceneCount;
+		unsigned int mlLastDisplaySceneCount;
+		unsigned int mlLastOffscreenSceneCount;
 		int mlLastErrorCode;
 		char msLastError[192];
 
@@ -581,6 +680,9 @@ namespace hpl {
 		cMemoryBlock mClearVertices;
 		cMemoryBlock mClearIndices;
 		cMemoryBlock mGuiQuadIndices;
+		cMemoryBlock mVisibilityBuffer;
+		SceGxmNotification mVisibilityNotification;
+		cVitaGxmVisibilityBatchPolicy mVisibilityBatchPolicy;
 		cMemoryBlock mvDynamicVertices[kDisplayBufferCount];
 		unsigned int mvDynamicVertexOffsets[kDisplayBufferCount];
 		SceGxmNotification
@@ -639,6 +741,7 @@ namespace hpl {
 		unsigned int mlLiveMeshCount;
 		unsigned int mlDeferredForwardMeshCount;
 		cVitaGxmDeferredForwardMesh* mpDeferredForwardMeshRetirements;
+		cVitaGxmRetirementBatchPolicy mRetirementBatchPolicy;
 		unsigned int mlLiveFrameBufferCount;
 		unsigned int mlLiveDepthStencilCount;
 		float mfOrthoMatrix[16];

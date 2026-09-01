@@ -23,6 +23,7 @@
 //----------------------------------------------
 
 #include "LuxBase.h"
+#include "LuxHintTextSizePolicy.h"
 
 //---------------------------------------
 
@@ -61,6 +62,8 @@ public:
 
 	void SetActive(bool abX);
 	bool IsActive() { return mbActive; }
+	void SetHintTextSize(eLuxHintTextSize aSize);
+	eLuxHintTextSize GetHintTextSize() const { return mHintTextSize; }
 
 	/**
 	* if time shown is <=0 then the life time is calculated based on string length.
@@ -74,6 +77,7 @@ public:
 private:
 #ifdef USE_GAMEPAD
 	void ParseStringForGamepadIcons();
+	void UpdateGamepadIconLayout();
 	tWString AddGamepadIconAtPosition(const tWString& asCommand, int alPosition);
 #endif
 
@@ -82,7 +86,9 @@ private:
 	iFontData *mpFont;
 
 	float mfYPos;
+	cVector2f mvBaseFontSize;
 	cVector2f mvFontSize;
+	eLuxHintTextSize mHintTextSize;
 
 	float mfTextDurationMul;
 	

@@ -24,6 +24,9 @@
 #include "graphics/MaterialType.h"
 #include "graphics/Renderer.h"
 #include "graphics/SubMesh.h"
+#if defined(HPL2_VITA)
+#include "graphics/VitaRenderListSortPolicy.h"
+#endif
 
 #include "scene/MeshEntity.h"
 #include "scene/SubMeshEntity.h"
@@ -47,6 +50,9 @@ namespace hpl {
 	{
 		mfFrameTime =0;
 		mpFrustum = NULL;
+#if defined(HPL2_VITA)
+		mbVitaDiffuseSortCacheValid = false;
+#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -128,13 +134,15 @@ namespace hpl {
 			}
 			
 			vIntersectionPos = cMath::MatrixMul(mpFrustum->GetViewMatrix(), vIntersectionPos);
-			apObject->SetViewSpaceZ(vIntersectionPos.z);			
+			apObject->SetViewSpaceZ(vIntersectionPos.z);
 		}
+#if !defined(HPL2_VITA)
 		else
 		{
 			cVector3f vCameraPos = cMath::MatrixMul(mpFrustum->GetViewMatrix(), apObject->GetBoundingVolume()->GetWorldCenter());
 			apObject->SetViewSpaceZ(vCameraPos.z);
 		}
+#endif
 		
 		
 
@@ -183,10 +191,12 @@ namespace hpl {
 			else
 			{
 				mvSolidObjects.push_back(apObject);
+#if !defined(HPL2_VITA)
 				if(pMaterial->GetTexture(eMaterialTexture_Illumination) && apObject->GetIlluminationAmount()>0)
 				{
 					mvIllumObjects.push_back(apObject);
 				}
+#endif
 			}
 		}
 	}
@@ -455,9 +465,87 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+#if defined(HPL2_VITA)
+	bool cRenderList::cVitaDiffuseSortKey::operator==(
+		const cVitaDiffuseSortKey& aOther) const
+	{
+		return VitaRenderListDiffuseKeyMatches<kMaxTextureUnits>(
+			*this, aOther);
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cRenderList::cVitaDiffuseSortIndexLess::operator()(
+		unsigned int alLeft, unsigned int alRight) const
+	{
+		const cVitaDiffuseSortKey& left = (*mpKeys)[alLeft];
+		const cVitaDiffuseSortKey& right = (*mpKeys)[alRight];
+		return VitaRenderListDiffuseKeyLess<kMaxTextureUnits>(left, right);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cRenderList::CompileVitaDiffuseArray()
+	{
+		const size_t objectCount = mvSolidObjects.size();
+		mvVitaDiffuseCurrentKeys.resize(objectCount);
+		for(size_t i = 0; i < objectCount; ++i)
+		{
+			iRenderable *pObject = mvSolidObjects[i];
+			cMaterial *pMaterial = pObject->GetMaterial();
+			cVitaDiffuseSortKey& key = mvVitaDiffuseCurrentKeys[i];
+			key.mpObject = pObject;
+			key.mpProgram = pMaterial->GetProgram(0,
+				eMaterialRenderMode_Diffuse);
+			for(int unit = 0; unit < kMaxTextureUnits; ++unit)
+				key.mvTextures[unit] = pMaterial->GetTextureInUnit(
+					eMaterialRenderMode_Diffuse, unit);
+			key.mpVertexBuffer = pObject->GetVertexBuffer();
+			key.mpModelMatrix = pObject->GetModelMatrixPtr();
+		}
+
+		if(VitaRenderListExactKeySequenceMatches(
+			mvVitaDiffuseCachedSourceKeys, mvVitaDiffuseCurrentKeys,
+			mbVitaDiffuseSortCacheValid))
+		{
+			mvSortedArrays[eRenderListType_Diffuse] =
+				mvVitaDiffuseCachedSortedObjects;
+			return;
+		}
+
+		mvVitaDiffuseSortIndices.resize(objectCount);
+		for(size_t i = 0; i < objectCount; ++i)
+			mvVitaDiffuseSortIndices[i] = static_cast<unsigned int>(i);
+		std::sort(mvVitaDiffuseSortIndices.begin(),
+			mvVitaDiffuseSortIndices.end(),
+			cVitaDiffuseSortIndexLess(&mvVitaDiffuseCurrentKeys));
+
+		mvVitaDiffuseCachedSortedObjects.resize(objectCount);
+		for(size_t i = 0; i < objectCount; ++i)
+			mvVitaDiffuseCachedSortedObjects[i] =
+				mvVitaDiffuseCurrentKeys[mvVitaDiffuseSortIndices[i]].mpObject;
+		mvSortedArrays[eRenderListType_Diffuse] =
+			mvVitaDiffuseCachedSortedObjects;
+
+		// Swap rather than copy the full key array. The displaced prior sequence
+		// becomes next frame's scratch storage and retains its allocation.
+		mvVitaDiffuseCachedSourceKeys.swap(mvVitaDiffuseCurrentKeys);
+		mbVitaDiffuseSortCacheValid = true;
+	}
+#endif
+
+	//-----------------------------------------------------------------------
+
 	
 	void cRenderList::CompileArray(eRenderListType aType)
 	{
+#if defined(HPL2_VITA)
+		if(aType == eRenderListType_Diffuse)
+		{
+			CompileVitaDiffuseArray();
+			return;
+		}
+#endif
 		tRenderableVec *pSourceVec = NULL;
 		if(aType == eRenderListType_Translucent)		pSourceVec = &mvTransObjects;
 		else if(aType == eRenderListType_Decal)			pSourceVec = &mvDecalObjects;

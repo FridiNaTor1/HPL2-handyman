@@ -46,6 +46,7 @@
 
 #if defined(HPL2_VITA)
 #include "LuxVitaAudioPolicy.h"
+#include "sound/VitaSoundStreamingPolicy.h"
 #endif
 
 #include "LuxProp_Object.h"
@@ -114,7 +115,21 @@ void cLuxScriptHandler::OnStart()
 
 void cLuxScriptHandler::Reset()
 {
+	ClearMissingReferenceWarnings();
+}
 
+//-----------------------------------------------------------------------
+
+void cLuxScriptHandler::ClearMissingReferenceWarnings()
+{
+	m_setMissingLightWarnings.clear();
+}
+
+//-----------------------------------------------------------------------
+
+bool cLuxScriptHandler::ShouldLogMissingLight(const tString& asName)
+{
+	return m_setMissingLightWarnings.insert(asName).second;
 }
 
 //-----------------------------------------------------------------------
@@ -1342,7 +1357,15 @@ void __stdcall cLuxScriptHandler::PlayGuiSound(string& asSoundEntFile, float afV
 	else
 	{
 		cSoundHandler *pSoundHandler = gpBase->mpEngine->GetSound()->GetSoundHandler();
+#if defined(HPL2_VITA)
+		const bool bOggFile = cString::ToLowerCase(sExt) == "ogg";
+		if(VitaShouldStreamDirectSound(bOggFile))
+			pSoundHandler->PlayGuiStream(asSoundEntFile,false, afVolume);
+		else
+			pSoundHandler->PlayGui(asSoundEntFile,false, afVolume);
+#else
 		pSoundHandler->PlayGui(asSoundEntFile,false, afVolume);
+#endif
 		
 	}
 	
@@ -2145,7 +2168,8 @@ void __stdcall cLuxScriptHandler::SetLightVisible(string& asLightName, bool abVi
 	iLight *pLight = pMap->GetWorld()->GetLight(asLightName);
 	if(pLight==NULL)
 	{
-		Error("Could not find light '%s'\n", asLightName.c_str());
+		if(gpBase->mpScriptHandler->ShouldLogMissingLight(asLightName))
+			Error("Could not find light '%s'\n", asLightName.c_str());
 		return;
 	}
 
@@ -2162,7 +2186,8 @@ void __stdcall cLuxScriptHandler::FadeLightTo(string& asLightName, float afR, fl
 	iLight *pLight = pMap->GetWorld()->GetLight(asLightName);
 	if(pLight==NULL)
 	{
-		Error("Could not find light '%s'\n", asLightName.c_str());
+		if(gpBase->mpScriptHandler->ShouldLogMissingLight(asLightName))
+			Error("Could not find light '%s'\n", asLightName.c_str());
 		return;
 	}
 
@@ -2190,7 +2215,8 @@ void __stdcall cLuxScriptHandler::SetLightFlickerActive(string& asLightName, boo
 	iLight *pLight = pMap->GetWorld()->GetLight(asLightName);
 	if(pLight==NULL)
 	{
-		Error("Could not find light '%s'\n", asLightName.c_str());
+		if(gpBase->mpScriptHandler->ShouldLogMissingLight(asLightName))
+			Error("Could not find light '%s'\n", asLightName.c_str());
 		return;
 	}
 

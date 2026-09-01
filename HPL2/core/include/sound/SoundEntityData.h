@@ -45,6 +45,8 @@ namespace hpl {
 		inline bool HasSound(eSoundEntityType aType){ return mvSoundNameVecs[aType].empty()==false;}
 		
 		void PreloadSounds();
+		bool ShouldStreamSound(eSoundEntityType aType,
+			const tString& asSoundName, bool abLoop);
 
 		bool CreateFromFile(const tWString &asFile);
 
@@ -88,12 +90,19 @@ namespace hpl {
 	protected:
 		void LoadSoundsInElement(cXmlElement *apElement, tStringVec *apStringVec);
 		void PreloadSoundsOfType(eSoundEntityType aType);
+#if defined(HPL2_VITA)
+		unsigned long GetVitaCompressedGroupBytes(eSoundEntityType aType);
+#endif
 
 		cResources *mpResources;
 		cSound *mpSound;
 
 		tStringVec mvSoundNameVecs[eSoundEntityType_LastEnum];
 		int mlPrevious[eSoundEntityType_LastEnum];
+#if defined(HPL2_VITA)
+		unsigned long mlVitaCompressedGroupBytes[eSoundEntityType_LastEnum];
+		bool mbVitaCompressedGroupMeasured[eSoundEntityType_LastEnum];
+#endif
 
 		bool mbFadeStart;
 		bool mbFadeStop;

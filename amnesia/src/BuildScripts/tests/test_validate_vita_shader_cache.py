@@ -122,14 +122,14 @@ class ValidateVitaShaderCacheTest(unittest.TestCase):
 
     def test_exact_complete_catalog_passes(self) -> None:
         names = validator.validate_cache_directory(self.cache, self.sources)
-        self.assertEqual(26, len(names))
+        self.assertEqual(len(validator.PROGRAM_NAMES) * 2, len(names))
         self.assertEqual(sorted(names), names)
 
     def test_missing_stage_fails(self) -> None:
         next(self.cache.glob("*.h2gxp")).unlink()
         self.write_manifest()
         with self.assertRaisesRegex(
-            validator.CacheValidationError, "exact 13-program/26-stage"
+            validator.CacheValidationError, "exact 19-program/38-stage"
         ):
             validator.validate_cache_directory(self.cache, self.sources)
 

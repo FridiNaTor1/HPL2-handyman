@@ -642,4 +642,969 @@ wstring String2WString(const string& asString)
 		endif()
 		math(EXPR symbol_index "${symbol_index} + 2")
 	endwhile()
+
+	# On Vita the streaming worker holds a source mutex while reading and
+	# decoding the next Ogg block. The legacy IsPlaying path first takes that
+	# mutex in GetSource to validate the packed handle, releases it, and then
+	# takes it again for the status query. A storage or decode delay therefore
+	# stalls the game thread. Keep desktop behavior unchanged, but let Vita
+	# validate the handle and query status under one nonblocking lock. Apply the
+	# same rule to eventual gain, pitch, position/velocity, priority, pause, and
+	# loop changes;
+	# the HPL channel retains failed updates and retries them on a later tick.
+	# Contention is an unknown state and conservatively keeps the channel alive;
+	# invalid and stale handles remain known stopped states. Binding and lifetime
+	# teardown deliberately stay blocking; pause and loop state are eventual so
+	# post-bind setup cannot race the newly activated streaming worker.
+	set(source_header "${source_dir}/include/OALWrapper/OAL_Source.h")
+	set(manager_header "${source_dir}/include/OALWrapper/OAL_SourceManager.h")
+	set(playback_header "${source_dir}/include/OALWrapper/OAL_Playback.h")
+	set(source_source "${source_dir}/sources/OAL_Source.cpp")
+	set(manager_source "${source_dir}/sources/OAL_SourceManager.cpp")
+	set(device_source "${source_dir}/sources/OAL_Device.cpp")
+	set(playback_source "${source_dir}/sources/OAL_Playback.cpp")
+	foreach(nonblocking_file IN ITEMS
+		"${source_header}" "${manager_header}" "${playback_header}"
+		"${source_source}"
+		"${manager_source}" "${device_source}" "${playback_source}")
+		if(NOT EXISTS "${nonblocking_file}")
+			message(FATAL_ERROR
+				"OALWrapper nonblocking source file is missing: ${nonblocking_file}")
+		endif()
+	endforeach()
+
+	file(READ "${source_header}" source_header_contents)
+	string(SHA256 source_header_original_hash "${source_header_contents}")
+	set(source_header_old [=[	void Lock();
+	void Unlock();]=])
+	set(source_header_new [=[	void Lock();
+	void Unlock();
+#if defined(HPL2_VITA)
+	bool TryLock();
+#endif]=])
+	string(FIND "${source_header_contents}" "${source_header_new}"
+		source_header_patched)
+	if(source_header_patched EQUAL -1)
+		string(FIND "${source_header_contents}" "${source_header_old}"
+			source_header_unpatched)
+		if(source_header_unpatched EQUAL -1)
+			message(FATAL_ERROR "Unexpected OAL_Source.h threading API")
+		endif()
+		string(REPLACE "${source_header_old}" "${source_header_new}"
+			source_header_contents "${source_header_contents}")
+	endif()
+	string(SHA256 source_header_patched_hash "${source_header_contents}")
+	if(NOT source_header_original_hash STREQUAL source_header_patched_hash)
+		file(WRITE "${source_header}" "${source_header_contents}")
+	endif()
+
+	file(READ "${manager_header}" manager_header_contents)
+	string(SHA256 manager_header_original_hash "${manager_header_contents}")
+	set(manager_header_old [=[	cOAL_Source* GetAvailableSource ( unsigned int alPriority, int alNumOfVoices );]=])
+	set(manager_header_interim [=[	cOAL_Source* GetAvailableSource ( unsigned int alPriority, int alNumOfVoices );
+#if defined(HPL2_VITA)
+	// Returns false when the state cannot be obtained without waiting. Invalid
+	// and stale handles are known states and report not playing.
+	bool TryGetSourcePlayingState(int alSourceHandle, bool& abPlaying);
+#endif]=])
+	set(manager_header_previous [=[	cOAL_Source* GetAvailableSource ( unsigned int alPriority, int alNumOfVoices );
+#if defined(HPL2_VITA)
+	// Returns a locked source only when its packed handle is current and the
+	// streaming worker does not own it. The caller must Unlock() a non-null
+	// result. Eventual state updates may be retried on a later engine tick.
+	cOAL_Source* TryLockSourceForUpdate(int alSourceHandle);
+
+	// Returns false when the state cannot be obtained without waiting. Invalid
+	// and stale handles are known states and report not playing.
+	bool TryGetSourcePlayingState(int alSourceHandle, bool& abPlaying);
+#endif]=])
+	set(manager_header_new [=[	cOAL_Source* GetAvailableSource ( unsigned int alPriority, int alNumOfVoices );
+#if defined(HPL2_VITA)
+	// Returns an available source with its mutex held, skipping sources that the
+	// streaming worker currently owns. The caller must Unlock() a non-null result.
+	cOAL_Source* TryLockAvailableSource(unsigned int alPriority,
+		int alNumOfVoices);
+
+	// Returns a locked source only when its packed handle is current and the
+	// streaming worker does not own it. The caller must Unlock() a non-null
+	// result. Eventual state updates may be retried on a later engine tick.
+	cOAL_Source* TryLockSourceForUpdate(int alSourceHandle);
+
+	// Returns false when the state cannot be obtained without waiting. Invalid
+	// and stale handles are known states and report not playing.
+	bool TryGetSourcePlayingState(int alSourceHandle, bool& abPlaying);
+#endif]=])
+	string(FIND "${manager_header_contents}" "${manager_header_new}"
+		manager_header_patched)
+	if(manager_header_patched EQUAL -1)
+		string(FIND "${manager_header_contents}" "${manager_header_previous}"
+			manager_header_previous_patched)
+		if(NOT manager_header_previous_patched EQUAL -1)
+			string(REPLACE "${manager_header_previous}" "${manager_header_new}"
+				manager_header_contents "${manager_header_contents}")
+		else()
+			string(FIND "${manager_header_contents}" "${manager_header_interim}"
+				manager_header_interim_patched)
+			if(NOT manager_header_interim_patched EQUAL -1)
+				string(REPLACE "${manager_header_interim}" "${manager_header_new}"
+					manager_header_contents "${manager_header_contents}")
+			else()
+				string(FIND "${manager_header_contents}" "${manager_header_old}"
+					manager_header_unpatched)
+				if(manager_header_unpatched EQUAL -1)
+					message(FATAL_ERROR "Unexpected OAL_SourceManager.h source API")
+				endif()
+				string(REPLACE "${manager_header_old}" "${manager_header_new}"
+					manager_header_contents "${manager_header_contents}")
+			endif()
+		endif()
+	endif()
+	foreach(manager_header_api IN ITEMS
+		"TryLockAvailableSource"
+		"TryLockSourceForUpdate"
+		"TryGetSourcePlayingState")
+		string(REGEX MATCHALL
+			"[A-Za-z_][A-Za-z0-9_:<>* ]*${manager_header_api}\\("
+			manager_header_api_matches "${manager_header_contents}")
+		list(LENGTH manager_header_api_matches manager_header_api_count)
+		if(NOT manager_header_api_count EQUAL 1)
+			message(FATAL_ERROR
+				"OAL_SourceManager.h must contain exactly one ${manager_header_api} declaration")
+		endif()
+	endforeach()
+	string(SHA256 manager_header_patched_hash "${manager_header_contents}")
+	if(NOT manager_header_original_hash STREQUAL manager_header_patched_hash)
+		file(WRITE "${manager_header}" "${manager_header_contents}")
+	endif()
+
+	file(READ "${source_source}" source_source_contents)
+	string(SHA256 source_source_original_hash "${source_source_contents}")
+	set(source_lock_old [=[void cOAL_Source::Lock()
+{
+	if(mpSourceManager->IsThreadAlive())
+		SDL_LockMutex(mpSourceMutex);
+}
+
+void cOAL_Source::Unlock()
+{
+	if ( mpSourceManager->IsThreadAlive() )
+		SDL_UnlockMutex(mpSourceMutex);
+}]=])
+	set(source_lock_interim [=[void cOAL_Source::Lock()
+{
+	if(mpSourceMutex)
+		SDL_LockMutex(mpSourceMutex);
+}
+
+void cOAL_Source::Unlock()
+{
+	if(mpSourceMutex)
+		SDL_UnlockMutex(mpSourceMutex);
+}
+
+#if defined(HPL2_VITA)
+bool cOAL_Source::TryLock()
+{
+	if(mpSourceMutex == NULL)
+		return true;
+
+	return SDL_TryLockMutex(mpSourceMutex) == 0;
+}
+#endif]=])
+	set(source_lock_new [=[void cOAL_Source::Lock()
+{
+#if defined(HPL2_VITA)
+	if(mpSourceMutex)
+#else
+	if(mpSourceManager->IsThreadAlive())
+#endif
+		SDL_LockMutex(mpSourceMutex);
+}
+
+void cOAL_Source::Unlock()
+{
+#if defined(HPL2_VITA)
+	if(mpSourceMutex)
+#else
+	if(mpSourceManager->IsThreadAlive())
+#endif
+		SDL_UnlockMutex(mpSourceMutex);
+}
+
+#if defined(HPL2_VITA)
+bool cOAL_Source::TryLock()
+{
+	if(mpSourceMutex == NULL)
+		return true;
+
+	return SDL_TryLockMutex(mpSourceMutex) == 0;
+}
+#endif]=])
+	string(FIND "${source_source_contents}" "${source_lock_new}"
+		source_lock_patched)
+	if(source_lock_patched EQUAL -1)
+		string(FIND "${source_source_contents}" "${source_lock_interim}"
+			source_lock_interim_patched)
+		if(NOT source_lock_interim_patched EQUAL -1)
+			string(REPLACE "${source_lock_interim}" "${source_lock_new}"
+				source_source_contents "${source_source_contents}")
+		else()
+			string(FIND "${source_source_contents}" "${source_lock_old}"
+				source_lock_unpatched)
+			if(source_lock_unpatched EQUAL -1)
+				message(FATAL_ERROR "Unexpected OAL_Source.cpp mutex implementation")
+			endif()
+			string(REPLACE "${source_lock_old}" "${source_lock_new}"
+				source_source_contents "${source_source_contents}")
+		endif()
+	endif()
+	string(SHA256 source_source_patched_hash "${source_source_contents}")
+	if(NOT source_source_original_hash STREQUAL source_source_patched_hash)
+		file(WRITE "${source_source}" "${source_source_contents}")
+	endif()
+
+	file(READ "${manager_source}" manager_source_contents)
+	string(SHA256 manager_source_original_hash "${manager_source_contents}")
+	set(manager_query_anchor [=[	return pSource;
+}
+
+//-----------------------------------------------------------------------------------]=])
+	set(manager_query_interim [=[	return pSource;
+}
+
+#if defined(HPL2_VITA)
+bool cOAL_SourceManager::TryGetSourcePlayingState(int alSourceHandle,
+	bool& abPlaying)
+{
+	abPlaying = false;
+
+	const int lHandleId = GetUnpackedSourceId(alSourceHandle);
+	const int lHandleRefCount = GetUnpackedRefCount(alSourceHandle);
+	if(lHandleId < 0 || lHandleId >= (int)mvSources.size())
+		return true;
+
+	cOAL_Source* pSource = mvSources[lHandleId];
+	if(pSource->TryLock() == false)
+		return false;
+
+	if(lHandleRefCount == (int)pSource->GetRefCount())
+	{
+		const eOAL_SourceStatus eStatus = pSource->GetSourceStatus();
+		abPlaying = eStatus != eOAL_SourceStatus_Free;
+	}
+	pSource->Unlock();
+	return true;
+}
+#endif
+
+//-----------------------------------------------------------------------------------]=])
+	set(manager_query_previous [=[	return pSource;
+}
+
+#if defined(HPL2_VITA)
+cOAL_Source* cOAL_SourceManager::TryLockSourceForUpdate(int alSourceHandle)
+{
+	const int lHandleId = GetUnpackedSourceId(alSourceHandle);
+	const int lHandleRefCount = GetUnpackedRefCount(alSourceHandle);
+	if(lHandleId < 0 || lHandleId >= (int)mvSources.size())
+		return NULL;
+
+	cOAL_Source* pSource = mvSources[lHandleId];
+	if(pSource->TryLock() == false)
+		return NULL;
+
+	if(lHandleRefCount != (int)pSource->GetRefCount())
+	{
+		pSource->Unlock();
+		return NULL;
+	}
+	return pSource;
+}
+
+bool cOAL_SourceManager::TryGetSourcePlayingState(int alSourceHandle,
+	bool& abPlaying)
+{
+	abPlaying = false;
+
+	const int lHandleId = GetUnpackedSourceId(alSourceHandle);
+	const int lHandleRefCount = GetUnpackedRefCount(alSourceHandle);
+	if(lHandleId < 0 || lHandleId >= (int)mvSources.size())
+		return true;
+
+	cOAL_Source* pSource = mvSources[lHandleId];
+	if(pSource->TryLock() == false)
+		return false;
+
+	if(lHandleRefCount == (int)pSource->GetRefCount())
+	{
+		const eOAL_SourceStatus eStatus = pSource->GetSourceStatus();
+		abPlaying = eStatus != eOAL_SourceStatus_Free;
+	}
+	pSource->Unlock();
+	return true;
+}
+#endif
+
+//-----------------------------------------------------------------------------------]=])
+	set(manager_query_new [=[	return pSource;
+}
+
+#if defined(HPL2_VITA)
+cOAL_Source* cOAL_SourceManager::TryLockAvailableSource(
+	unsigned int alPriority, int alNumOfVoices)
+{
+	if(!mbManageVoices)
+		alNumOfVoices = 1;
+
+	// Voice reclamation is still priority based, but never wait behind a source
+	// which the streaming worker owns while reading or decoding its next block.
+	while(mlAvailableVoices < alNumOfVoices)
+	{
+		int lLowestPrioSource = -1;
+		unsigned int lLowestPrio = alPriority;
+		for(int i = 0; i < (int)mvSources.size(); ++i)
+		{
+			cOAL_Source* pCandidate = mvSources[i];
+			if(pCandidate->TryLock() == false)
+				continue;
+
+			const unsigned int lPriority = pCandidate->GetPriority();
+			if(lPriority < lLowestPrio)
+			{
+				lLowestPrio = lPriority;
+				lLowestPrioSource = i;
+			}
+			pCandidate->Unlock();
+		}
+
+		if(lLowestPrioSource == -1)
+			return NULL;
+
+		cOAL_Source* pVictim = mvSources[lLowestPrioSource];
+		if(pVictim->TryLock() == false)
+			return NULL;
+
+		// Revalidate after reacquiring the candidate. A natural stop or another
+		// allocator may have changed the shared voice count and source priority.
+		if(mlAvailableVoices >= alNumOfVoices)
+		{
+			pVictim->Unlock();
+			break;
+		}
+		if(pVictim->GetPriority() >= alPriority)
+		{
+			pVictim->Unlock();
+			return NULL;
+		}
+
+		pVictim->Stop();
+		pVictim->IncRefCount();
+		pVictim->Unlock();
+	}
+
+	if(mlAvailableVoices < alNumOfVoices)
+		return NULL;
+
+	// Keep the winning source locked so the streaming worker cannot claim it
+	// between the availability check and BindData in cOAL_Device.
+	for(int i = 0; i < (int)mvSources.size(); ++i)
+	{
+		cOAL_Source* pCandidate = mvSources[i];
+		if(pCandidate->TryLock() == false)
+			continue;
+		if(pCandidate->GetSourceStatus() == eOAL_SourceStatus_Free)
+			return pCandidate;
+		pCandidate->Unlock();
+	}
+
+	return NULL;
+}
+
+cOAL_Source* cOAL_SourceManager::TryLockSourceForUpdate(int alSourceHandle)
+{
+	const int lHandleId = GetUnpackedSourceId(alSourceHandle);
+	const int lHandleRefCount = GetUnpackedRefCount(alSourceHandle);
+	if(lHandleId < 0 || lHandleId >= (int)mvSources.size())
+		return NULL;
+
+	cOAL_Source* pSource = mvSources[lHandleId];
+	if(pSource->TryLock() == false)
+		return NULL;
+
+	if(lHandleRefCount != (int)pSource->GetRefCount())
+	{
+		pSource->Unlock();
+		return NULL;
+	}
+	return pSource;
+}
+
+bool cOAL_SourceManager::TryGetSourcePlayingState(int alSourceHandle,
+	bool& abPlaying)
+{
+	abPlaying = false;
+
+	const int lHandleId = GetUnpackedSourceId(alSourceHandle);
+	const int lHandleRefCount = GetUnpackedRefCount(alSourceHandle);
+	if(lHandleId < 0 || lHandleId >= (int)mvSources.size())
+		return true;
+
+	cOAL_Source* pSource = mvSources[lHandleId];
+	if(pSource->TryLock() == false)
+		return false;
+
+	if(lHandleRefCount == (int)pSource->GetRefCount())
+	{
+		const eOAL_SourceStatus eStatus = pSource->GetSourceStatus();
+		abPlaying = eStatus != eOAL_SourceStatus_Free;
+	}
+	pSource->Unlock();
+	return true;
+}
+#endif
+
+//-----------------------------------------------------------------------------------]=])
+	string(FIND "${manager_source_contents}" "TryGetSourcePlayingState"
+		manager_query_patched)
+	string(FIND "${manager_source_contents}" "TryLockSourceForUpdate"
+		manager_update_patched)
+	string(FIND "${manager_source_contents}" "TryLockAvailableSource"
+		manager_allocation_patched)
+	if(manager_allocation_patched EQUAL -1)
+		if(NOT manager_update_patched EQUAL -1)
+			string(FIND "${manager_source_contents}" "${manager_query_previous}"
+				manager_query_previous_patched)
+			if(manager_query_previous_patched EQUAL -1)
+				message(FATAL_ERROR
+					"Unexpected patched OAL_SourceManager.cpp update API")
+			endif()
+			string(REPLACE "${manager_query_previous}" "${manager_query_new}"
+				manager_source_contents "${manager_source_contents}")
+		elseif(NOT manager_query_patched EQUAL -1)
+			string(FIND "${manager_source_contents}" "${manager_query_interim}"
+				manager_query_interim_patched)
+			if(manager_query_interim_patched EQUAL -1)
+				message(FATAL_ERROR
+					"Unexpected patched OAL_SourceManager.cpp query API")
+			endif()
+			string(REPLACE "${manager_query_interim}" "${manager_query_new}"
+				manager_source_contents "${manager_source_contents}")
+		else()
+			string(FIND "${manager_source_contents}" "${manager_query_anchor}"
+				manager_query_unpatched)
+			if(manager_query_unpatched EQUAL -1)
+				message(FATAL_ERROR "Unexpected OAL_SourceManager.cpp GetSource tail")
+			endif()
+			string(REPLACE "${manager_query_anchor}" "${manager_query_new}"
+				manager_source_contents "${manager_source_contents}")
+		endif()
+	endif()
+	string(SHA256 manager_source_patched_hash "${manager_source_contents}")
+	if(NOT manager_source_original_hash STREQUAL manager_source_patched_hash)
+		file(WRITE "${manager_source}" "${manager_source_contents}")
+	endif()
+
+	file(READ "${device_source}" device_source_contents)
+	string(SHA256 device_source_original_hash "${device_source_contents}")
+	string(REGEX REPLACE "[ \t]+\n" "\n" device_source_contents
+		"${device_source_contents}")
+	set(device_play_sample_old [=[int cOAL_Device::PlaySample( int alSource, cOAL_Sample *apSample, int alPriority, float afVolume, bool abStartPaused )
+{
+	if (apSample == NULL)
+		return -1;
+
+	cOAL_Source *pSource = NULL;
+	if (alSource == OAL_FREE)
+		pSource = mpSourceManager->GetAvailableSource( alPriority, apSample->GetChannels() );
+	else
+		pSource = mpSourceManager->GetSource(alSource,true);
+
+	if (pSource == NULL)
+		return -1;
+
+	int lSourceHandle;
+
+	pSource->Lock();
+	{
+		lSourceHandle = pSource->BindData(apSample);
+		pSource->SetPriority(alPriority);
+		pSource->SetGain(afVolume);
+		pSource->Pause(abStartPaused);
+		pSource->Play();
+	}
+	pSource->Unlock();
+
+	return lSourceHandle;
+}]=])
+	set(device_play_sample_new [=[int cOAL_Device::PlaySample( int alSource, cOAL_Sample *apSample, int alPriority, float afVolume, bool abStartPaused )
+{
+	if (apSample == NULL)
+		return -1;
+
+	cOAL_Source *pSource = NULL;
+#if defined(HPL2_VITA)
+	bool bSourceLocked = false;
+#endif
+	if (alSource == OAL_FREE)
+	{
+#if defined(HPL2_VITA)
+		pSource = mpSourceManager->TryLockAvailableSource(
+			alPriority, apSample->GetChannels());
+		bSourceLocked = pSource != NULL;
+#else
+		pSource = mpSourceManager->GetAvailableSource(
+			alPriority, apSample->GetChannels());
+#endif
+	}
+	else
+		pSource = mpSourceManager->GetSource(alSource,true);
+
+	if (pSource == NULL)
+		return -1;
+
+	int lSourceHandle;
+
+#if defined(HPL2_VITA)
+	if(!bSourceLocked)
+#endif
+		pSource->Lock();
+	{
+		lSourceHandle = pSource->BindData(apSample);
+		pSource->SetPriority(alPriority);
+		pSource->SetGain(afVolume);
+		pSource->Pause(abStartPaused);
+		pSource->Play();
+	}
+	pSource->Unlock();
+
+	return lSourceHandle;
+}]=])
+	string(FIND "${device_source_contents}" "${device_play_sample_new}"
+		device_play_sample_patched)
+	if(device_play_sample_patched EQUAL -1)
+		string(FIND "${device_source_contents}" "${device_play_sample_old}"
+			device_play_sample_unpatched)
+		if(device_play_sample_unpatched EQUAL -1)
+			message(FATAL_ERROR "Unexpected OAL_Device.cpp PlaySample implementation")
+		endif()
+		string(REPLACE "${device_play_sample_old}" "${device_play_sample_new}"
+			device_source_contents "${device_source_contents}")
+	endif()
+
+	set(device_play_stream_old [=[int cOAL_Device::PlayStream( int alSource, cOAL_Stream *apStream, float afVolume, bool abStartPaused )
+{
+	if (apStream == NULL)
+		return -1;
+
+	cOAL_Source *pSource = NULL;
+	if (alSource == OAL_FREE)
+		pSource = mpSourceManager->GetAvailableSource( 256, apStream->GetChannels() );
+	else
+		pSource = mpSourceManager->GetSource(alSource,true);
+
+	if (pSource == NULL)
+		return -1;
+
+	int lSourceHandle;
+
+	pSource->Lock();
+	{
+		lSourceHandle = pSource->BindData(apStream);
+		pSource->SetGain(afVolume);
+		pSource->Pause(abStartPaused);
+		pSource->Play();
+	}
+	pSource->Unlock();
+
+	if (lSourceHandle != -1) mpSourceManager->AddActiveStream(pSource);
+
+	return lSourceHandle;
+}]=])
+	set(device_play_stream_new [=[int cOAL_Device::PlayStream( int alSource, cOAL_Stream *apStream, float afVolume, bool abStartPaused )
+{
+	if (apStream == NULL)
+		return -1;
+
+	cOAL_Source *pSource = NULL;
+#if defined(HPL2_VITA)
+	bool bSourceLocked = false;
+#endif
+	if (alSource == OAL_FREE)
+	{
+#if defined(HPL2_VITA)
+		pSource = mpSourceManager->TryLockAvailableSource(
+			256, apStream->GetChannels());
+		bSourceLocked = pSource != NULL;
+#else
+		pSource = mpSourceManager->GetAvailableSource(
+			256, apStream->GetChannels());
+#endif
+	}
+	else
+		pSource = mpSourceManager->GetSource(alSource,true);
+
+	if (pSource == NULL)
+		return -1;
+
+	int lSourceHandle;
+
+#if defined(HPL2_VITA)
+	if(!bSourceLocked)
+#endif
+		pSource->Lock();
+	{
+		lSourceHandle = pSource->BindData(apStream);
+		pSource->SetGain(afVolume);
+		pSource->Pause(abStartPaused);
+		pSource->Play();
+	}
+	pSource->Unlock();
+
+	if (lSourceHandle != -1) mpSourceManager->AddActiveStream(pSource);
+
+	return lSourceHandle;
+}]=])
+	string(FIND "${device_source_contents}" "${device_play_stream_new}"
+		device_play_stream_patched)
+	if(device_play_stream_patched EQUAL -1)
+		string(FIND "${device_source_contents}" "${device_play_stream_old}"
+			device_play_stream_unpatched)
+		if(device_play_stream_unpatched EQUAL -1)
+			message(FATAL_ERROR "Unexpected OAL_Device.cpp PlayStream implementation")
+		endif()
+		string(REPLACE "${device_play_stream_old}" "${device_play_stream_new}"
+			device_source_contents "${device_source_contents}")
+	endif()
+	string(SHA256 device_source_patched_hash "${device_source_contents}")
+	if(NOT device_source_original_hash STREQUAL device_source_patched_hash)
+		file(WRITE "${device_source}" "${device_source_contents}")
+	endif()
+
+	file(READ "${playback_header}" playback_header_contents)
+	string(SHA256 playback_header_original_hash "${playback_header_contents}")
+	set(playback_header_anchor [=[void		OAL_Source_SetPriority ( const int alSource, const unsigned int alPriority );]=])
+	set(playback_header_eventual_anchor [=[bool OAL_Source_TrySetPriority(int alSource, unsigned int alPriority);]=])
+	set(playback_header_eventual_update [=[bool OAL_Source_TrySetPriority(int alSource, unsigned int alPriority);
+bool OAL_Source_TrySetPaused(int alSource, bool abPaused);
+bool OAL_Source_TrySetLoop(int alSource, bool abLoop);]=])
+	set(playback_header_update [=[void		OAL_Source_SetPriority ( const int alSource, const unsigned int alPriority );
+
+#if defined(HPL2_VITA)
+// Eventual source state must never wait behind Ogg I/O/decode. A false return
+// leaves the requested value pending in the HPL channel for a later retry.
+bool OAL_Source_TrySetGain(int alSource, float afVolume);
+bool OAL_Source_TrySetPitch(int alSource, float afPitch);
+bool OAL_Source_TrySetAttributes(int alSource, const float* apPos,
+	const float* apVel);
+bool OAL_Source_TrySetPriority(int alSource, unsigned int alPriority);
+bool OAL_Source_TrySetPaused(int alSource, bool abPaused);
+bool OAL_Source_TrySetLoop(int alSource, bool abLoop);
+#endif]=])
+	string(FIND "${playback_header_contents}" "OAL_Source_TrySetPaused"
+		playback_header_patched)
+	if(playback_header_patched EQUAL -1)
+		string(FIND "${playback_header_contents}"
+			"${playback_header_eventual_anchor}"
+			playback_header_previous_patched)
+		if(NOT playback_header_previous_patched EQUAL -1)
+			string(REPLACE "${playback_header_eventual_anchor}"
+				"${playback_header_eventual_update}"
+				playback_header_contents "${playback_header_contents}")
+		else()
+			string(FIND "${playback_header_contents}" "${playback_header_anchor}"
+				playback_header_unpatched)
+			if(playback_header_unpatched EQUAL -1)
+				message(FATAL_ERROR "Unexpected OAL_Playback.h source API")
+			endif()
+			string(REPLACE "${playback_header_anchor}" "${playback_header_update}"
+				playback_header_contents "${playback_header_contents}")
+		endif()
+	endif()
+	string(SHA256 playback_header_patched_hash "${playback_header_contents}")
+	if(NOT playback_header_original_hash STREQUAL playback_header_patched_hash)
+		file(WRITE "${playback_header}" "${playback_header_contents}")
+	endif()
+
+	set(nonblocking_policy_header
+		"${source_dir}/include/OALWrapper/OAL_NonBlockingSourcePolicy.h")
+	set(nonblocking_policy_contents [=[/*
+ * Copyright 2007-2010 (C) - Frictional Games
+ *
+ * This file is part of OALWrapper
+ *
+ * For conditions of distribution and use, see copyright notice in LICENSE
+ */
+#ifndef _OAL_NONBLOCKINGSOURCEPOLICY_H
+#define _OAL_NONBLOCKINGSOURCEPOLICY_H
+
+// A contended status query must defer channel teardown. Treating an unknown
+// source as stopped can destroy its stream while the updater is servicing it.
+inline bool OAL_ResolveNonBlockingIsPlaying(bool abStateKnown, bool abIsPlaying)
+{
+	return abStateKnown ? abIsPlaying : true;
+}
+
+#endif
+]=])
+	set(nonblocking_policy_existing "")
+	if(EXISTS "${nonblocking_policy_header}")
+		file(READ "${nonblocking_policy_header}" nonblocking_policy_existing)
+	endif()
+	if(NOT nonblocking_policy_existing STREQUAL nonblocking_policy_contents)
+		file(WRITE "${nonblocking_policy_header}"
+			"${nonblocking_policy_contents}")
+	endif()
+
+	file(READ "${playback_source}" playback_contents)
+	string(SHA256 playback_original_hash "${playback_contents}")
+	set(playback_include_old [=[#include "OALWrapper/OAL_Device.h"]=])
+	set(playback_include_new [=[#include "OALWrapper/OAL_Device.h"
+#if defined(HPL2_VITA)
+#include "OALWrapper/OAL_NonBlockingSourcePolicy.h"
+#endif]=])
+	string(FIND "${playback_contents}" "${playback_include_new}"
+		playback_include_patched)
+	if(playback_include_patched EQUAL -1)
+		string(FIND "${playback_contents}" "${playback_include_old}"
+			playback_include_unpatched)
+		if(playback_include_unpatched EQUAL -1)
+			message(FATAL_ERROR "Unexpected OAL_Playback.cpp include block")
+		endif()
+		string(REPLACE "${playback_include_old}" "${playback_include_new}"
+			playback_contents "${playback_contents}")
+	endif()
+	set(playback_update_anchor [=[using namespace std;]=])
+	set(playback_update_new [=[using namespace std;
+
+#if defined(HPL2_VITA)
+static cOAL_Source* OAL_TryLockSourceForUpdate(int alSource)
+{
+	if(gpDevice == NULL)
+		return NULL;
+	cOAL_SourceManager* pSourceManager = gpDevice->GetSourceManager();
+	return pSourceManager != NULL
+		? pSourceManager->TryLockSourceForUpdate(alSource) : NULL;
+}
+
+bool OAL_Source_TrySetGain(int alSource, float afVolume)
+{
+	cOAL_Source* pSource = OAL_TryLockSourceForUpdate(alSource);
+	if(pSource == NULL) return false;
+	pSource->SetGain(afVolume);
+	pSource->Unlock();
+	return true;
+}
+
+bool OAL_Source_TrySetPitch(int alSource, float afPitch)
+{
+	cOAL_Source* pSource = OAL_TryLockSourceForUpdate(alSource);
+	if(pSource == NULL) return false;
+	pSource->SetPitch(afPitch);
+	pSource->Unlock();
+	return true;
+}
+
+bool OAL_Source_TrySetAttributes(int alSource, const float* apPos,
+	const float* apVel)
+{
+	cOAL_Source* pSource = OAL_TryLockSourceForUpdate(alSource);
+	if(pSource == NULL) return false;
+	pSource->SetPosition(apPos);
+	pSource->SetVelocity(apVel);
+	pSource->Unlock();
+	return true;
+}
+
+bool OAL_Source_TrySetPriority(int alSource, unsigned int alPriority)
+{
+	cOAL_Source* pSource = OAL_TryLockSourceForUpdate(alSource);
+	if(pSource == NULL) return false;
+	pSource->SetPriority(alPriority);
+	pSource->Unlock();
+	return true;
+}
+
+bool OAL_Source_TrySetPaused(int alSource, bool abPaused)
+{
+	cOAL_Source* pSource = OAL_TryLockSourceForUpdate(alSource);
+	if(pSource == NULL) return false;
+	pSource->Pause(abPaused);
+	pSource->Unlock();
+	return true;
+}
+
+bool OAL_Source_TrySetLoop(int alSource, bool abLoop)
+{
+	cOAL_Source* pSource = OAL_TryLockSourceForUpdate(alSource);
+	if(pSource == NULL) return false;
+	pSource->SetLoop(abLoop);
+	pSource->Unlock();
+	return true;
+}
+
+#endif]=])
+	string(FIND "${playback_contents}" "bool OAL_Source_TrySetAttributes"
+		playback_update_patched)
+	if(playback_update_patched EQUAL -1)
+		string(FIND "${playback_contents}" "${playback_update_anchor}"
+			playback_update_unpatched)
+		if(playback_update_unpatched EQUAL -1)
+			message(FATAL_ERROR "Unexpected OAL_Playback.cpp namespace block")
+		endif()
+		string(REPLACE "${playback_update_anchor}" "${playback_update_new}"
+			playback_contents "${playback_contents}")
+	endif()
+	set(playback_eventual_anchor [=[bool OAL_Source_TrySetPriority(int alSource, unsigned int alPriority)
+{
+	cOAL_Source* pSource = OAL_TryLockSourceForUpdate(alSource);
+	if(pSource == NULL) return false;
+	pSource->SetPriority(alPriority);
+	pSource->Unlock();
+	return true;
+}]=])
+	set(playback_eventual_update [=[bool OAL_Source_TrySetPriority(int alSource, unsigned int alPriority)
+{
+	cOAL_Source* pSource = OAL_TryLockSourceForUpdate(alSource);
+	if(pSource == NULL) return false;
+	pSource->SetPriority(alPriority);
+	pSource->Unlock();
+	return true;
+}
+
+bool OAL_Source_TrySetPaused(int alSource, bool abPaused)
+{
+	cOAL_Source* pSource = OAL_TryLockSourceForUpdate(alSource);
+	if(pSource == NULL) return false;
+	pSource->Pause(abPaused);
+	pSource->Unlock();
+	return true;
+}
+
+bool OAL_Source_TrySetLoop(int alSource, bool abLoop)
+{
+	cOAL_Source* pSource = OAL_TryLockSourceForUpdate(alSource);
+	if(pSource == NULL) return false;
+	pSource->SetLoop(abLoop);
+	pSource->Unlock();
+	return true;
+}]=])
+	string(FIND "${playback_contents}" "bool OAL_Source_TrySetPaused"
+		playback_eventual_patched)
+	if(playback_eventual_patched EQUAL -1)
+		string(FIND "${playback_contents}" "${playback_eventual_anchor}"
+			playback_eventual_previous_patched)
+		if(playback_eventual_previous_patched EQUAL -1)
+			message(FATAL_ERROR
+				"Unexpected patched OAL_Playback.cpp eventual update API")
+		endif()
+		string(REPLACE "${playback_eventual_anchor}"
+			"${playback_eventual_update}"
+			playback_contents "${playback_contents}")
+	endif()
+	set(playback_query_old [=[const bool	OAL_Source_IsPlaying ( const int alSource )
+{
+	if (gpDevice == NULL) return false;
+	bool bIsPlaying = false;
+
+	cOAL_Source* pSource = gpDevice->GetSource(alSource);
+	if (pSource)
+	{
+		pSource->Lock();
+		eOAL_SourceStatus eStatus = pSource->GetSourceStatus();
+		pSource->Unlock();
+
+		bIsPlaying = (eStatus != eOAL_SourceStatus_Free);
+	}
+	return bIsPlaying;
+}]=])
+	set(playback_query_new [=[const bool	OAL_Source_IsPlaying ( const int alSource )
+{
+	if (gpDevice == NULL) return false;
+
+#if defined(HPL2_VITA)
+	bool bIsPlaying = false;
+	cOAL_SourceManager* pSourceManager = gpDevice->GetSourceManager();
+	if(pSourceManager == NULL)
+		return false;
+
+	const bool bStateKnown =
+		pSourceManager->TryGetSourcePlayingState(alSource, bIsPlaying);
+	return OAL_ResolveNonBlockingIsPlaying(bStateKnown, bIsPlaying);
+#else
+	bool bIsPlaying = false;
+
+	cOAL_Source* pSource = gpDevice->GetSource(alSource);
+	if (pSource)
+	{
+		pSource->Lock();
+		eOAL_SourceStatus eStatus = pSource->GetSourceStatus();
+		pSource->Unlock();
+
+		bIsPlaying = (eStatus != eOAL_SourceStatus_Free);
+	}
+	return bIsPlaying;
+#endif
+}]=])
+	string(FIND "${playback_contents}" "${playback_query_new}"
+		playback_query_patched)
+	if(playback_query_patched EQUAL -1)
+		string(FIND "${playback_contents}" "${playback_query_old}"
+			playback_query_unpatched)
+		if(playback_query_unpatched EQUAL -1)
+			message(FATAL_ERROR "Unexpected OAL_Source_IsPlaying implementation")
+		endif()
+		string(REPLACE "${playback_query_old}" "${playback_query_new}"
+			playback_contents "${playback_contents}")
+	endif()
+	string(SHA256 playback_patched_hash "${playback_contents}")
+	if(NOT playback_original_hash STREQUAL playback_patched_hash)
+		file(WRITE "${playback_source}" "${playback_contents}")
+	endif()
+
+	foreach(nonblocking_validation IN ITEMS
+		"${source_header}" "${manager_header}" "${playback_header}"
+		"${source_source}"
+		"${manager_source}" "${device_source}" "${playback_source}"
+		"${nonblocking_policy_header}")
+		file(READ "${nonblocking_validation}" nonblocking_validation_contents)
+		if(nonblocking_validation MATCHES "OAL_Source\\.h$" AND
+		   NOT nonblocking_validation_contents MATCHES "bool TryLock\\(\\)")
+			message(FATAL_ERROR "OALWrapper Vita TryLock validation failed")
+		elseif(nonblocking_validation MATCHES "OAL_SourceManager\\.(h|cpp)$" AND
+		   (NOT nonblocking_validation_contents MATCHES
+			"TryLockSourceForUpdate" OR
+		    NOT nonblocking_validation_contents MATCHES
+			"TryLockAvailableSource"))
+			message(FATAL_ERROR "OALWrapper Vita source allocation validation failed")
+		elseif(nonblocking_validation MATCHES "OAL_Device\\.cpp$" AND
+		   (NOT nonblocking_validation_contents MATCHES
+			"TryLockAvailableSource" OR
+		    NOT nonblocking_validation_contents MATCHES
+			"bSourceLocked"))
+			message(FATAL_ERROR "OALWrapper Vita playback allocation validation failed")
+		elseif(nonblocking_validation MATCHES "OAL_Playback\\.h$" AND
+		   (NOT nonblocking_validation_contents MATCHES
+			"OAL_Source_TrySetAttributes" OR
+		    NOT nonblocking_validation_contents MATCHES
+			"OAL_Source_TrySetPaused" OR
+		    NOT nonblocking_validation_contents MATCHES
+			"OAL_Source_TrySetLoop"))
+			message(FATAL_ERROR "OALWrapper Vita update API validation failed")
+		elseif(nonblocking_validation MATCHES "OAL_Playback\\.cpp$" AND
+		   (NOT nonblocking_validation_contents MATCHES
+			"OAL_ResolveNonBlockingIsPlaying" OR
+		    NOT nonblocking_validation_contents MATCHES
+			"OAL_Source_TrySetAttributes" OR
+		    NOT nonblocking_validation_contents MATCHES
+			"OAL_Source_TrySetPaused" OR
+		    NOT nonblocking_validation_contents MATCHES
+			"OAL_Source_TrySetLoop"))
+			message(FATAL_ERROR "OALWrapper Vita playback validation failed")
+		elseif(nonblocking_validation MATCHES
+			"OAL_NonBlockingSourcePolicy\\.h$" AND
+		   NOT nonblocking_validation_contents MATCHES
+			"abStateKnown \\? abIsPlaying : true")
+			message(FATAL_ERROR "OALWrapper Vita contention policy validation failed")
+		endif()
+	endforeach()
 endfunction()

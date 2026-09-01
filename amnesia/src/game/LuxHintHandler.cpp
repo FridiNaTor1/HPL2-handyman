@@ -27,6 +27,17 @@
 
 //-----------------------------------------------------------------------
 
+static bool LuxHintTextSizeUsesVitaDefault()
+{
+#if defined(HPL2_VITA)
+	return true;
+#else
+	return false;
+#endif
+}
+
+//-----------------------------------------------------------------------
+
 //////////////////////////////////////////////////////////////////////////
 // CONSTRUCTORS
 //////////////////////////////////////////////////////////////////////////
@@ -38,7 +49,10 @@ cLuxHintHandler::cLuxHintHandler() : iLuxUpdateable("LuxHintHandler")
 	mpFont = NULL;
 
 	mfYPos = gpBase->mpMenuCfg->GetFloat("Hints","YPos",0);
-	mvFontSize = gpBase->mpMenuCfg->GetVector2f("Hints","FontSize",0);
+	mvBaseFontSize = gpBase->mpMenuCfg->GetVector2f("Hints","FontSize",0);
+	mHintTextSize = LuxHintTextSizeDefault(
+		LuxHintTextSizeUsesVitaDefault());
+	mvFontSize = mvBaseFontSize * LuxHintTextSizeScale(mHintTextSize);
 
 	mfTextDurationMul = gpBase->mpMenuCfg->GetFloat("Hints","TextDurationMul",0);
 
@@ -139,6 +153,10 @@ void cLuxHintHandler::LoadFonts()
 {
 	tString sFontFile = gpBase->mpMenuCfg->GetString("Hints","DefaultFont","");
 	mpFont = LoadFont(sFontFile);
+#ifdef USE_GAMEPAD
+	if(mvHintIcons.empty() == false)
+		UpdateGamepadIconLayout();
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -164,6 +182,12 @@ void cLuxHintHandler::Reset()
 void cLuxHintHandler::LoadUserConfig()
 {
 	mbActive = gpBase->mpUserConfig->GetBool("Game", "ShowHints", true);
+	const bool bVitaDefault = LuxHintTextSizeUsesVitaDefault();
+	const eLuxHintTextSize defaultSize = LuxHintTextSizeDefault(bVitaDefault);
+	SetHintTextSize(LuxHintTextSizeFromConfig(
+		gpBase->mpUserConfig->GetInt("Game", "HintTextSize",
+			LuxHintTextSizeToConfig(defaultSize)),
+		bVitaDefault));
 }
 
 //-----------------------------------------------------------------------
@@ -171,6 +195,8 @@ void cLuxHintHandler::LoadUserConfig()
 void cLuxHintHandler::SaveUserConfig()
 {
 	gpBase->mpUserConfig->SetBool("Game", "ShowHints", mbActive);
+	gpBase->mpUserConfig->SetInt("Game", "HintTextSize",
+		LuxHintTextSizeToConfig(mHintTextSize));
 }
 
 //-----------------------------------------------------------------------
@@ -265,6 +291,20 @@ void cLuxHintHandler::SetActive(bool abX)
 		mfShowTextCount =0;
 		msCurrentText = _W("");
 	}
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxHintHandler::SetHintTextSize(eLuxHintTextSize aSize)
+{
+	mHintTextSize = LuxHintTextSizeFromConfig(static_cast<int>(aSize),
+		LuxHintTextSizeUsesVitaDefault());
+	mvFontSize = mvBaseFontSize * LuxHintTextSizeScale(mHintTextSize);
+
+#ifdef USE_GAMEPAD
+	if(mpFont != NULL && mvHintIcons.empty() == false)
+		UpdateGamepadIconLayout();
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -382,11 +422,19 @@ void cLuxHintHandler::ParseStringForGamepadIcons()
 	}
 
 	msCurrentText = sOutput;
+	UpdateGamepadIconLayout();
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxHintHandler::UpdateGamepadIconLayout()
+{
+	if(mpFont == NULL) return;
 
 	if(mvHintIcons.size() > 0)
 	{
 		size_t lIconIdx = 0;
-		lPosition = 0;
+		int lPosition = 0;
 
 		///////////////////
 		// Get the correct size and position for each icon

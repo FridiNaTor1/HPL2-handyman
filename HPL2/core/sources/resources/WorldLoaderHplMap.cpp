@@ -32,6 +32,10 @@
 #include "resources/EngineFileLoading.h"
 #include "resources/BinaryBuffer.h"
 #include "resources/MapCacheCompression.h"
+#if defined(HPL2_VITA)
+#include "resources/FileSearcher.h"
+#include "resources/VitaMapCachePolicy.h"
+#endif
 
 #include "scene/Scene.h"
 #include "scene/World.h"
@@ -57,6 +61,7 @@
 #include "graphics/MaterialType.h"
 #include "graphics/VitaForwardDecalPolicy.h"
 #include "impl/VertexBufferVitaGxm.h"
+#include "impl/VitaGxmForwardMeshPolicy.h"
 #include "impl/VitaGxmResourcePolicy.h"
 #endif
 
@@ -68,12 +73,904 @@
 #include "math/Math.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <vector>
+
+#if defined(HPL2_VITA)
+#include <psp2/io/devctl.h>
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+#include <psp2/kernel/cpu.h>
+#include <psp2/kernel/threadmgr/thread.h>
+#endif
+#include <sys/stat.h>
+#include <unistd.h>
+#include <zlib.h>
+
+#if !defined(HPL2_NEWTON_SERIALIZATION_CACHE_ABI)
+#error Vita writable map caches require an explicit Newton serialization ABI
+#elif HPL2_NEWTON_SERIALIZATION_CACHE_ABI != 231
+#error Vita writable map-cache ABI must be updated with the Newton dependency
+#endif
+#endif
 
 namespace hpl {
 
 #if defined(HPL2_VITA)
 	namespace {
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		struct cVitaMapCpuSample
+		{
+			cVitaMapCpuSample() : mlWallClock(0), mbValid(false)
+			{
+				memset(&mSystem, 0, sizeof(mSystem));
+				mSystem.size = sizeof(mSystem);
+			}
+
+			SceUInt64 mlWallClock;
+			SceKernelSystemInfo mSystem;
+			bool mbValid;
+		};
+
+		cVitaMapCpuSample CaptureVitaMapCpuSample()
+		{
+			cVitaMapCpuSample sample;
+			sample.mlWallClock = sceKernelGetSystemTimeWide();
+			sample.mbValid = sceKernelGetSystemInfo(&sample.mSystem) == 0;
+			return sample;
+		}
+
+		void LogVitaMapCpuDelta(const tWString& asFile,
+			const cVitaMapCpuSample& aStart)
+		{
+			const cVitaMapCpuSample end = CaptureVitaMapCpuSample();
+			if(!aStart.mbValid || !end.mbValid ||
+				end.mlWallClock <= aStart.mlWallClock)
+			{
+				Log("[vita-load-profile] CPU counters unavailable for '%s'.\n",
+					cString::To8Char(cString::GetFileNameW(asFile)).c_str());
+				return;
+			}
+			const SceUInt64 wall = end.mlWallClock - aStart.mlWallClock;
+			unsigned int busyPercent[4] = {0, 0, 0, 0};
+			unsigned int switches[4] = {0, 0, 0, 0};
+			for(unsigned int cpu = 0; cpu < 4; ++cpu)
+			{
+				const SceUInt64 idle = end.mSystem.cpuInfo[cpu].idleClock >=
+					aStart.mSystem.cpuInfo[cpu].idleClock
+					? end.mSystem.cpuInfo[cpu].idleClock -
+						aStart.mSystem.cpuInfo[cpu].idleClock : 0;
+				const SceUInt64 busy = idle < wall ? wall - idle : 0;
+				busyPercent[cpu] = static_cast<unsigned int>(
+					(busy * 100u + wall / 2u) / wall);
+				switches[cpu] = end.mSystem.cpuInfo[cpu].threadSwitchCount -
+					aStart.mSystem.cpuInfo[cpu].threadSwitchCount;
+			}
+			Log("[vita-load-profile] '%s': wall=%llu us active-mask=0x%08X "
+				"busy user0/user1/user2/system=%u/%u/%u/%u%% "
+				"switches=%u/%u/%u/%u.\n",
+				cString::To8Char(cString::GetFileNameW(asFile)).c_str(),
+				static_cast<unsigned long long>(wall),
+				static_cast<unsigned int>(end.mSystem.activeCpuMask),
+				busyPercent[0], busyPercent[1], busyPercent[2], busyPercent[3],
+				switches[0], switches[1], switches[2], switches[3]);
+		}
+#endif
+
+		class cVitaMapCacheStreamScratch
+		{
+		public:
+			cVitaMapCacheStreamScratch()
+				: mpInput(static_cast<unsigned char*>(
+					malloc(kVitaMapCacheStreamBlockSize))),
+				  mpOutput(static_cast<unsigned char*>(
+					malloc(kVitaMapCacheStreamBlockSize))),
+				  mbInflateInitialized(false)
+			{
+				memset(&mInflateStream, 0, sizeof(mInflateStream));
+			}
+
+			~cVitaMapCacheStreamScratch()
+			{
+				if(mbInflateInitialized) inflateEnd(&mInflateStream);
+				free(mpInput);
+				free(mpOutput);
+			}
+
+			bool IsValid() const
+			{
+				return mpInput != NULL && mpOutput != NULL;
+			}
+
+			z_stream* BeginInflate()
+			{
+				if(mbInflateInitialized)
+				{
+					if(inflateReset(&mInflateStream) != Z_OK)
+					{
+						inflateEnd(&mInflateStream);
+						mbInflateInitialized = false;
+						memset(&mInflateStream, 0, sizeof(mInflateStream));
+					}
+				}
+				if(!mbInflateInitialized)
+				{
+					if(inflateInit(&mInflateStream) != Z_OK) return NULL;
+					mbInflateInitialized = true;
+				}
+
+				// inflateReset deliberately retains zlib's allocated state. Clear the
+				// caller-owned cursors so a new cache chunk can never inherit input or
+				// output pointers from the preceding stream.
+				mInflateStream.next_in = Z_NULL;
+				mInflateStream.avail_in = 0;
+				mInflateStream.next_out = Z_NULL;
+				mInflateStream.avail_out = 0;
+				return &mInflateStream;
+			}
+
+			unsigned char* mpInput;
+			unsigned char* mpOutput;
+
+		private:
+			z_stream mInflateStream;
+			bool mbInflateInitialized;
+
+			cVitaMapCacheStreamScratch(
+				const cVitaMapCacheStreamScratch&);
+			cVitaMapCacheStreamScratch& operator=(
+				const cVitaMapCacheStreamScratch&);
+		};
+
+		bool VitaMapCacheHashFileWithScratch(const char* apPath,
+			uint64_t alExpectedSize, unsigned char* apScratch,
+			size_t alScratchSize, uint64_t& alHash)
+		{
+			alHash = 0;
+			if(apPath == NULL || apPath[0] == '\0' || apScratch == NULL ||
+				alScratchSize == 0)
+				return false;
+			FILE* pFile = fopen(apPath, "rb");
+			if(pFile == NULL) return false;
+			uint64_t hash = VitaMapCacheFnv1a64Begin();
+			uint64_t bytesRead = 0;
+			bool success = true;
+			for(;;)
+			{
+				const size_t amount = fread(apScratch, 1, alScratchSize, pFile);
+				if(amount != 0)
+				{
+					if(bytesRead > UINT64_MAX - static_cast<uint64_t>(amount))
+					{
+						success = false;
+						break;
+					}
+					hash = VitaMapCacheFnv1a64Update(hash, apScratch, amount);
+					bytesRead += static_cast<uint64_t>(amount);
+				}
+				if(amount != alScratchSize)
+				{
+					success = ferror(pFile) == 0;
+					break;
+				}
+			}
+			if(fclose(pFile) != 0) success = false;
+			if(!success || bytesRead != alExpectedSize) return false;
+			alHash = hash;
+			return true;
+		}
+
+		bool VitaMapCacheHashFile(const char* apPath, uint64_t alExpectedSize,
+			uint64_t& alHash)
+		{
+			cVitaMapCacheStreamScratch scratch;
+			if(!scratch.IsValid()) return false;
+			return VitaMapCacheHashFileWithScratch(apPath, alExpectedSize,
+				scratch.mpInput, kVitaMapCacheStreamBlockSize, alHash);
+		}
+
+		uint64_t VitaMapCacheHashU64(uint64_t alHash, uint64_t alValue)
+		{
+			unsigned char bytes[8];
+			VitaMapCacheWriteU64(bytes, alValue);
+			return VitaMapCacheFnv1a64Update(alHash, bytes, sizeof(bytes));
+		}
+
+		uint64_t VitaMapCacheHashString(uint64_t alHash,
+			const tString& asValue)
+		{
+			alHash = VitaMapCacheHashU64(alHash,
+				static_cast<uint64_t>(asValue.size()));
+			return VitaMapCacheFnv1a64Update(alHash, asValue.data(),
+				asValue.size());
+		}
+
+		bool VitaMapCacheReserveBuffer(cBinaryBuffer& aBuffer,
+			size_t alRequiredSize)
+		{
+			if(alRequiredSize == 0 ||
+				alRequiredSize > kVitaMapCacheMaximumChunkSize)
+				return false;
+			if(aBuffer.GetDataPointer() != NULL &&
+				aBuffer.GetReservedSize() >= alRequiredSize)
+				return true;
+
+			// cBinaryBuffer starts with a small best-effort allocation but does
+			// not expose whether that constructor allocation succeeded. Force an
+			// actual Reserve call if its pointer is NULL, even when its recorded
+			// capacity would otherwise appear sufficient.
+			size_t reserveSize = alRequiredSize;
+			if(reserveSize <= aBuffer.GetReservedSize())
+			{
+				if(aBuffer.GetReservedSize() >= kVitaMapCacheMaximumChunkSize)
+					return false;
+				reserveSize = aBuffer.GetReservedSize() + 1;
+			}
+			return aBuffer.Reserve(reserveSize) &&
+				aBuffer.GetDataPointer() != NULL &&
+				aBuffer.GetReservedSize() >= alRequiredSize;
+		}
+
+		bool VitaMapCacheBuildDependencyFingerprint(cFileSearcher* apSearcher,
+			const tStringVec& avStaticObjectFiles, uint64_t& alFingerprint)
+		{
+			alFingerprint = 0;
+			if(apSearcher == NULL ||
+				avStaticObjectFiles.size() > kVitaMapCacheMaximumObjectCount)
+				return false;
+			cVitaMapCacheStreamScratch scratch;
+			if(!scratch.IsValid()) return false;
+			uint64_t hash = VitaMapCacheHashU64(VitaMapCacheFnv1a64Begin(),
+				static_cast<uint64_t>(avStaticObjectFiles.size()));
+			for(size_t index = 0; index < avStaticObjectFiles.size(); ++index)
+			{
+				const tString reference = cString::ReplaceCharTo(
+					avStaticObjectFiles[index], "\\", "/");
+				hash = VitaMapCacheHashString(hash, reference);
+				const tWString resolved = apSearcher->GetFilePath(reference);
+				if(resolved.empty())
+					return false;
+
+				const tWString fullPath = cPlatform::GetFullFilePath(resolved);
+				const tString path = cString::ReplaceCharTo(
+					cString::To8Char(fullPath.empty() ? resolved : fullPath),
+					"\\", "/");
+				hash = VitaMapCacheHashU64(hash, 1);
+				hash = VitaMapCacheHashString(hash, path);
+				struct stat info;
+				if(stat(path.c_str(), &info) != 0 || info.st_size < 0 ||
+					info.st_mtime < 0)
+					return false;
+				const uint64_t fileSize = static_cast<uint64_t>(info.st_size);
+				uint64_t contentHash = 0;
+				if(!VitaMapCacheHashFileWithScratch(path.c_str(), fileSize,
+					scratch.mpInput, kVitaMapCacheStreamBlockSize, contentHash))
+					return false;
+				struct stat after;
+				if(stat(path.c_str(), &after) != 0 ||
+					after.st_size != info.st_size ||
+					after.st_mtime != info.st_mtime)
+					return false;
+				hash = VitaMapCacheHashU64(hash, fileSize);
+				hash = VitaMapCacheHashU64(hash,
+					static_cast<uint64_t>(after.st_mtime));
+				hash = VitaMapCacheHashU64(hash, contentHash);
+			}
+			alFingerprint = hash;
+			return alFingerprint != 0;
+		}
+
+		bool VitaMapCacheGetSourceIdentity(const tWString& asFile,
+			uint64_t alDependencyHash,
+			cVitaMapCacheSourceIdentity& aIdentity)
+		{
+			const tWString fullPath = cPlatform::GetFullFilePath(asFile);
+			const tString path = cString::To8Char(
+				fullPath.empty() ? asFile : fullPath);
+			struct stat before;
+			if(path.empty() || alDependencyHash == 0 ||
+				stat(path.c_str(), &before) != 0 || before.st_size < 0 ||
+				before.st_mtime < 0)
+				return false;
+			uint64_t contentHash = 0;
+			if(!VitaMapCacheHashFile(path.c_str(),
+				static_cast<uint64_t>(before.st_size), contentHash))
+				return false;
+			struct stat after;
+			if(stat(path.c_str(), &after) != 0 ||
+				after.st_size != before.st_size ||
+				after.st_mtime != before.st_mtime)
+				return false;
+			aIdentity = VitaMapCacheMakeSourceIdentity(path.c_str(),
+				static_cast<uint64_t>(after.st_size),
+				static_cast<uint64_t>(after.st_mtime), contentHash,
+				alDependencyHash);
+			return aIdentity.mlPathHash != 0;
+		}
+
+		bool VitaMapCacheQueryAvailableBytes(uint64_t& alAvailableBytes)
+		{
+			SceIoDevInfo info;
+			memset(&info, 0, sizeof(info));
+			if(sceIoDevctl("ux0:", 0x3001, NULL, 0, &info,
+				static_cast<int>(sizeof(info))) < 0 || info.free_size < 0)
+				return false;
+			alAvailableBytes = static_cast<uint64_t>(info.free_size);
+			return true;
+		}
+
+		static uint64_t gvVitaMapCacheFailedWrites[32] = { 0 };
+		static size_t glVitaMapCacheFailedWriteCount = 0;
+		static size_t glVitaMapCacheFailedWriteCursor = 0;
+
+		uint64_t VitaMapCacheWriteAttemptKey(
+			const cVitaMapCacheSourceIdentity& aSource, uint32_t alFlags)
+		{
+			uint64_t key = VitaMapCacheVariantKey(aSource.mlPathHash, alFlags);
+			key = VitaMapCacheHashU64(key, aSource.mlContentHash);
+			return VitaMapCacheHashU64(key, aSource.mlDependencyHash);
+		}
+
+		bool VitaMapCacheWritePreviouslyFailed(uint64_t alKey)
+		{
+			for(size_t index = 0; index < glVitaMapCacheFailedWriteCount;
+				++index)
+			{
+				if(gvVitaMapCacheFailedWrites[index] == alKey) return true;
+			}
+			return false;
+		}
+
+		void VitaMapCacheRememberWriteFailure(uint64_t alKey)
+		{
+			if(alKey == 0 || VitaMapCacheWritePreviouslyFailed(alKey)) return;
+			if(glVitaMapCacheFailedWriteCount <
+				sizeof(gvVitaMapCacheFailedWrites) /
+					sizeof(gvVitaMapCacheFailedWrites[0]))
+			{
+				gvVitaMapCacheFailedWrites[glVitaMapCacheFailedWriteCount++] =
+					alKey;
+				return;
+			}
+			gvVitaMapCacheFailedWrites[glVitaMapCacheFailedWriteCursor] = alKey;
+			glVitaMapCacheFailedWriteCursor =
+				(glVitaMapCacheFailedWriteCursor + 1) %
+				(sizeof(gvVitaMapCacheFailedWrites) /
+					sizeof(gvVitaMapCacheFailedWrites[0]));
+		}
+
+		bool VitaMapCacheEnsureDirectories()
+		{
+			const tWString cacheRoot = _W("ux0:data/Amnesia/cache/");
+			const tWString mapRoot =
+				_W("ux0:data/Amnesia/cache/maps-v1/");
+			if(!cPlatform::FolderExists(cacheRoot) &&
+				!cPlatform::CreateFolder(cacheRoot))
+				return false;
+			return cPlatform::FolderExists(mapRoot) ||
+				cPlatform::CreateFolder(mapRoot);
+		}
+
+		bool VitaMapCacheFlushFile(FILE* apFile)
+		{
+			if(apFile == NULL || fflush(apFile) != 0) return false;
+			return fsync(fileno(apFile)) == 0;
+		}
+
+		bool VitaMapCacheWriteBytes(FILE* apFile, const void* apData,
+			size_t alSize)
+		{
+			return apFile != NULL && apData != NULL && alSize > 0 &&
+				fwrite(apData, 1, alSize, apFile) == alSize;
+		}
+
+		bool VitaMapCacheReadBytes(FILE* apFile, void* apData, size_t alSize)
+		{
+			return apFile != NULL && apData != NULL && alSize > 0 &&
+				fread(apData, 1, alSize, apFile) == alSize;
+		}
+
+		bool VitaMapCacheWriteChunk(FILE* apFile,
+			eVitaMapCacheChunkType aType, uint32_t alOrdinal,
+			cBinaryBuffer& aBuffer, cVitaMapCacheStreamScratch& aScratch)
+		{
+			if(!aScratch.IsValid() || aBuffer.GetSize() == 0 ||
+				aBuffer.GetSize() > kVitaMapCacheMaximumChunkSize)
+				return false;
+			const long headerOffset = ftell(apFile);
+			unsigned char emptyHeader[kVitaMapCacheChunkHeaderSize];
+			memset(emptyHeader, 0, sizeof(emptyHeader));
+			if(headerOffset < 0 ||
+				!VitaMapCacheFileGrowthFits(
+					static_cast<uint64_t>(headerOffset), sizeof(emptyHeader)) ||
+				!VitaMapCacheWriteBytes(apFile, emptyHeader,
+				sizeof(emptyHeader)))
+				return false;
+
+			z_stream stream;
+			memset(&stream, 0, sizeof(stream));
+			if(deflateInit(&stream, Z_BEST_SPEED) != Z_OK) return false;
+			stream.next_in = reinterpret_cast<Bytef*>(
+				aBuffer.GetDataPointer());
+			stream.avail_in = static_cast<uInt>(aBuffer.GetSize());
+			uint32_t storedSize = 0;
+			uint64_t storedHash = VitaMapCacheFnv1a64Begin();
+			bool success = true;
+			int result = Z_OK;
+			do
+			{
+				stream.next_out = aScratch.mpOutput;
+				stream.avail_out =
+					static_cast<uInt>(kVitaMapCacheStreamBlockSize);
+				result = deflate(&stream, Z_FINISH);
+				if(result != Z_OK && result != Z_STREAM_END)
+				{
+					success = false;
+					break;
+				}
+				const size_t produced = kVitaMapCacheStreamBlockSize -
+					stream.avail_out;
+				if(produced > kVitaMapCacheMaximumChunkSize - storedSize ||
+					!VitaMapCacheFileGrowthFits(
+						static_cast<uint64_t>(headerOffset) +
+							kVitaMapCacheChunkHeaderSize + storedSize,
+						produced) ||
+					(produced != 0 && !VitaMapCacheWriteBytes(apFile,
+						aScratch.mpOutput,
+						produced)))
+				{
+					success = false;
+					break;
+				}
+				storedHash = VitaMapCacheFnv1a64Update(storedHash,
+					aScratch.mpOutput,
+					produced);
+				storedSize += static_cast<uint32_t>(produced);
+			}
+			while(result != Z_STREAM_END);
+			deflateEnd(&stream);
+			if(!success || storedSize == 0) return false;
+
+			const long endOffset = ftell(apFile);
+			cVitaMapCacheChunkHeader chunk;
+			chunk.mType = aType;
+			chunk.mlOrdinal = alOrdinal;
+			chunk.mlUncompressedSize =
+				static_cast<uint32_t>(aBuffer.GetSize());
+			chunk.mlStoredSize = storedSize;
+			chunk.mlPayloadHash = storedHash;
+			unsigned char bytes[kVitaMapCacheChunkHeaderSize];
+			if(endOffset < 0 ||
+				!VitaMapCacheEncodeChunkHeader(chunk, bytes, sizeof(bytes)) ||
+				fseek(apFile, headerOffset, SEEK_SET) != 0 ||
+				!VitaMapCacheWriteBytes(apFile, bytes, sizeof(bytes)) ||
+				fseek(apFile, endOffset, SEEK_SET) != 0)
+				return false;
+			return true;
+		}
+
+		bool VitaMapCacheReadChunk(FILE* apFile,
+			eVitaMapCacheChunkType aExpectedType, uint32_t alExpectedOrdinal,
+			cBinaryBuffer* apBuffer, cVitaMapCacheStreamScratch& aScratch)
+		{
+			if(!aScratch.IsValid()) return false;
+			unsigned char headerBytes[kVitaMapCacheChunkHeaderSize];
+			if(!VitaMapCacheReadBytes(apFile, headerBytes,
+				sizeof(headerBytes)))
+				return false;
+			cVitaMapCacheChunkHeader chunk;
+			if(VitaMapCacheDecodeChunkHeader(headerBytes, sizeof(headerBytes),
+				chunk) != eVitaMapCacheValidation_Valid ||
+				chunk.mType != aExpectedType ||
+				chunk.mlOrdinal != alExpectedOrdinal)
+				return false;
+			if(apBuffer != NULL)
+			{
+				apBuffer->Clear();
+				// cBinaryBuffer's append path treats allocation failure as fatal.
+				// Reserve the validated chunk up front and fail back to source map
+				// loading instead of letting a damaged/oversized cache crash Vita.
+				if(!VitaMapCacheReserveBuffer(*apBuffer,
+					chunk.mlUncompressedSize))
+					return false;
+			}
+
+			z_stream* pStream = aScratch.BeginInflate();
+			if(pStream == NULL) return false;
+			uint32_t remaining = chunk.mlStoredSize;
+			uint32_t uncompressedSize = 0;
+			uint64_t storedHash = VitaMapCacheFnv1a64Begin();
+			bool success = true;
+			bool ended = false;
+			while(!ended)
+			{
+				if(pStream->avail_in == 0 && remaining != 0)
+				{
+					const size_t amount = std::min<size_t>(remaining,
+						kVitaMapCacheStreamBlockSize);
+					if(!VitaMapCacheReadBytes(apFile, aScratch.mpInput, amount))
+					{
+						success = false;
+						break;
+					}
+					storedHash = VitaMapCacheFnv1a64Update(storedHash,
+						aScratch.mpInput, amount);
+					remaining -= static_cast<uint32_t>(amount);
+					pStream->next_in = aScratch.mpInput;
+					pStream->avail_in = static_cast<uInt>(amount);
+				}
+
+				pStream->next_out = aScratch.mpOutput;
+				pStream->avail_out =
+					static_cast<uInt>(kVitaMapCacheStreamBlockSize);
+				const int result = inflate(pStream, Z_NO_FLUSH);
+				if(result != Z_OK && result != Z_STREAM_END)
+				{
+					success = false;
+					break;
+				}
+				const size_t produced = kVitaMapCacheStreamBlockSize -
+					pStream->avail_out;
+				if(produced > chunk.mlUncompressedSize - uncompressedSize)
+				{
+					success = false;
+					break;
+				}
+				if(apBuffer != NULL && produced != 0)
+					apBuffer->AddCharArray(
+						reinterpret_cast<const char*>(aScratch.mpOutput),
+						produced);
+				uncompressedSize += static_cast<uint32_t>(produced);
+				if(result == Z_STREAM_END)
+				{
+					ended = true;
+					if(pStream->avail_in != 0 || remaining != 0) success = false;
+				}
+				else if(produced == 0 && pStream->avail_in == 0 && remaining == 0)
+				{
+					success = false;
+					break;
+				}
+			}
+			if(!success || !ended ||
+				uncompressedSize != chunk.mlUncompressedSize ||
+				storedHash != chunk.mlPayloadHash)
+			{
+				if(apBuffer != NULL) apBuffer->Clear();
+				return false;
+			}
+			return apBuffer == NULL || apBuffer->SetPos(0);
+		}
+
+		bool VitaMapCachePreflightChunk(FILE* apFile,
+			eVitaMapCacheChunkType aExpectedType, uint32_t alExpectedOrdinal,
+			cVitaMapCacheStreamScratch& aScratch,
+			uint32_t& alUncompressedSize)
+		{
+			alUncompressedSize = 0;
+			if(!aScratch.IsValid()) return false;
+			unsigned char headerBytes[kVitaMapCacheChunkHeaderSize];
+			if(!VitaMapCacheReadBytes(apFile, headerBytes,
+				sizeof(headerBytes)))
+				return false;
+			cVitaMapCacheChunkHeader chunk;
+			if(VitaMapCacheDecodeChunkHeader(headerBytes, sizeof(headerBytes),
+				chunk) != eVitaMapCacheValidation_Valid ||
+				chunk.mType != aExpectedType ||
+				chunk.mlOrdinal != alExpectedOrdinal)
+				return false;
+
+			uint32_t remaining = chunk.mlStoredSize;
+			uint64_t storedHash = VitaMapCacheFnv1a64Begin();
+			while(remaining != 0)
+			{
+				const size_t amount = std::min<size_t>(remaining,
+					kVitaMapCacheStreamBlockSize);
+				if(!VitaMapCacheReadBytes(apFile, aScratch.mpInput, amount))
+					return false;
+				storedHash = VitaMapCacheFnv1a64Update(storedHash,
+					aScratch.mpInput, amount);
+				remaining -= static_cast<uint32_t>(amount);
+			}
+			if(storedHash != chunk.mlPayloadHash) return false;
+			alUncompressedSize = chunk.mlUncompressedSize;
+			return true;
+		}
+
+		bool VitaMapCacheExpectedChunk(const cVitaMapCacheHeader& aHeader,
+			uint32_t alIndex, eVitaMapCacheChunkType& aType,
+			uint32_t& alOrdinal)
+		{
+			if(alIndex < aHeader.mlMeshBodyCount)
+			{
+				aType = eVitaMapCacheChunkType_MeshBody;
+				alOrdinal = alIndex;
+				return true;
+			}
+			alIndex -= aHeader.mlMeshBodyCount;
+			if(alIndex < aHeader.mlShapeBodyCount)
+			{
+				aType = eVitaMapCacheChunkType_ShapeBody;
+				alOrdinal = alIndex;
+				return true;
+			}
+			alIndex -= aHeader.mlShapeBodyCount;
+			if(alIndex < aHeader.mlStaticMeshCount)
+			{
+				aType = eVitaMapCacheChunkType_StaticMesh;
+				alOrdinal = alIndex;
+				return true;
+			}
+			return false;
+		}
+
+		class cVitaMapCachePayloadReader
+		{
+		public:
+			explicit cVitaMapCachePayloadReader(cBinaryBuffer& aBuffer)
+				: mpData(reinterpret_cast<const unsigned char*>(
+					aBuffer.GetDataPointer())), mlSize(aBuffer.GetSize()), mlPos(0)
+			{
+			}
+
+			bool ReadU32(uint32_t& alValue)
+			{
+				const unsigned char* pBytes = NULL;
+				if(!ReadBytes(4, pBytes)) return false;
+				alValue = VitaMapCacheReadU32(pBytes);
+				return true;
+			}
+
+			bool ReadFloat(float& afValue)
+			{
+				uint32_t bits = 0;
+				if(!ReadU32(bits)) return false;
+				memcpy(&afValue, &bits, sizeof(afValue));
+				return true;
+			}
+
+			bool ReadMatrix(cMatrixf& aMatrix)
+			{
+				for(size_t i = 0; i < 16; ++i)
+					if(!ReadFloat(aMatrix.v[i])) return false;
+				return true;
+			}
+
+			bool ReadVector3(cVector3f& aVector)
+			{
+				return ReadFloat(aVector.x) && ReadFloat(aVector.y) &&
+					ReadFloat(aVector.z);
+			}
+
+			bool ReadString(tString& asValue)
+			{
+				uint32_t length = 0;
+				const unsigned char* pBytes = NULL;
+				if(!ReadU32(length) ||
+					length > kVitaMapCacheMaximumStringSize ||
+					!ReadBytes(length, pBytes))
+					return false;
+				if(length != 0 && memchr(pBytes, '\0', length) != NULL)
+					return false;
+				asValue.assign(reinterpret_cast<const char*>(pBytes), length);
+				return true;
+			}
+
+			bool ReadBytes(size_t alSize, const unsigned char*& apBytes)
+			{
+				if(alSize > mlSize - mlPos) return false;
+				apBytes = mpData + mlPos;
+				mlPos += alSize;
+				return true;
+			}
+
+			size_t GetPos() const { return mlPos; }
+			size_t GetRemaining() const { return mlSize - mlPos; }
+			bool IsAtEnd() const { return mlPos == mlSize; }
+
+		private:
+			const unsigned char* mpData;
+			size_t mlSize;
+			size_t mlPos;
+		};
+
+		bool VitaMapCacheColliderTypeSupported(uint32_t alType)
+		{
+			return alType == eCollideShapeType_Box ||
+				alType == eCollideShapeType_Sphere ||
+				alType == eCollideShapeType_Cylinder ||
+				alType == eCollideShapeType_Capsule;
+		}
+
+		bool VitaMapCacheValidateMeshBodyPayload(cBinaryBuffer& aBuffer)
+		{
+			cVitaMapCachePayloadReader reader(aBuffer);
+			tString name;
+			tString material;
+			uint32_t flags = 0;
+			uint32_t blobSize = 0;
+			const unsigned char* pBlob = NULL;
+			return reader.ReadString(name) && !name.empty() &&
+				reader.ReadString(material) && reader.ReadU32(flags) &&
+				(flags & ~3u) == 0 && reader.ReadU32(blobSize) &&
+				blobSize > sizeof(float) * 6 &&
+				reader.ReadBytes(blobSize, pBlob) && reader.IsAtEnd();
+		}
+
+		bool VitaMapCacheValidateShapeBodyPayload(cBinaryBuffer& aBuffer)
+		{
+			cVitaMapCachePayloadReader reader(aBuffer);
+			tString material;
+			cMatrixf transform;
+			uint32_t flags = 0;
+			uint32_t colliderCount = 0;
+			if(!reader.ReadString(material) || !reader.ReadMatrix(transform) ||
+				!reader.ReadU32(flags) || (flags & ~3u) != 0 ||
+				!reader.ReadU32(colliderCount) || colliderCount == 0 ||
+				colliderCount > kVitaMapCacheMaximumColliderCount)
+				return false;
+			for(uint32_t i = 0; i < colliderCount; ++i)
+			{
+				uint32_t type = 0;
+				cVector3f size;
+				cMatrixf offset;
+				if(!reader.ReadU32(type) ||
+					!VitaMapCacheColliderTypeSupported(type) ||
+					!reader.ReadVector3(size) || !reader.ReadMatrix(offset))
+					return false;
+			}
+			return reader.IsAtEnd();
+		}
+
+		bool VitaMapCacheValidateStaticMeshPayload(cBinaryBuffer& aBuffer)
+		{
+			cVitaMapCachePayloadReader reader(aBuffer);
+			tString name;
+			tString material;
+			uint32_t flags = 0;
+			uint32_t vertexCount = 0;
+			uint32_t indexCount = 0;
+			uint32_t vertexBytes = 0;
+			uint32_t indexBytes = 0;
+			const unsigned char* pVertices = NULL;
+			const unsigned char* pIndices = NULL;
+			if(!reader.ReadString(name) || name.empty() ||
+				!reader.ReadString(material) || !reader.ReadU32(flags) ||
+				(flags & ~1u) != 0 || !reader.ReadU32(vertexCount) ||
+				!reader.ReadU32(indexCount) ||
+				!VitaGxmTryStaticMeshLayout(vertexCount, indexCount,
+					kVitaGxmForwardVertexStride, vertexBytes, indexBytes) ||
+				!reader.ReadBytes(vertexBytes, pVertices) ||
+				!reader.ReadBytes(indexBytes, pIndices) || !reader.IsAtEnd())
+				return false;
+			return VitaMapCachePackedStaticMeshStreamsAreValid(pVertices,
+				vertexBytes, vertexCount, kVitaGxmForwardVertexStride, pIndices,
+				indexBytes, indexCount);
+		}
+
+		bool VitaMapCacheValidatePayload(eVitaMapCacheChunkType aType,
+			cBinaryBuffer& aBuffer)
+		{
+			switch(aType)
+			{
+			case eVitaMapCacheChunkType_MeshBody:
+				return VitaMapCacheValidateMeshBodyPayload(aBuffer);
+			case eVitaMapCacheChunkType_ShapeBody:
+				return VitaMapCacheValidateShapeBodyPayload(aBuffer);
+			case eVitaMapCacheChunkType_StaticMesh:
+				return VitaMapCacheValidateStaticMeshPayload(aBuffer);
+			default:
+				return false;
+			}
+		}
+
+		uint32_t VitaMapCacheLoadFlags(tWorldLoadFlag aFlags)
+		{
+			uint32_t flags = 0;
+			if((aFlags & eWorldLoadFlag_FastPhysicsLoad) != 0)
+				flags |= kVitaMapCacheFlagFastPhysics;
+			if((aFlags & eWorldLoadFlag_FastStaticLoad) != 0)
+				flags |= kVitaMapCacheFlagFastStatic;
+			return flags;
+		}
+
+		bool VitaMapCacheValidateFile(const char* apPath,
+			const cVitaMapCacheSourceIdentity& aSource, uint32_t alExpectedFlags,
+			cVitaMapCacheHeader& aHeader,
+			eVitaMapCacheValidation& aValidation, bool abPreflightPayload)
+		{
+			aValidation = eVitaMapCacheValidation_InvalidArgument;
+			if(apPath == NULL) return false;
+			struct stat fileInfo;
+			if(stat(apPath, &fileInfo) != 0 || !S_ISREG(fileInfo.st_mode) ||
+				fileInfo.st_size < static_cast<off_t>(kVitaMapCacheHeaderSize) ||
+				static_cast<uint64_t>(fileInfo.st_size) >
+					kVitaMapCacheMaximumFileSize)
+				return false;
+			FILE* pFile = fopen(apPath, "rb");
+			if(pFile == NULL) return false;
+			unsigned char headerBytes[kVitaMapCacheHeaderSize];
+			bool valid = VitaMapCacheReadBytes(pFile, headerBytes,
+				sizeof(headerBytes));
+			if(valid)
+			{
+				aValidation = VitaMapCacheDecodeHeader(headerBytes,
+					sizeof(headerBytes), aSource, aHeader);
+				valid = aValidation == eVitaMapCacheValidation_Valid &&
+					aHeader.mlFlags == alExpectedFlags;
+				if(!valid && aValidation == eVitaMapCacheValidation_Valid)
+					aValidation = eVitaMapCacheValidation_InvalidHeader;
+			}
+			cVitaMapCacheStreamScratch scratch;
+			if(valid && abPreflightPayload && !scratch.IsValid())
+			{
+				valid = false;
+				aValidation = eVitaMapCacheValidation_InvalidArgument;
+			}
+			uint64_t decodedSize = 0;
+			for(uint32_t index = 0; valid && abPreflightPayload &&
+				index < aHeader.mlChunkCount;
+				++index)
+			{
+				eVitaMapCacheChunkType type;
+				uint32_t ordinal = 0;
+				uint32_t chunkDecodedSize = 0;
+				valid = VitaMapCacheExpectedChunk(aHeader, index, type, ordinal) &&
+					VitaMapCachePreflightChunk(pFile, type, ordinal, scratch,
+						chunkDecodedSize) &&
+					VitaMapCacheDecodedGrowthFits(decodedSize, chunkDecodedSize);
+				if(valid) decodedSize += chunkDecodedSize;
+				if(!valid) aValidation = eVitaMapCacheValidation_InvalidChunk;
+			}
+			if(valid && abPreflightPayload)
+			{
+				const int trailing = fgetc(pFile);
+				valid = trailing == EOF && ferror(pFile) == 0;
+				if(!valid) aValidation = eVitaMapCacheValidation_InvalidChunk;
+			}
+			fclose(pFile);
+			return valid;
+		}
+
+		bool VitaMapCacheAddString(cBinaryBuffer& aBuffer,
+			const tString& asValue)
+		{
+			if(asValue.size() > kVitaMapCacheMaximumStringSize ||
+				aBuffer.GetPos() > kVitaMapCacheMaximumChunkSize - 4u ||
+				asValue.size() > kVitaMapCacheMaximumChunkSize -
+					aBuffer.GetPos() - 4u ||
+				!VitaMapCacheReserveBuffer(aBuffer,
+					aBuffer.GetPos() + 4u + asValue.size()))
+				return false;
+			aBuffer.AddInt32(static_cast<int>(asValue.size()));
+			if(!asValue.empty())
+				aBuffer.AddCharArray(asValue.data(), asValue.size());
+			return true;
+		}
+
+		bool VitaMapCachePromote(const char* apTemporary,
+			const char* apDestination)
+		{
+			if(apTemporary == NULL || apDestination == NULL) return false;
+			const tString backup = tString(apDestination) + ".bak";
+			const bool hadDestination =
+				cPlatform::FileExists(cString::To16Char(apDestination));
+			if(cPlatform::FileExists(cString::To16Char(backup)))
+				cPlatform::RemoveFile(cString::To16Char(backup));
+			if(hadDestination && rename(apDestination, backup.c_str()) != 0)
+				return false;
+			if(rename(apTemporary, apDestination) != 0)
+			{
+				if(hadDestination) (void)rename(backup.c_str(), apDestination);
+				return false;
+			}
+			if(hadDestination)
+				cPlatform::RemoveFile(cString::To16Char(backup));
+			return true;
+		}
+
 		bool VitaMapStaticSubMeshCanShareBatch(cSubMesh *apSubMesh,
 			cMaterial *apMaterial)
 		{
@@ -135,6 +1032,9 @@ namespace hpl {
 
 		mpCurrentWorld = NULL;
 		mpCurrentPhysicsWorld = NULL; 
+#if defined(HPL2_VITA)
+		mlVitaLightingBatchOrder = 0;
+#endif
 
 		///////////////////////////////////
 		// Generate some tables used by map loading
@@ -187,6 +1087,17 @@ namespace hpl {
 	cWorld* cWorldLoaderHplMap::LoadWorld(const tWString& asFile,tWorldLoadFlag aFlags)
 	{
 		unsigned long lLoadStartTime = cPlatform::GetApplicationTime();
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const cVitaMapCpuSample vitaCpuStart = CaptureVitaMapCpuSample();
+		const SceUID vitaLoadThread = sceKernelGetThreadId();
+		Log("[vita-load-profile] Begin '%s': thread=0x%08X cpu=%d "
+			"affinity=0x%08X stack-free=%d bytes.\n",
+			cString::To8Char(cString::GetFileNameW(asFile)).c_str(),
+			static_cast<unsigned int>(vitaLoadThread), sceKernelGetCpuId(),
+			static_cast<unsigned int>(
+				sceKernelGetThreadCpuAffinityMask(vitaLoadThread)),
+			sceKernelGetThreadStackFreeSize(vitaLoadThread));
+#endif
 		mlCurrentFlags = aFlags;
 		bool bLoadedFromNormalFile=false;
 
@@ -264,6 +1175,9 @@ namespace hpl {
 		mbLoadedCache= false;
 		mlstStaticMeshBodies.clear();
 		mlstStaticMeshEntities.clear();
+#if defined(HPL2_VITA)
+		mlstVitaCacheCreatedBodies.clear();
+#endif
 		mlStaticMeshBodiesCreated = 0;
 		mlStaticMeshEntitiesCreated =0;
 
@@ -310,16 +1224,34 @@ namespace hpl {
 		mpCurrentPhysicsWorld->SetWorldSize(-300,300);
 		mpCurrentPhysicsWorld->SetMaxTimeStep(1.0f / 60.0f);
 
-		mpCurrentWorld->SetPhysicsWorld(mpCurrentPhysicsWorld);
-		
-		////////////////////////////////////
-		// Try loading cache
-		LoadCacheFile(asFile);
+			mpCurrentWorld->SetPhysicsWorld(mpCurrentPhysicsWorld);
 
+			////////////////////////////////////
+			// Read map data needed by the Vita cache identity. The dependency
+			// fingerprint covers the exact static-object files that feed the cached
+			// combined geometry and Newton shapes.
+			cXmlElement* pXmlMapData =
+				(cXmlElement*) pDoc->GetFirstElement("MapData");
+			cXmlElement* pXmlContents = pXmlMapData != NULL
+				? pXmlMapData->GetFirstElement("MapContents") : NULL;
+#if defined(HPL2_VITA)
+			if(pXmlContents == NULL)
+			{
+				hplDelete(pDoc);
+				return NULL;
+			}
+			LoadFileIndicies(pXmlContents);
+			if(!PrepareVitaCacheSourceIdentity(asFile))
+			{
+				Warning("[vita-map-cache] Could not fingerprint '%s'; using source "
+					"loading without a writable cache.\n",
+					cString::To8Char(asFile).c_str());
+			}
+#endif
 
-		////////////////////////////////////
-		// Read map data (name for now)
-		cXmlElement* pXmlMapData = (cXmlElement*) pDoc->GetFirstElement("MapData");
+			////////////////////////////////////
+			// Try loading cache
+			LoadCacheFile(asFile);
 
 		////////////////////////////////////
 		// Load fog
@@ -345,16 +1277,17 @@ namespace hpl {
 
 		//////////////////////////////////////////////
 		// Load map contents
-		cXmlElement* pXmlContents = pXmlMapData->GetFirstElement("MapContents");
-		if(pXmlContents==NULL)
+			if(pXmlContents==NULL)
 		{
 			hplDelete(pDoc);
 			return NULL;
 		}
 
-		///////////////////////////////////
-		// Load File Indices
-		LoadFileIndicies(pXmlContents);
+			///////////////////////////////////
+			// Load File Indices
+#if !defined(HPL2_VITA)
+			LoadFileIndicies(pXmlContents);
+#endif
 
 		///////////////////////////////////
 		// Load Static objects
@@ -410,6 +1343,9 @@ namespace hpl {
 		if(gbLogTiming) Log("  Bodies created: %d\n", mlStaticMeshBodiesCreated);
 	
 		if(gbLogTiming) Log(" -------- Loading complete ---------\n");
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		LogVitaMapCpuDelta(asFile, vitaCpuStart);
+#endif
 
 		return mpCurrentWorld;
 	}
@@ -479,10 +1415,664 @@ namespace hpl {
 	
 	//-----------------------------------------------------------------------
 
+#if defined(HPL2_VITA)
+	bool cWorldLoaderHplMap::PrepareVitaCacheSourceIdentity(
+		const tWString& asFile)
+	{
+		mVitaCurrentCacheSource = cVitaMapCacheSourceIdentity();
+		uint64_t dependencyHash = 0;
+		if(!VitaMapCacheBuildDependencyFingerprint(
+			mpResources->GetFileSearcher(), mvFileIndices_StaticObjects,
+			dependencyHash))
+			return false;
+		return VitaMapCacheGetSourceIdentity(asFile, dependencyHash,
+			mVitaCurrentCacheSource);
+	}
+
+	void cWorldLoaderHplMap::DiscardVitaCacheLoad()
+	{
+		for(tMeshEntityListIt it = mlstStaticMeshEntities.begin();
+			it != mlstStaticMeshEntities.end(); ++it)
+		{
+			if(*it != NULL) mpCurrentWorld->DestroyMeshEntity(*it);
+		}
+		mlstStaticMeshEntities.clear();
+		for(tPhysicsBodyListIt it = mlstVitaCacheCreatedBodies.begin();
+			it != mlstVitaCacheCreatedBodies.end(); ++it)
+		{
+			if(*it != NULL) mpCurrentPhysicsWorld->DestroyBody(*it);
+		}
+		mlstVitaCacheCreatedBodies.clear();
+		mlstStaticMeshBodies.clear();
+		mlStaticMeshBodiesCreated = 0;
+		mlStaticMeshEntitiesCreated = 0;
+		mbLoadedCache = false;
+	}
+
+	bool cWorldLoaderHplMap::LoadVitaMeshBodyCacheChunk(
+		cBinaryBuffer& aBuffer)
+	{
+		if(!VitaMapCacheValidateMeshBodyPayload(aBuffer)) return false;
+		cVitaMapCachePayloadReader reader(aBuffer);
+		tString name;
+		tString material;
+		uint32_t flags = 0;
+		uint32_t blobSize = 0;
+		const unsigned char* pBlob = NULL;
+		if(!reader.ReadString(name) || !reader.ReadString(material) ||
+			!reader.ReadU32(flags) || !reader.ReadU32(blobSize))
+			return false;
+		const size_t blobOffset = reader.GetPos();
+		if(!reader.ReadBytes(blobSize, pBlob) || !reader.IsAtEnd() ||
+			!aBuffer.SetPos(blobOffset))
+			return false;
+		(void)pBlob;
+
+		iCollideShape* pShape =
+			mpCurrentPhysicsWorld->LoadMeshShapeFromBuffer(&aBuffer);
+		if(pShape == NULL || !aBuffer.IsEOF())
+		{
+			if(pShape != NULL) mpCurrentPhysicsWorld->DestroyShape(pShape);
+			return false;
+		}
+		iPhysicsBody* pBody = mpCurrentPhysicsWorld->CreateBody(name, pShape);
+		if(pBody == NULL)
+		{
+			mpCurrentPhysicsWorld->DestroyShape(pShape);
+			return false;
+		}
+		pBody->SetMaterial(
+			mpCurrentPhysicsWorld->GetMaterialFromName(material));
+		pBody->SetBlocksLight((flags & 1u) != 0);
+		pBody->SetCollide((flags & 2u) == 0);
+		mlstStaticMeshBodies.push_back(pBody);
+		mlstVitaCacheCreatedBodies.push_back(pBody);
+		return true;
+	}
+
+	bool cWorldLoaderHplMap::LoadVitaShapeBodyCacheChunk(
+		cBinaryBuffer& aBuffer)
+	{
+		if(!VitaMapCacheValidateShapeBodyPayload(aBuffer)) return false;
+		cVitaMapCachePayloadReader reader(aBuffer);
+		cHplMapShapeBody shapeBody;
+		uint32_t flags = 0;
+		uint32_t colliderCount = 0;
+		if(!reader.ReadString(shapeBody.msMaterial) ||
+			!reader.ReadMatrix(shapeBody.m_mtxTransform) ||
+			!reader.ReadU32(flags) || !reader.ReadU32(colliderCount))
+			return false;
+		shapeBody.mbCharCollider = (flags & 1u) != 0;
+		shapeBody.mbBlocksLight = (flags & 2u) != 0;
+		shapeBody.mvColliders.reserve(colliderCount);
+		for(uint32_t i = 0; i < colliderCount; ++i)
+		{
+			uint32_t type = 0;
+			cHplMapShape* pShape = hplNew(cHplMapShape, ());
+			if(!reader.ReadU32(type) || !reader.ReadVector3(pShape->mvSize) ||
+				!reader.ReadMatrix(pShape->m_mtxOffset))
+			{
+				hplDelete(pShape);
+				return false;
+			}
+			pShape->mType = static_cast<eCollideShapeType>(type);
+			shapeBody.mvColliders.push_back(pShape);
+		}
+		if(!reader.IsAtEnd()) return false;
+		iPhysicsBody* pBody = CreateShapeBody(&shapeBody);
+		if(pBody == NULL) return false;
+		mlstVitaCacheCreatedBodies.push_back(pBody);
+		return true;
+	}
+
+	bool cWorldLoaderHplMap::LoadVitaStaticMeshCacheChunk(
+		cBinaryBuffer& aBuffer, const tWString& asSourceFile)
+	{
+		cVitaMapCachePayloadReader reader(aBuffer);
+		tString name;
+		tString material;
+		uint32_t flags = 0;
+		uint32_t vertexCount = 0;
+		uint32_t indexCount = 0;
+		uint32_t vertexBytes = 0;
+		uint32_t indexBytes = 0;
+		const unsigned char* pVertices = NULL;
+		const unsigned char* pIndices = NULL;
+		if(!reader.ReadString(name) || name.empty() ||
+			!reader.ReadString(material) || !reader.ReadU32(flags) ||
+			(flags & ~1u) != 0 || !reader.ReadU32(vertexCount) ||
+			!reader.ReadU32(indexCount) ||
+			!VitaGxmTryStaticMeshLayout(vertexCount, indexCount,
+				kVitaGxmForwardVertexStride, vertexBytes, indexBytes) ||
+			!reader.ReadBytes(vertexBytes, pVertices) ||
+			!reader.ReadBytes(indexBytes, pIndices) || !reader.IsAtEnd())
+			return false;
+
+		iVertexBuffer* pVtxBuffer = mpGraphics->GetLowLevel()->CreateVertexBuffer(
+			eVertexBufferType_Hardware, eVertexBufferDrawType_Tri,
+			// CompileStaticCacheData owns bounded transactional staging; avoid a
+			// second constructor-time UInt32 index reservation.
+			eVertexBufferUsageType_Static, 0, 0);
+		if(pVtxBuffer == NULL) return false;
+		cVertexBufferVitaGxm* pVitaVertexBuffer =
+			static_cast<cVertexBufferVitaGxm*>(pVtxBuffer);
+		if(!pVitaVertexBuffer->CompileStaticCacheData(pVertices, vertexCount,
+			vertexBytes, pIndices, indexCount, indexBytes))
+		{
+			hplDelete(pVtxBuffer);
+			return false;
+		}
+
+		cMesh* pMesh = hplNew(cMesh, (name, asSourceFile,
+			mpResources->GetMaterialManager(),
+			mpResources->GetAnimationManager()));
+		cSubMesh* pSubMesh = pMesh->CreateSubMesh("SubMesh");
+		pSubMesh->SetVertexBuffer(pVtxBuffer);
+		pSubMesh->SetMaterialName(material);
+		if(!material.empty())
+		{
+			tString selectedMaterial = material;
+			if((mlCurrentFlags & eWorldLoadFlag_FastStaticLoad) != 0)
+				selectedMaterial =
+					mpResources->GetMeshManager()->GetFastloadMaterial();
+			pSubMesh->SetMaterial(
+				mpResources->GetMaterialManager()->CreateMaterial(
+					selectedMaterial));
+		}
+		pSubMesh->Compile();
+		cMeshEntity* pEntity =
+			mpCurrentWorld->CreateMeshEntity(name, pMesh, true);
+		if(pEntity == NULL)
+		{
+			hplDelete(pMesh);
+			return false;
+		}
+		pEntity->SetRenderFlagBit(eRenderableFlag_ShadowCaster,
+			(flags & 1u) != 0);
+		mlstStaticMeshEntities.push_back(pEntity);
+		if(!pVitaVertexBuffer->ReleaseStaticCpuVertexData())
+			Warning("[vita-map-cache] Could not release CPU vertices for '%s'.\n",
+				name.c_str());
+		return true;
+	}
+
+	bool cWorldLoaderHplMap::LoadVitaCacheFile(const tWString& asFile)
+	{
+		const cVitaMapCacheSourceIdentity source = mVitaCurrentCacheSource;
+		if(source.mlPathHash == 0 || source.mlContentHash == 0 ||
+			source.mlDependencyHash == 0)
+			return false;
+		const uint32_t flags = VitaMapCacheLoadFlags(mlCurrentFlags);
+		const uint64_t cacheKey = VitaMapCacheVariantKey(source.mlPathHash,
+			flags);
+		char cachePath[kVitaMapCacheMaximumPath];
+		char temporaryPath[kVitaMapCacheMaximumPath];
+		char backupPath[kVitaMapCacheMaximumPath];
+		if(cacheKey == 0 ||
+			!VitaMapCacheBuildPath(cacheKey, cachePath, sizeof(cachePath), false) ||
+			!VitaMapCacheBuildPath(cacheKey, temporaryPath,
+				sizeof(temporaryPath), true) ||
+			!VitaMapCacheBuildBackupPath(cacheKey, backupPath,
+				sizeof(backupPath)))
+			return false;
+		cVitaMapCacheHeader header;
+		eVitaMapCacheValidation validation;
+		const bool finalExists =
+			cPlatform::FileExists(cString::To16Char(cachePath));
+		const bool temporaryExists =
+			cPlatform::FileExists(cString::To16Char(temporaryPath));
+		bool recoveredBackup = false;
+		bool recoveredTemporary = false;
+		const char* pSelectedPath = cachePath;
+		if(!VitaMapCacheValidateFile(cachePath, source, flags, header,
+			validation, false))
+		{
+			const eVitaMapCacheValidation finalValidation = validation;
+			if(temporaryExists && VitaMapCacheValidateFile(temporaryPath,
+				source, flags, header, validation, true))
+			{
+				pSelectedPath = temporaryPath;
+				recoveredTemporary = true;
+			}
+			else
+			{
+				if(temporaryExists)
+					cPlatform::RemoveFile(cString::To16Char(temporaryPath));
+				if(VitaMapCacheValidateFile(backupPath, source, flags, header,
+					validation, true))
+				{
+					pSelectedPath = backupPath;
+					recoveredBackup = true;
+				}
+				else
+				{
+					if(finalExists)
+						Warning("[vita-map-cache] Ignoring invalid cache for "
+							"'%s' (%s).\n",
+							cString::To8Char(asFile).c_str(),
+							VitaMapCacheValidationName(finalValidation));
+					return false;
+				}
+			}
+		}
+		else if(temporaryExists)
+		{
+			// A validated final is authoritative. A leftover temporary file can
+			// only be an interrupted rewrite of the same source identity.
+			cPlatform::RemoveFile(cString::To16Char(temporaryPath));
+		}
+
+		FILE* pFile = fopen(pSelectedPath, "rb");
+		unsigned char headerBytes[kVitaMapCacheHeaderSize];
+		cVitaMapCacheHeader loadHeader;
+		cVitaMapCacheStreamScratch scratch;
+		struct stat openedFileInfo;
+		const bool openedFileBounded = pFile != NULL &&
+			fstat(fileno(pFile), &openedFileInfo) == 0 &&
+			S_ISREG(openedFileInfo.st_mode) && openedFileInfo.st_size >=
+				static_cast<off_t>(kVitaMapCacheHeaderSize) &&
+			static_cast<uint64_t>(openedFileInfo.st_size) <=
+				kVitaMapCacheMaximumFileSize;
+		bool success = scratch.IsValid() && openedFileBounded &&
+			VitaMapCacheReadBytes(pFile,
+			headerBytes, sizeof(headerBytes)) &&
+			VitaMapCacheDecodeHeader(headerBytes, sizeof(headerBytes), source,
+				loadHeader) == eVitaMapCacheValidation_Valid &&
+			loadHeader.mlFlags == flags;
+		cBinaryBuffer payload;
+		uint64_t decodedSize = 0;
+		for(uint32_t index = 0; success && index < loadHeader.mlChunkCount;
+			++index)
+		{
+			eVitaMapCacheChunkType type;
+			uint32_t ordinal = 0;
+			const uint64_t decodedBefore = decodedSize;
+			success = VitaMapCacheExpectedChunk(loadHeader, index, type,
+				ordinal) && VitaMapCacheReadChunk(pFile, type, ordinal, &payload,
+				scratch) && VitaMapCacheDecodedGrowthFits(decodedBefore,
+					static_cast<uint64_t>(payload.GetSize()));
+			if(success) decodedSize += payload.GetSize();
+			if(!success) break;
+			switch(type)
+			{
+			case eVitaMapCacheChunkType_MeshBody:
+				success = LoadVitaMeshBodyCacheChunk(payload);
+				break;
+			case eVitaMapCacheChunkType_ShapeBody:
+				success = LoadVitaShapeBodyCacheChunk(payload);
+				break;
+			case eVitaMapCacheChunkType_StaticMesh:
+				success = LoadVitaStaticMeshCacheChunk(payload, asFile);
+				break;
+			default:
+				success = false;
+				break;
+			}
+		}
+		if(success)
+		{
+			const int trailing = fgetc(pFile);
+			success = trailing == EOF && ferror(pFile) == 0;
+		}
+		if(pFile != NULL && fclose(pFile) != 0) success = false;
+		if(!success)
+		{
+			DiscardVitaCacheLoad();
+			if(recoveredTemporary)
+				cPlatform::RemoveFile(cString::To16Char(temporaryPath));
+			Warning("[vita-map-cache] Cache construction failed for '%s'; "
+				"falling back to source data.\n",
+				cString::To8Char(asFile).c_str());
+			return false;
+		}
+
+		mlStaticMeshBodiesCreated =
+			static_cast<int>(loadHeader.mlMeshBodyCount);
+		mlStaticMeshEntitiesCreated =
+			static_cast<int>(loadHeader.mlStaticMeshCount);
+		mlstVitaCacheCreatedBodies.clear();
+		mbLoadedCache = true;
+		if(recoveredTemporary)
+		{
+			if(!VitaMapCachePromote(temporaryPath, cachePath))
+				Warning("[vita-map-cache] Loaded recovered temporary cache for "
+					"'%s', but could not publish it.\n",
+					cString::To8Char(asFile).c_str());
+		}
+		else if(recoveredBackup)
+		{
+			if(cPlatform::FileExists(cString::To16Char(cachePath)))
+				cPlatform::RemoveFile(cString::To16Char(cachePath));
+			(void)rename(backupPath, cachePath);
+		}
+		Log("    Vita cache: loaded %u chunks for '%s'\n",
+			loadHeader.mlChunkCount, cString::To8Char(asFile).c_str());
+		return true;
+	}
+
+	void cWorldLoaderHplMap::SaveVitaCacheFile(const tWString& asFile)
+	{
+		if(mbLoadedCache) return;
+		const cVitaMapCacheSourceIdentity source = mVitaCurrentCacheSource;
+		if(source.mlPathHash == 0 || source.mlContentHash == 0 ||
+			source.mlDependencyHash == 0)
+			return;
+		const uint32_t flags = VitaMapCacheLoadFlags(mlCurrentFlags);
+		const uint64_t cacheKey = VitaMapCacheVariantKey(source.mlPathHash,
+			flags);
+		const uint64_t attemptKey = VitaMapCacheWriteAttemptKey(source, flags);
+		if(cacheKey == 0 || attemptKey == 0 ||
+			VitaMapCacheWritePreviouslyFailed(attemptKey))
+			return;
+		if(mlstStaticMeshBodies.size() > kVitaMapCacheMaximumObjectCount ||
+			mlstStaticShapeBodies.size() > kVitaMapCacheMaximumObjectCount ||
+			mlstStaticMeshEntities.size() > kVitaMapCacheMaximumObjectCount)
+		{
+			Warning("[vita-map-cache] Refusing cache with unbounded object counts.\n");
+			VitaMapCacheRememberWriteFailure(attemptKey);
+			return;
+		}
+		if(!VitaMapCacheEnsureDirectories())
+		{
+			VitaMapCacheRememberWriteFailure(attemptKey);
+			return;
+		}
+		uint64_t availableBytes = 0;
+		if(!VitaMapCacheQueryAvailableBytes(availableBytes) ||
+			!VitaMapCacheCanStartWrite(availableBytes))
+		{
+			Warning("[vita-map-cache] Skipping cache for '%s': keep at least "
+				"256 MiB free on ux0 before creating it.\n",
+				cString::To8Char(asFile).c_str());
+			VitaMapCacheRememberWriteFailure(attemptKey);
+			return;
+		}
+		char cachePath[kVitaMapCacheMaximumPath];
+		char temporaryPath[kVitaMapCacheMaximumPath];
+		if(!VitaMapCacheBuildPath(cacheKey, cachePath, sizeof(cachePath), false) ||
+			!VitaMapCacheBuildPath(cacheKey, temporaryPath,
+				sizeof(temporaryPath), true))
+			return;
+		cVitaMapCacheStreamScratch scratch;
+		if(!scratch.IsValid())
+		{
+			VitaMapCacheRememberWriteFailure(attemptKey);
+			return;
+		}
+		if(cPlatform::FileExists(cString::To16Char(temporaryPath)))
+			cPlatform::RemoveFile(cString::To16Char(temporaryPath));
+		FILE* pFile = fopen(temporaryPath, "wb");
+		if(pFile == NULL)
+		{
+			VitaMapCacheRememberWriteFailure(attemptKey);
+			return;
+		}
+
+		cVitaMapCacheHeader header;
+		header.mlFlags = flags;
+		header.mlMeshBodyCount =
+			static_cast<uint32_t>(mlstStaticMeshBodies.size());
+		header.mlShapeBodyCount =
+			static_cast<uint32_t>(mlstStaticShapeBodies.size());
+		header.mlStaticMeshCount =
+			static_cast<uint32_t>(mlstStaticMeshEntities.size());
+		header.mlChunkCount = header.mlMeshBodyCount +
+			header.mlShapeBodyCount + header.mlStaticMeshCount;
+		header.mSource = source;
+		unsigned char headerBytes[kVitaMapCacheHeaderSize];
+		bool success = VitaMapCacheFileGrowthFits(0,
+			kVitaMapCacheHeaderSize) && VitaMapCacheEncodeHeader(header, headerBytes,
+			sizeof(headerBytes)) && VitaMapCacheWriteBytes(pFile, headerBytes,
+			sizeof(headerBytes));
+		cBinaryBuffer payload;
+		uint64_t decodedSize = 0;
+		uint32_t ordinal = 0;
+		for(tPhysicsBodyListIt it = mlstStaticMeshBodies.begin();
+			success && it != mlstStaticMeshBodies.end(); ++it, ++ordinal)
+		{
+			iPhysicsBody* pBody = *it;
+			payload.Clear();
+			const tString bodyName = pBody != NULL ? pBody->GetName() : "";
+			const tString materialName = pBody != NULL && pBody->GetMaterial()
+				? pBody->GetMaterial()->GetName() : "";
+			success = pBody != NULL && !bodyName.empty() &&
+				bodyName.size() <= kVitaMapCacheMaximumStringSize &&
+				materialName.size() <= kVitaMapCacheMaximumStringSize;
+			if(success)
+			{
+				const size_t prefixSize = bodyName.size() + materialName.size() +
+					16;
+				success = VitaMapCacheReserveBuffer(payload, prefixSize);
+			}
+			if(success)
+				success = VitaMapCacheAddString(payload, bodyName) &&
+					VitaMapCacheAddString(payload, materialName);
+			if(!success) break;
+			uint32_t bodyFlags = pBody->GetBlocksLight() ? 1u : 0u;
+			if(!pBody->GetCollide()) bodyFlags |= 2u;
+			payload.AddInt32(static_cast<int>(bodyFlags));
+			const size_t sizeOffset = payload.GetPos();
+			payload.AddInt32(0);
+			const size_t blobOffset = payload.GetPos();
+			if(blobOffset >= kVitaMapCacheMaximumChunkSize ||
+				decodedSize >= kVitaMapCacheMaximumDecodedSize ||
+				blobOffset > kVitaMapCacheMaximumDecodedSize - decodedSize)
+			{
+				success = false;
+				break;
+			}
+			const size_t maximumBlobSize = std::min(
+				static_cast<size_t>(kVitaMapCacheMaximumChunkSize) - blobOffset,
+				static_cast<size_t>(kVitaMapCacheMaximumDecodedSize - decodedSize) -
+					blobOffset);
+			if(!mpCurrentPhysicsWorld->SaveMeshShapeToBuffer(
+				pBody->GetShape(), &payload, maximumBlobSize))
+			{
+				success = false;
+				break;
+			}
+			if(payload.GetPos() < blobOffset)
+			{
+				success = false;
+				break;
+			}
+			const size_t blobSize = payload.GetPos() - blobOffset;
+			if(blobSize == 0 || blobSize > kVitaMapCacheMaximumChunkSize ||
+				!VitaMapCacheDecodedGrowthFits(decodedSize, payload.GetSize()))
+			{
+				success = false;
+				break;
+			}
+			payload.SetInt32(static_cast<int>(blobSize), sizeOffset);
+			success = VitaMapCacheValidateMeshBodyPayload(payload) &&
+				VitaMapCacheWriteChunk(pFile,
+					eVitaMapCacheChunkType_MeshBody, ordinal, payload,
+					scratch);
+			if(success) decodedSize += payload.GetSize();
+		}
+		ordinal = 0;
+		for(tHplMapShapeBodyListIt it = mlstStaticShapeBodies.begin();
+			success && it != mlstStaticShapeBodies.end(); ++it, ++ordinal)
+		{
+			cHplMapShapeBody* pShapeBody = *it;
+			payload.Clear();
+			success = pShapeBody != NULL &&
+				pShapeBody->mvColliders.size() > 0 &&
+				pShapeBody->mvColliders.size() <=
+					kVitaMapCacheMaximumColliderCount &&
+				pShapeBody->msMaterial.size() <=
+					kVitaMapCacheMaximumStringSize;
+			if(success)
+			{
+				const size_t requiredPayloadSize = 4 +
+					pShapeBody->msMaterial.size() + 64 + 8 +
+					pShapeBody->mvColliders.size() * (4 + 12 + 64);
+				success = VitaMapCacheReserveBuffer(payload,
+					requiredPayloadSize);
+			}
+			if(success)
+				success = VitaMapCacheAddString(payload,
+					pShapeBody->msMaterial);
+			if(!success) break;
+			payload.AddMatrixf(pShapeBody->m_mtxTransform);
+			uint32_t shapeFlags = pShapeBody->mbCharCollider ? 1u : 0u;
+			if(pShapeBody->mbBlocksLight) shapeFlags |= 2u;
+			payload.AddInt32(static_cast<int>(shapeFlags));
+			payload.AddInt32(
+				static_cast<int>(pShapeBody->mvColliders.size()));
+			for(size_t collider = 0;
+				success && collider < pShapeBody->mvColliders.size(); ++collider)
+			{
+				cHplMapShape* pShape = pShapeBody->mvColliders[collider];
+				success = pShape != NULL &&
+					VitaMapCacheColliderTypeSupported(pShape->mType);
+				if(!success) break;
+				payload.AddInt32(static_cast<int>(pShape->mType));
+				payload.AddVector3f(pShape->mvSize);
+				payload.AddMatrixf(pShape->m_mtxOffset);
+			}
+			if(success)
+				success = VitaMapCacheDecodedGrowthFits(decodedSize,
+					payload.GetSize()) &&
+					VitaMapCacheValidateShapeBodyPayload(payload) &&
+					VitaMapCacheWriteChunk(pFile,
+						eVitaMapCacheChunkType_ShapeBody, ordinal, payload,
+						scratch);
+			if(success) decodedSize += payload.GetSize();
+		}
+		ordinal = 0;
+		for(tMeshEntityListIt it = mlstStaticMeshEntities.begin();
+			success && it != mlstStaticMeshEntities.end(); ++it, ++ordinal)
+		{
+			cMeshEntity* pEntity = *it;
+			cSubMeshEntity* pSubEntity = pEntity != NULL &&
+				pEntity->GetSubMeshEntityNum() == 1
+					? pEntity->GetSubMeshEntity(0) : NULL;
+			cSubMesh* pSubMesh = pSubEntity != NULL
+				? pSubEntity->GetSubMesh() : NULL;
+			cVertexBufferVitaGxm* pVtxBuffer = pSubMesh != NULL
+				? static_cast<cVertexBufferVitaGxm*>(
+					pSubMesh->GetVertexBuffer()) : NULL;
+			const cVitaGxmForwardVertex* pVertices = pVtxBuffer != NULL
+				? pVtxBuffer->GetNativeVerticesForPreview() : NULL;
+			const uint16_t* pIndices = pVtxBuffer != NULL
+				? pVtxBuffer->GetNativeIndicesForPreview() : NULL;
+			const uint32_t vertexCount = pVtxBuffer != NULL
+				? pVtxBuffer->GetNativeVertexCountForPreview() : 0;
+			const uint32_t indexCount = pVtxBuffer != NULL
+				? pVtxBuffer->GetNativeIndexCountForPreview() : 0;
+			uint32_t vertexBytes = 0;
+			uint32_t indexBytes = 0;
+			success = pVertices != NULL && pIndices != NULL &&
+				VitaGxmTryStaticMeshLayout(vertexCount, indexCount,
+					kVitaGxmForwardVertexStride, vertexBytes, indexBytes) &&
+				VitaGxmStaticMeshIndicesInRange(pIndices, indexCount,
+					vertexCount);
+			if(!success) break;
+			payload.Clear();
+			if(pEntity->GetName().size() > kVitaMapCacheMaximumStringSize ||
+				pSubMesh->GetMaterialName().size() >
+					kVitaMapCacheMaximumStringSize)
+			{
+				success = false;
+				break;
+			}
+			const size_t requiredPayloadSize =
+				static_cast<size_t>(vertexBytes) + indexBytes + 64 +
+				pEntity->GetName().size() + pSubMesh->GetMaterialName().size();
+			if(!VitaMapCacheReserveBuffer(payload, requiredPayloadSize))
+			{
+				success = false;
+				break;
+			}
+			success = VitaMapCacheAddString(payload, pEntity->GetName()) &&
+				VitaMapCacheAddString(payload, pSubMesh->GetMaterialName());
+			if(!success) break;
+			payload.AddInt32(pSubEntity->GetRenderFlagBit(
+				eRenderableFlag_ShadowCaster) ? 1 : 0);
+			payload.AddInt32(static_cast<int>(vertexCount));
+			payload.AddInt32(static_cast<int>(indexCount));
+			for(uint32_t vertex = 0; vertex < vertexCount; ++vertex)
+			{
+				for(size_t component = 0; component < 4; ++component)
+					payload.AddFloat32(pVertices[vertex].position[component]);
+				for(size_t component = 0; component < 3; ++component)
+					payload.AddFloat32(pVertices[vertex].normal[component]);
+				for(size_t component = 0; component < 4; ++component)
+					payload.AddFloat32(pVertices[vertex].color[component]);
+				for(size_t component = 0; component < 3; ++component)
+					payload.AddFloat32(pVertices[vertex].texCoord[component]);
+				for(size_t component = 0; component < 4; ++component)
+					payload.AddFloat32(pVertices[vertex].tangent[component]);
+			}
+			for(uint32_t index = 0; index < indexCount; ++index)
+				payload.AddUnsignedShort16(pIndices[index]);
+			success = VitaMapCacheDecodedGrowthFits(decodedSize,
+				payload.GetSize()) &&
+				VitaMapCacheValidateStaticMeshPayload(payload) &&
+				VitaMapCacheWriteChunk(pFile,
+					eVitaMapCacheChunkType_StaticMesh, ordinal, payload,
+					scratch);
+			if(success) decodedSize += payload.GetSize();
+		}
+
+		if(success) success = VitaMapCacheFlushFile(pFile);
+		if(fclose(pFile) != 0) success = false;
+		if(success) success = VitaMapCachePromote(temporaryPath, cachePath);
+		if(!success)
+		{
+			VitaMapCacheRememberWriteFailure(attemptKey);
+			if(cPlatform::FileExists(cString::To16Char(temporaryPath)))
+				cPlatform::RemoveFile(cString::To16Char(temporaryPath));
+			Warning("[vita-map-cache] Could not save cache for '%s'.\n",
+				cString::To8Char(asFile).c_str());
+			return;
+		}
+		Log("    Vita cache: saved %u chunks for '%s'\n", header.mlChunkCount,
+			cString::To8Char(asFile).c_str());
+	}
+#endif
+
+	//-----------------------------------------------------------------------
+
 	void cWorldLoaderHplMap::LoadCacheFile(const tWString& asFile)
 	{
 #if (defined(__PPC__) || defined(__ppc__))
 		return;
+#endif
+#if defined(HPL2_VITA)
+		if(LoadVitaCacheFile(asFile)) return;
+		// An adjacent Newton-2.31 cache was produced by older development
+		// builds. Loading it sets mbLoadedCache and prevents SaveVitaCacheFile
+		// from ever creating the bounded app-owned cache, leaving every future
+		// load on the slower legacy path. When a safe writable-cache attempt is
+		// possible, source-load once and publish maps-v1 instead. Preserve the
+		// adjacent-cache fallback for low-space or unfingerprintable installs.
+		const cVitaMapCacheSourceIdentity source = mVitaCurrentCacheSource;
+		const uint32_t flags = VitaMapCacheLoadFlags(mlCurrentFlags);
+		const uint64_t attemptKey = VitaMapCacheWriteAttemptKey(source, flags);
+		uint64_t availableBytes = 0;
+		const bool canBuildWritableCache = source.mlPathHash != 0 &&
+			source.mlContentHash != 0 && source.mlDependencyHash != 0 &&
+			attemptKey != 0 && !VitaMapCacheWritePreviouslyFailed(attemptKey) &&
+			VitaMapCacheQueryAvailableBytes(availableBytes) &&
+			VitaMapCacheCanStartWrite(availableBytes);
+		if(canBuildWritableCache)
+		{
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			Log("[vita-map-cache] No writable cache for '%s'; bypassing "
+				"adjacent cache for one source load (%llu MiB free).\n",
+				cString::To8Char(asFile).c_str(),
+				static_cast<unsigned long long>(
+					availableBytes / (1024u * 1024u)));
+#endif
+			return;
+		}
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		Log("[vita-map-cache] Writable cache unavailable for '%s'; trying "
+			"the read-only adjacent fallback.\n",
+			cString::To8Char(asFile).c_str());
+#endif
 #endif
 		tWString sCacheFile = cString::SetFileExtW(asFile, msCacheFileExt);
 		
@@ -742,13 +2332,10 @@ namespace hpl {
 #if (defined(__PPC__) || defined(__ppc__))
 		return;
 #endif
-		// Building a Newton/static-mesh cache temporarily keeps the complete
-		// loaded world and a second, geometrically-growing copy of its geometry in
-		// the newlib heap.  That peak does not fit reliably when changing maps on
-		// Vita.  The cache is only a load-time optimization: raw maps have already
-		// been fully compiled by this point, and compatible caches supplied from an
-		// off-device build can still be consumed by LoadCacheFile().
 #if defined(HPL2_VITA)
+		// Vita writes a bounded, chunked cache in app-owned storage. Source maps
+		// and their adjacent retail cache namespace remain read-only.
+		SaveVitaCacheFile(asFile);
 		return;
 #endif
 		if(mbLoadedCache) return; //No need to save if cache was loaded!
@@ -792,7 +2379,12 @@ namespace hpl {
             // Marker for size of newton blob
             //binBuff.AddInt32(0);
 			iNewtonStart = binBuff.GetPos();
-			mpCurrentPhysicsWorld->SaveMeshShapeToBuffer(pBody->GetShape(), &binBuff);
+			if(!mpCurrentPhysicsWorld->SaveMeshShapeToBuffer(
+				pBody->GetShape(), &binBuff, (size_t)-1))
+			{
+				Warning("Could not serialize a Newton mesh into the map cache.\n");
+				return;
+			}
             //binBuff.SetInt32(binBuff.GetPos()-iNewtonStart, iNewtonStart-4);
             iNewtonTotal += binBuff.GetPos()-iNewtonStart;
             if (gbLog) Log("Newton: %d, %d\n", iNewtonStart, binBuff.GetPos()-iNewtonStart);
@@ -950,6 +2542,9 @@ namespace hpl {
 
 	void cWorldLoaderHplMap::LoadFileIndicies(cXmlElement* apXmlContents)
 	{
+		mvFileIndices_Decals.clear();
+		mvFileIndices_Entities.clear();
+		mvFileIndices_StaticObjects.clear();
 
 		/////////////////////////////
 		// Decals
@@ -1032,6 +2627,9 @@ namespace hpl {
 
 		mlCombinedMeshNameCount =0;
 		mlCombinedBodyNameCount =0;
+#if defined(HPL2_VITA)
+		mlVitaLightingBatchOrder = 0;
+#endif
 
 		/////////////////////////////////
 		//Create and setup 
@@ -1175,17 +2773,73 @@ namespace hpl {
 		mmapVitaTemporaryMeshEntries.clear();
 		// Raw maps can contain thousands of authored primitive-collider bodies.
 		// Creating their Newton objects while every temporary source mesh is still
-		// alive makes those two independent peaks overlap. The saved descriptions
-		// are sufficient to reproduce the exact bodies after source-mesh cleanup;
-		// Vita never serializes them into an on-device cache afterward.
+		// alive makes those two independent peaks overlap. Keep the lightweight
+		// descriptions until the writable Vita cache has serialized them.
 		for(tHplMapShapeBodyListIt shapeIt = mlstStaticShapeBodies.begin();
 			shapeIt != mlstStaticShapeBodies.end(); ++shapeIt)
 		{
 			CreateShapeBody(*shapeIt);
 		}
-		STLDeleteAll(mlstStaticShapeBodies);
 #endif
 	}
+
+	//-----------------------------------------------------------------------
+
+#if defined(HPL2_VITA)
+	static cVitaForwardDecalBatchCell VitaStaticLightingBatchCell(
+		const cHplMapStaticUserData* apUserData)
+	{
+		return cVitaForwardDecalBatchCell(
+			apUserData->mlVitaLightingBatchCellX,
+			apUserData->mlVitaLightingBatchCellY,
+			apUserData->mlVitaLightingBatchCellZ);
+	}
+
+	static bool VitaStaticLightingBatchCellsMatch(
+		const cHplMapStaticUserData* apA,
+		const cHplMapStaticUserData* apB)
+	{
+		if(apA->mbVitaLightingBatchCellValid !=
+			apB->mbVitaLightingBatchCellValid)
+			return false;
+		if(!apA->mbVitaLightingBatchCellValid) return true;
+		return VitaForwardDecalBatchCellsMatch(
+			VitaStaticLightingBatchCell(apA),
+			VitaStaticLightingBatchCell(apB));
+	}
+
+	static bool VitaStaticLightingBatchExtentFits(
+		const tRenderableVec& avObjects, int alFirstIdx, int alLastIdx)
+	{
+		if(alFirstIdx < 0 || alLastIdx < alFirstIdx ||
+			static_cast<size_t>(alLastIdx) >= avObjects.size())
+			return false;
+		const cHplMapStaticUserData* pFirstUserData =
+			static_cast<const cHplMapStaticUserData*>(
+				static_cast<cSubMeshEntity*>(avObjects[alFirstIdx])->GetUserData());
+		if(!pFirstUserData->mbVitaLightingBatchCellValid) return true;
+
+		cVector3f vMin = avObjects[alFirstIdx]->GetBoundingVolume()->GetMin();
+		cVector3f vMax = avObjects[alFirstIdx]->GetBoundingVolume()->GetMax();
+		for(int i = alFirstIdx + 1; i <= alLastIdx; ++i)
+		{
+			const cVector3f objectMin =
+				avObjects[i]->GetBoundingVolume()->GetMin();
+			const cVector3f objectMax =
+				avObjects[i]->GetBoundingVolume()->GetMax();
+			vMin.x = std::min(vMin.x, objectMin.x);
+			vMin.y = std::min(vMin.y, objectMin.y);
+			vMin.z = std::min(vMin.z, objectMin.z);
+			vMax.x = std::max(vMax.x, objectMax.x);
+			vMax.y = std::max(vMax.y, objectMax.y);
+			vMax.z = std::max(vMax.z, objectMax.z);
+		}
+		const cVector3f extent = vMax - vMin;
+		const float maximumDiagonal = kVitaForwardLitDecalBatchCellSize;
+		return extent.x * extent.x + extent.y * extent.y +
+			extent.z * extent.z <= maximumDiagonal * maximumDiagonal;
+	}
+#endif
 
 	//-----------------------------------------------------------------------
 
@@ -1203,6 +2857,37 @@ namespace hpl {
 		{
 			return apObjectDataA->GetMaterial() < apObjectDataB->GetMaterial();
 		}
+
+#if defined(HPL2_VITA)
+		const cHplMapStaticUserData* pUserDataA =
+			static_cast<const cHplMapStaticUserData*>(
+				static_cast<cSubMeshEntity*>(apObjectDataA)->GetUserData());
+		const cHplMapStaticUserData* pUserDataB =
+			static_cast<const cHplMapStaticUserData*>(
+				static_cast<cSubMeshEntity*>(apObjectDataB)->GetUserData());
+		if(pUserDataA->mbVitaLightingBatchCellValid !=
+			pUserDataB->mbVitaLightingBatchCellValid)
+		{
+			// Spatially bounded runs come first so a non-combinable object cannot
+			// become the first member of a following combinable run.
+			return pUserDataA->mbVitaLightingBatchCellValid;
+		}
+		if(pUserDataA->mbVitaLightingBatchCellValid)
+		{
+			const cVitaForwardDecalBatchCell cellA =
+				VitaStaticLightingBatchCell(pUserDataA);
+			const cVitaForwardDecalBatchCell cellB =
+				VitaStaticLightingBatchCell(pUserDataB);
+			if(VitaForwardDecalBatchCellLess(cellA, cellB)) return true;
+			if(VitaForwardDecalBatchCellLess(cellB, cellA)) return false;
+			if(pUserDataA->mlVitaLightingBatchOrder !=
+				pUserDataB->mlVitaLightingBatchOrder)
+			{
+				return pUserDataA->mlVitaLightingBatchOrder <
+					pUserDataB->mlVitaLightingBatchOrder;
+			}
+		}
+#endif
 
 		return apObjectDataA->GetVertexBuffer() < apObjectDataB->GetVertexBuffer();
 	}
@@ -1456,6 +3141,13 @@ namespace hpl {
 				//Check if next object is not part of sequence, if so combine current sequence.
 				if(	pNextObject->GetMaterial() != pMeshObject->GetMaterial() ||
 					pNextObject->GetRenderFlagBit(eRenderableFlag_ShadowCaster) != pMeshObject->GetRenderFlagBit(eRenderableFlag_ShadowCaster) ||
+#if defined(HPL2_VITA)
+					pCurrentObjectUserData->mbCombine == false ||
+					!VitaStaticLightingBatchCellsMatch(
+						pCurrentObjectUserData, pNextObjectUserData) ||
+					!VitaStaticLightingBatchExtentFits(vMeshObjects,
+						lFirstInSequence, static_cast<int>(i) + 1) ||
+#endif
 					pNextObjectUserData->mbCombine == false)
 				{
 					CombineObjectsAndCreateMeshEntity(vMeshObjects, lFirstInSequence, (int) i);
@@ -1699,9 +3391,9 @@ namespace hpl {
 
 #if defined(HPL2_VITA)
 		// Bounds, physics input, and the persistent native upload are complete.
-		// These loader-owned combined meshes are immutable and Vita never writes a
-		// cache on-device, so retaining another full set of Float streams only
-		// multiplies peak memory on dense custom maps.
+		// The writable Vita cache serializes the packed native upload, so retaining
+		// another full set of Float streams only multiplies peak memory on dense
+		// custom maps.
 		cVertexBufferVitaGxm *pVitaVertexBuffer =
 			static_cast<cVertexBufferVitaGxm*>(pVtxBuffer);
 		if(!pVitaVertexBuffer->ReleaseStaticCpuVertexData())
@@ -2117,7 +3809,8 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	void cWorldLoaderHplMap::CreateShapeBody(cHplMapShapeBody* apShapeBody)
+	iPhysicsBody* cWorldLoaderHplMap::CreateShapeBody(
+		cHplMapShapeBody* apShapeBody)
 	{
 		////////////////////////////////////
 		// Create sub shapes
@@ -2162,6 +3855,7 @@ namespace hpl {
 		iPhysicsMaterial *pPhysicsMat = mpCurrentPhysicsWorld->GetMaterialFromName(apShapeBody->msMaterial);
 		pBody->SetMaterial(pPhysicsMat);
 		pBody->SetMatrix(apShapeBody->m_mtxTransform);
+		return pBody;
 	}
 
 	//-----------------------------------------------------------------------
@@ -2348,15 +4042,35 @@ namespace hpl {
 				pUserData->mbVisible = true;
 				pUserData->mbCharCollider = false;
 #if defined(HPL2_VITA)
-				// Source-contributing decals need independent forward-lighting bounds.
-				// Multiplicative decals inherit the already-lit destination and can
-				// safely retain the original static batching optimization.
+				// Multiplicative decals inherit the already-lit destination and retain
+				// unrestricted static batching. Source-contributing decals may batch only
+				// inside a bounded spatial cell; the combination pass additionally caps
+				// the actual union AABB diagonal and calculates final bounds from vertices.
 				cMaterial *pDecalMaterial = pSubEnt->GetMaterial();
-				pUserData->mbCombine = VitaForwardDecalCanShareLightingBatch(
+				const eVitaForwardDecalBlendBehavior blendBehavior =
 					VitaForwardDecalBlendBehaviorFromMaterialBlendMode(
 						pDecalMaterial != NULL
 							? pDecalMaterial->GetBlendMode()
-							: eMaterialBlendMode_LastEnum));
+							: eMaterialBlendMode_LastEnum);
+				pUserData->mbCombine =
+					VitaForwardDecalCanShareLightingBatch(blendBehavior);
+				if(VitaForwardDecalCanShareSpatialLightingBatch(blendBehavior))
+				{
+					const cVector3f center =
+						pSubEnt->GetBoundingVolume()->GetWorldCenter();
+					cVitaForwardDecalBatchCell cell;
+					if(VitaForwardDecalBuildBatchCell(center.x, center.y,
+						center.z, cell))
+					{
+						pUserData->mbCombine = true;
+						pUserData->mbVitaLightingBatchCellValid = true;
+						pUserData->mlVitaLightingBatchCellX = cell.mlX;
+						pUserData->mlVitaLightingBatchCellY = cell.mlY;
+						pUserData->mlVitaLightingBatchCellZ = cell.mlZ;
+						pUserData->mlVitaLightingBatchOrder =
+							mlVitaLightingBatchOrder++;
+					}
+				}
 #else
 				// Deferred renderers light the destination after decals are composed,
 				// so same-material decals retain the original static batching policy.

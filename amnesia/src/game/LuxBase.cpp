@@ -29,8 +29,13 @@
 #endif
 #if defined(HPL2_VITA)
 #include "graphics/RendererVitaForward.h"
+#include "system/LogicTimer.h"
 #include "LuxVitaAudioPolicy.h"
 #include "LuxVitaGraphicsPolicy.h"
+#if defined(HPL2_VITA_DEVLINK)
+#include "LuxVitaDataOptimizer.h"
+#include "LuxVitaDevLink.h"
+#endif
 #endif
 
 #include "LuxInputHandler.h"
@@ -120,7 +125,7 @@
 //-----------------------------------------------------------------------
 
 #define kCurrentVersion_Main 1
-#define kCurrentVersion_Minor 4
+#define kCurrentVersion_Minor 5
 
 //-----------------------------------------------------------------------
 
@@ -244,6 +249,17 @@ namespace
 #if defined(HPL2_VITA)
 namespace
 {
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	unsigned long LuxLogVitaBootStage(const char* apStage,
+		unsigned long alStageStart, unsigned long alBootStart)
+	{
+		const unsigned long now = cPlatform::GetApplicationTime();
+		Log("[vita-boot-profile] %s: %lu ms (total=%lu ms).\n",
+			apStage, now - alStageStart, now - alBootStart);
+		return now;
+	}
+#endif
+
 	void LuxApplyVitaFixedGraphicsSettings(cConfigFile* apConfig)
 	{
 		const cLuxVitaGraphicsSettings settings =
@@ -961,6 +977,10 @@ cLuxBase::~cLuxBase()
 
 bool cLuxBase::Init(const tString &asCommandline)
 {
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	const unsigned long vitaBootStart = cPlatform::GetApplicationTime();
+	unsigned long vitaStageStart = vitaBootStart;
+#endif
 	/////////////////////////////
 	// Parse the command line
 	if(ParseCommandLine(asCommandline)==false) return false;
@@ -968,10 +988,18 @@ bool cLuxBase::Init(const tString &asCommandline)
 	/////////////////////////////
 	// Init basic app and engine stuff
 	if(InitApp()==false) return false;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	vitaStageStart = LuxLogVitaBootStage("command line and InitApp",
+		vitaStageStart, vitaBootStart);
+#endif
 
 	/////////////////////////////
 	// Load the config files
 	if(InitMainConfig()==false) return false;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	vitaStageStart = LuxLogVitaBootStage("InitMainConfig", vitaStageStart,
+		vitaBootStart);
+#endif
 
 	Log("Version %d.%d \n",kCurrentVersion_Main, kCurrentVersion_Minor);
 
@@ -1007,19 +1035,44 @@ bool cLuxBase::Init(const tString &asCommandline)
 	/////////////////////////////
 	// Init the engine
 	if(InitEngine()==false) return false;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	vitaStageStart = LuxLogVitaBootStage("InitEngine", vitaStageStart,
+		vitaBootStart);
+#endif
 
 	/////////////////////////////
 	// Check so all needed features are supported
 	if(CheckFeatureSupport()==false) return false;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	vitaStageStart = LuxLogVitaBootStage("CheckFeatureSupport",
+		vitaStageStart, vitaBootStart);
+#endif
 
 	/////////////////////////////
 	// Init the game data and structures
 	if(InitGame()==false) return false;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	vitaStageStart = LuxLogVitaBootStage("InitGame", vitaStageStart,
+		vitaBootStart);
+#endif
 
+
+	bool bStartWithPreMenu = mbShowPreMenu;
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEVLINK)
+	// An existing settings file may normally skip the pre-menu. Route an
+	// incomplete diagnostics cache through it for one process without changing
+	// the persisted ShowPreMenu preference; OnEnterContainer owns the main-thread
+	// auto-resume and its visible progress/failure state.
+	if(mpPreMenu != NULL && mpPreMenu->GetVitaDataOptimizer() != NULL &&
+		!mpPreMenu->GetVitaDataOptimizer()->HasCompleted())
+	{
+		bStartWithPreMenu = true;
+	}
+#endif
 
 	//////////////////////////
 	// Start premenu
-	if(mbShowPreMenu && mbShowMenu)
+	if(bStartWithPreMenu && mbShowMenu)
 	{
 		mpEngine->GetUpdater()->SetContainer("PreMenu");
 	}
@@ -1058,11 +1111,18 @@ bool cLuxBase::Init(const tString &asCommandline)
 		//By using "" user config values are used.
 		StartGame("","", "");
 	}
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	vitaStageStart = LuxLogVitaBootStage("initial container/map",
+		vitaStageStart, vitaBootStart);
+#endif
 
 	
 	//////////////////////////
 	//The init is over
 	InitOver();
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	(void)LuxLogVitaBootStage("InitOver", vitaStageStart, vitaBootStart);
+#endif
 		
 	return true;
 }
@@ -1213,6 +1273,20 @@ bool cLuxBase::StartCustomStory()
 bool cLuxBase::ParseCommandLine(const tString &asCommandline)
 {
 	msDefaultInitConfigFile = _W("config/main_init.cfg");
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEVLINK)
+	// Older diagnostics builds passed these internal lifecycle markers through
+	// Vita's launch API. HPL historically treats every unknown argument as an
+	// alternate main-init filename, which leaves the title at an error dialog.
+	// Accept the markers for compatibility with an already-installed updater;
+	// current builds relaunch with no argument at all.
+	if(asCommandline == "devlink-restart" ||
+		asCommandline == "devlink_update=complete")
+	{
+		msInitConfigFile = msDefaultInitConfigFile;
+		return true;
+	}
+#endif
 
 	if(asCommandline == "ptest")
 	{
@@ -1665,9 +1739,9 @@ bool cLuxBase::InitMainConfig()
 #endif
 
 #if defined(HPL2_VITA)
-	// Keep every unsafe individual switch fixed. Real-device testing selected the
-	// 360x204, one-light policy; stale profile keys from earlier builds are ignored
-	// so imported or existing configs cannot restore the slower settings.
+	// Keep every unsafe individual switch fixed. The current hardware candidate
+	// uses an 80%-native, one-light policy; stale profile keys from earlier builds
+	// are ignored so imported or existing configs cannot restore unsafe settings.
 	int lVitaVisualDefaultsVersion = mpMainConfig->GetInt(
 		"Graphics", "VitaVisualDefaultsVersion", 0);
 	const bool bMigratedVitaPolicy =
@@ -1820,8 +1894,10 @@ void cLuxBase::ExitConfig()
 
 //-----------------------------------------------------------------------
 
-void cLuxBase::SaveConfig()
+bool cLuxBase::SaveConfig()
 {
+	bool bSaved = true;
+
 	/////////////////////////////////////
 	//Save all stuff
 	mpConfigHandler->SaveMainConfig();
@@ -1849,14 +1925,39 @@ void cLuxBase::SaveConfig()
 	///////////////////////
 	//Save the config files
 	Log(" Saving main config.\n");
-	mpMainConfig->Save();
+	const bool bMainConfigSaved = mpMainConfig->Save();
+	if(bMainConfigSaved == false)
+	{
+		Error("Failed to persist main settings.\n");
+		bSaved = false;
+	}
+	else if(mpConfigHandler->mbFirstStart)
+	{
+		// The marker is the authoritative first-run state, so publish it only
+		// after the gamma and the rest of main_settings.cfg have been saved.
+		if(RaiseFirstStartFlag())
+		{
+			mpConfigHandler->mbFirstStart = false;
+			Log(" First-start settings persisted.\n");
+		}
+		else
+		{
+			bSaved = false;
+		}
+	}
 	if(mpUserConfig)
 	{
 		Log(" Saving user config.\n");
-		mpUserConfig->Save();
+		if(mpUserConfig->Save() == false)
+			bSaved = false;
 		if(mpUserKeyConfig)
-			mpUserKeyConfig->Save();
+		{
+			if(mpUserKeyConfig->Save() == false)
+				bSaved = false;
+		}
 	}
+
+	return bSaved;
 }	
 
 //-----------------------------------------------------------------------
@@ -1869,6 +1970,9 @@ bool cLuxBase::InitEngine()
 	//RaiseCrashFlag();
 
 	cEngineInitVars vars;
+#if defined(HPL2_VITA)
+	vars.mGame.mlUpdateRate = LuxVitaLogicUpdatesPerSecond();
+#endif
 	vars.mGraphics.mvScreenSize =  mpConfigHandler->mvScreenSize;
 	vars.mGraphics.mlDisplay = mpConfigHandler->mlDisplay;
 	vars.mGraphics.mbFullscreen =  mpConfigHandler->mbFullscreen;
@@ -1978,6 +2082,10 @@ bool cLuxBase::InitEngine()
 	#endif
 #endif
 	mpEngine = CreateHPLEngine(hplApi, eHplSetup_All, &vars);
+#if defined(HPL2_VITA)
+	mpEngine->GetLogicTimer()->SetMaxUpdates(
+		LuxVitaMaximumCatchUpUpdates());
+#endif
 	
 	/////////////////////////
 	// Set up more properties
@@ -2102,6 +2210,11 @@ bool cLuxBase::InitGame()
 	mpSaveHandler = CreateGlobalModule( cLuxSaveHandler);
 	mpScriptHandler = CreateGlobalModule( cLuxScriptHandler);
 	mpProgressLogHandler = CreateGlobalModule( cLuxProgressLogHandler);
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEVLINK)
+	// Developer transport is global so menu, loading, paused, and gameplay
+	// containers all remain observable. It is absent from release binaries.
+	CreateGlobalModule(cLuxVitaDevLink);
+#endif
 	
 	//Default
 	mpMapHandler = CreateModule( cLuxMapHandler, "Default");
@@ -2461,13 +2574,37 @@ bool cLuxBase::CheckCrashFlag()
 
 //-----------------------------------------------------------------------
 
-void cLuxBase::RaiseFirstStartFlag()
+bool cLuxBase::RaiseFirstStartFlag()
 {
 	if(CheckFirstStartFlag())
-		return;
+		return true;
 
-	FILE* pFirstStartFlagFile = cPlatform::OpenFile(msFirstStartFlagPath.c_str(), _W("w"));
-	fclose(pFirstStartFlagFile);
+	FILE* pFirstStartFlagFile = cPlatform::OpenFile(
+		msFirstStartFlagPath.c_str(), _W("wb"));
+	if(pFirstStartFlagFile == NULL)
+	{
+		Error("Unable to create first-start marker '%s'.\n",
+			cString::To8Char(msFirstStartFlagPath).c_str());
+		return false;
+	}
+
+	static const char marker[] = "completed\n";
+	bool bWritten = fwrite(marker, 1, sizeof(marker) - 1,
+		pFirstStartFlagFile) == sizeof(marker) - 1;
+	if(bWritten && fflush(pFirstStartFlagFile) != 0)
+		bWritten = false;
+	if(fclose(pFirstStartFlagFile) != 0)
+		bWritten = false;
+
+	if(bWritten == false || CheckFirstStartFlag() == false)
+	{
+		cPlatform::RemoveFile(msFirstStartFlagPath);
+		Error("Unable to persist first-start marker '%s'.\n",
+			cString::To8Char(msFirstStartFlagPath).c_str());
+		return false;
+	}
+
+	return true;
 }
 
 void cLuxBase::LowerFirstStartFlag()

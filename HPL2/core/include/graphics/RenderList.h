@@ -30,6 +30,9 @@ namespace hpl {
 
 	class iRenderable;
 	class iLight;
+	class iGpuProgram;
+	class iTexture;
+	class iVertexBuffer;
 	class cFrustum;
 	class cFogArea;
 
@@ -75,6 +78,32 @@ namespace hpl {
 
 	private:
 		void CompileArray(eRenderListType aType);
+
+#if defined(HPL2_VITA)
+		struct cVitaDiffuseSortKey
+		{
+			iRenderable *mpObject;
+			iGpuProgram *mpProgram;
+			iTexture *mvTextures[kMaxTextureUnits];
+			iVertexBuffer *mpVertexBuffer;
+			cMatrixf *mpModelMatrix;
+
+			bool operator==(const cVitaDiffuseSortKey& aOther) const;
+		};
+
+		struct cVitaDiffuseSortIndexLess
+		{
+			explicit cVitaDiffuseSortIndexLess(
+				const std::vector<cVitaDiffuseSortKey> *apKeys)
+				: mpKeys(apKeys) {}
+			bool operator()(unsigned int alLeft,
+				unsigned int alRight) const;
+
+			const std::vector<cVitaDiffuseSortKey> *mpKeys;
+		};
+
+		void CompileVitaDiffuseArray();
+#endif
 		
 		void FindNearestLargeSurfacePlane();
 
@@ -90,6 +119,18 @@ namespace hpl {
 		std::vector<cFogArea*> mvFogAreas;
 
 		tRenderableVec mvSortedArrays[eRenderListType_LastEnum];
+
+#if defined(HPL2_VITA)
+		// These caches belong to one render settings/list instance. They may live
+		// across maps, but stale object addresses are never dereferenced: a cached
+		// output is copied only after the current live source sequence and every
+		// comparator input match exactly.
+		std::vector<cVitaDiffuseSortKey> mvVitaDiffuseCurrentKeys;
+		std::vector<cVitaDiffuseSortKey> mvVitaDiffuseCachedSourceKeys;
+		std::vector<unsigned int> mvVitaDiffuseSortIndices;
+		tRenderableVec mvVitaDiffuseCachedSortedObjects;
+		bool mbVitaDiffuseSortCacheValid;
+#endif
 	};
 
 	//---------------------------------------------

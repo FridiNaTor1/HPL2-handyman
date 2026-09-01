@@ -91,6 +91,20 @@ namespace hpl {
 		NewtonBody *GetNewtonBody(){ return mpNewtonBody;}
 
 		void ClearForces();
+
+#if defined(HPL2_VITA)
+		// Newton invokes transform callbacks on its workers. Propagate those
+		// transforms through HPL's scene graph only after Newton has joined them.
+		void FlushVitaDeferredTransform();
+		bool HasVitaNewtonWorkPending() const
+		{
+			return mbVitaNewtonWorkPending;
+		}
+		void ClearVitaNewtonWorkPending()
+		{
+			mbVitaNewtonWorkPending = false;
+		}
+#endif
 		
 		void DeleteLowLevel();
 
@@ -105,6 +119,13 @@ namespace hpl {
 
 		cPhysicsBodyNewtonCallback *mpCallback;
 
+#if defined(HPL2_VITA)
+		bool mbVitaDeferredTransform;
+		bool mbVitaNewtonWorkPending;
+#endif
+		// Suppression must cover every physics body reached by scene-graph or
+		// client callbacks, rather than only the body whose Newton transform was
+		// deferred. This preserves the original global callback semantics.
 		static bool mbUseCallback;
 
 		//Properties

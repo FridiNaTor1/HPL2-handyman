@@ -146,6 +146,9 @@ namespace hpl {
 		////////////////////////////////////
 		//Setup vars
 		mlSleepCount = 60*5; //Start with high sleep count to make sure a looping particle system reaches equilibrium. 5 secs should eb enough!
+#if defined(HPL2_VITA)
+		mlLastViewportAcceptedFrame = -1;
+#endif
 
 		mbDying = false;
 		mfFrame =0;
@@ -233,7 +236,13 @@ namespace hpl {
 
 		//////////////////////////////
 		// Update sleep
-		if(IsDying()==false && iRenderer::GetRenderFrameCount() != mlRenderFrameCount)
+	#if defined(HPL2_VITA)
+		const int lLastSleepVisibleFrame = mlLastViewportAcceptedFrame;
+	#else
+		const int lLastSleepVisibleFrame = mlRenderFrameCount;
+	#endif
+		if(IsDying()==false &&
+			iRenderer::GetRenderFrameCount() != lLastSleepVisibleFrame)
 		{
 			if(mlSleepCount <= 0)return;
 			mlSleepCount--;
@@ -283,6 +292,13 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	bool iParticleEmitter::HasAuthoredDistanceFade() const
+	{
+		return mpParentSystem != NULL && mpParentSystem->GetFadeAtDistance();
+	}
+
+	//-----------------------------------------------------------------------
+
 	static inline void SetCol(float *apCol, const cColor &aCol)
 	{
 		apCol[0] = aCol.r;
@@ -313,8 +329,6 @@ namespace hpl {
 		// Get Data
 		float *pPosArray = mpVtxBuffer->GetFloatArray(eVertexBufferElement_Position);
 		float *pColArray = mpVtxBuffer->GetFloatArray(eVertexBufferElement_Color0);
-
-
 		//////////////////////////
 		// Set up color mul
         cColor colorMul = mpParentSystem->mColor;
@@ -372,6 +386,9 @@ namespace hpl {
 			mpVtxBuffer->SetElementNum(0);
 			return false;
 		}
+	#if defined(HPL2_VITA)
+		mlLastViewportAcceptedFrame = iRenderer::GetRenderFrameCount();
+	#endif
 		
 		//////////////////////////////
 		// RENDERING

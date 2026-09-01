@@ -160,8 +160,9 @@ void cLuxConfigHandler::SaveMainConfig()
 	/////////////////////
 	// Main
 	gpBase->mpMainConfig->SetBool("Main","LoadDebugMenu", mbLoadDebugMenu);
-	if(mbFirstStart) gpBase->RaiseFirstStartFlag();
-	//gpBase->mpMainConfig->SetBool("Main","FirstStart", false);
+	// The first-start marker is committed by cLuxBase::SaveConfig only after
+	// main_settings.cfg has been saved successfully. Creating it here could
+	// skip the setup flow on the next boot while losing the selected gamma.
 
 
 	gpBase->mpMainConfig->SetString("Main", "StartLanguage", msLangFile);

@@ -35,6 +35,13 @@
 #endif
 #if defined(HPL2_VITA)
 #include "LuxVitaGraphicsPolicy.h"
+#include "LuxPreMenu.h"
+#include "LuxVitaDataOptimizer.h"
+#include "LuxVitaDataOptimizationUiPolicy.h"
+#include "gui/GuiPopUpMessageBox.h"
+#include "gui/GuiSkin.h"
+#include "graphics/FontData.h"
+#include <sstream>
 #endif
 
 //////////////////////////////////////////////////////////////////////////
@@ -93,6 +100,23 @@ static int GetSSAOSamplesFromIndex(int alX)
 	return 3;
 }
 
+#if defined(HPL2_VITA)
+static bool VitaCompactionPopUpTextFits(cGuiSet* apSet,
+	const tWString& asTitle, const tWString& asText)
+{
+	if(apSet == NULL || apSet->GetSkin() == NULL) return false;
+	cGuiSkinFont* pFont =
+		apSet->GetSkin()->GetFont(eGuiSkinFont_Default);
+	if(pFont == NULL || pFont->mpFont == NULL) return false;
+	const float fTitleWidth = pFont->mpFont->GetLength(
+		pFont->mvSize, asTitle.c_str());
+	const float fTextWidth = pFont->mpFont->GetLength(
+		pFont->mvSize, asText.c_str());
+	return LuxVitaCompactionPopupFits(fTitleWidth, fTextWidth,
+		apSet->GetVirtualSize().x, 40.0f, 16.0f);
+}
+#endif
+
 //-----------------------------------------------------------------------
 
 cResourceVarsObject cLuxMainMenu_Options::mInitialValues = cResourceVarsObject();
@@ -143,6 +167,18 @@ cLuxMainMenu_Options::cLuxMainMenu_Options(cGuiSet *apGuiSet, cGuiSkin *apGuiSki
 #if defined(HPL2_VITA)
 	mpIVitaGammaPreviewLeft = NULL;
 	mpIVitaGammaPreviewRight = NULL;
+	mpBVitaDataOptimization = NULL;
+	mpLVitaDataOptimizationStatus = NULL;
+	mbVitaDataOptimizationCompletionKnown = false;
+	mbVitaDataOptimizationCompleted = false;
+	mpBVitaInstallCompaction = NULL;
+	mpLVitaInstallCompactionStatus = NULL;
+	mpVitaInstallCompactionTask = hplNew(cLuxVitaCompactionTask,
+		(cPlatform::GetDataDir(),
+		"ux0:data/Amnesia/cache/compaction-v1.journal"));
+	mVitaCompactionConfirmationStage =
+		eLuxVitaCompactionConfirmationStage_None;
+	mbVitaInstallCompactionAnalysisAwaiting = false;
 #endif
 }
 
@@ -150,6 +186,9 @@ cLuxMainMenu_Options::cLuxMainMenu_Options(cGuiSet *apGuiSet, cGuiSkin *apGuiSki
 
 cLuxMainMenu_Options::~cLuxMainMenu_Options()
 {
+#if defined(HPL2_VITA)
+	hplDelete(mpVitaInstallCompactionTask);
+#endif
 	STLDeleteAll(mvOptionData);
 }
 
@@ -341,6 +380,20 @@ void cLuxMainMenu_Options::AddGameOptions(cWidgetTab* apTab)
 	vPos.y += mpChBShowHints->GetSize().y + 15;
 
 	///////////////////////////////////////////////
+	// Hint text size Combobox. This port-only setting is deliberately kept in
+	// code because the original retail language archives are user-supplied.
+	pLabel = mpGuiSet->CreateWidgetLabel(vPos, -1, _W("Hint text size"), apTab);
+	mpCBHintTextSize = mpGuiSet->CreateWidgetComboBox(
+		vPos + cVector3f(pLabel->GetSize().x + 5,-2,0),
+		cVector2f(150,25), _W(""), apTab);
+	SetUpInput(pLabel, mpCBHintTextSize, false,
+		_W("Changes the size of hint messages."));
+	mpCBHintTextSize->AddItem(_W("Small"));
+	mpCBHintTextSize->AddItem(_W("Medium"));
+	mpCBHintTextSize->AddItem(_W("Large"));
+	vPos.y += mpCBHintTextSize->GetSize().y + 15;
+
+	///////////////////////////////////////////////
 	// Death Hints subtitles Checkbox
 	mpChBShowDeathHints = mpGuiSet->CreateWidgetCheckBox(vPos, 0, kTranslate("OptionsMenu","ShowDeathHints"), apTab);
 	SetUpInput(NULL, mpChBShowDeathHints, false, kTranslate("OptionsMenu", "ShowDeathHintsTip"));
@@ -384,7 +437,8 @@ void cLuxMainMenu_Options::AddGameOptions(cWidgetTab* apTab)
 	mpCBLanguage->SetFocusNavigation(eUIArrow_Down, mpChBShowSubtitles);
 	mpChBShowSubtitles->SetFocusNavigation(eUIArrow_Down, mpChBShowHints);
 	mpChBShowEffectSubtitles->SetFocusNavigation(eUIArrow_Down, mpChBShowHints);
-	mpChBShowHints->SetFocusNavigation(eUIArrow_Down, mpChBShowDeathHints);
+	mpChBShowHints->SetFocusNavigation(eUIArrow_Down, mpCBHintTextSize);
+	mpCBHintTextSize->SetFocusNavigation(eUIArrow_Down, mpChBShowDeathHints);
 	mpChBShowDeathHints->SetFocusNavigation(eUIArrow_Down, mpChBShowCrosshair);
 	mpChBShowCrosshair->SetFocusNavigation(eUIArrow_Down, mpCBFocusIconStyle);
 	if(mbShowCommentary)
@@ -409,7 +463,8 @@ void cLuxMainMenu_Options::AddGameOptions(cWidgetTab* apTab)
 	mpChBShowSubtitles->SetFocusNavigation(eUIArrow_Up, mpCBLanguage);
 	mpChBShowEffectSubtitles->SetFocusNavigation(eUIArrow_Up, mpCBLanguage);
 	mpChBShowHints->SetFocusNavigation(eUIArrow_Up, mpChBShowSubtitles);
-	mpChBShowDeathHints->SetFocusNavigation(eUIArrow_Up, mpChBShowHints);
+	mpCBHintTextSize->SetFocusNavigation(eUIArrow_Up, mpChBShowHints);
+	mpChBShowDeathHints->SetFocusNavigation(eUIArrow_Up, mpCBHintTextSize);
 	mpChBShowCrosshair->SetFocusNavigation(eUIArrow_Up, mpChBShowDeathHints);
 	mpCBFocusIconStyle->SetFocusNavigation(eUIArrow_Up, mpChBShowCrosshair);
 	if(mbShowCommentary)
@@ -479,8 +534,15 @@ void cLuxMainMenu_Options::AddGraphicsOptions(cWidgetTab* apTab)
 	apTab->SetUserData(mpBToggleShowGfxOptions);
 	apTab->GetTabLabel()->SetUserData(mpCBResolution);
 #elif defined(HPL2_VITA)
-	mpSGamma->SetFocusNavigation(eUIArrow_Down, mpBOK);
-	apTab->SetUserData(mpSGamma);
+	mpSGamma->SetFocusNavigation(eUIArrow_Down,
+		mpBVitaDataOptimization);
+	mpBVitaDataOptimization->SetFocusNavigation(eUIArrow_Up, mpSGamma);
+	mpBVitaDataOptimization->SetFocusNavigation(eUIArrow_Down,
+		mpBVitaInstallCompaction);
+	mpBVitaInstallCompaction->SetFocusNavigation(eUIArrow_Up,
+		mpBVitaDataOptimization);
+	mpBVitaInstallCompaction->SetFocusNavigation(eUIArrow_Down, mpBOK);
+	apTab->SetUserData(mpBVitaInstallCompaction);
 	apTab->GetTabLabel()->SetUserData(mpSGamma);
 #else
 	mpSGamma->SetFocusNavigation(eUIArrow_Down, mpBOK);
@@ -668,8 +730,56 @@ void cLuxMainMenu_Options::AddBasicGfxOptions(cWidgetDummy* apDummy)
 	}
 
 #if defined(HPL2_VITA)
+	// Keep this independent of the fixed render-quality policy: it manages the
+	// optional on-disk texture cache and remains useful after a first-launch
+	// deferral or failure.
+	cWidgetLabel* pOptimizerLabel = mpGuiSet->CreateWidgetLabel(
+		cVector3f(285, 22, 0.1f), cVector2f(250, 24),
+		_W("Vita texture cache"), apDummy);
+	mpBVitaDataOptimization = mpGuiSet->CreateWidgetButton(
+		cVector3f(285, 49, 0.1f), cVector2f(250, 34),
+		_W("Optimize game data"), apDummy);
+	mpBVitaDataOptimization->AddCallback(eGuiMessage_ButtonPressed, this,
+		kGuiCallback(VitaDataOptimization_OnPress));
+	SetUpInput(pOptimizerLabel, mpBVitaDataOptimization, false,
+		_W("Build or resume the optional Vita-sized texture cache. "
+			"Original Steam files are kept."));
+
+	mpLVitaDataOptimizationStatus = mpGuiSet->CreateWidgetLabel(
+		cVector3f(285, 92, 0.1f), cVector2f(250, 104), _W(""), apDummy);
+	mpLVitaDataOptimizationStatus->SetWordWrap(true);
+	mpLVitaDataOptimizationStatus->SetDefaultFontSize(cVector2f(14));
+	mpLVitaDataOptimizationStatus->SetDrawBackGround(true);
+	mpLVitaDataOptimizationStatus->SetBackGroundColor(cColor(0, 0.35f));
+
+	cWidgetLabel* pCompactionLabel = mpGuiSet->CreateWidgetLabel(
+		cVector3f(285, 204, 0.1f), cVector2f(250, 18),
+		_W("Optional space recovery"), apDummy);
+	pCompactionLabel->SetDefaultFontSize(cVector2f(14));
+	mpBVitaInstallCompaction = mpGuiSet->CreateWidgetButton(
+		cVector3f(285, 223, 0.1f), cVector2f(250, 30),
+		_W("Compact installation"), apDummy);
+	mpBVitaInstallCompaction->AddCallback(eGuiMessage_ButtonPressed, this,
+		kGuiCallback(VitaInstallCompaction_OnPress));
+	SetUpInput(pCompactionLabel, mpBVitaInstallCompaction, false,
+		_W("Review removable PC-only files and incompatible old retail map "
+			"caches. Textures and Custom Stories are never removed."));
+	mpLVitaInstallCompactionStatus = mpGuiSet->CreateWidgetLabel(
+		cVector3f(285, 254, 0.1f), cVector2f(250, 20), _W(""), apDummy);
+	mpLVitaInstallCompactionStatus->SetDefaultFontSize(cVector2f(12));
+	mpLVitaInstallCompactionStatus->SetClipActive(true);
+#endif
+
+#if defined(HPL2_VITA)
 	mpSGamma->SetFocusNavigation(eUIArrow_Up, mpBOK);
-	mpSGamma->SetFocusNavigation(eUIArrow_Down, mpBOK);
+	mpSGamma->SetFocusNavigation(eUIArrow_Down,
+		mpBVitaDataOptimization);
+	mpBVitaDataOptimization->SetFocusNavigation(eUIArrow_Up, mpSGamma);
+	mpBVitaDataOptimization->SetFocusNavigation(eUIArrow_Down,
+		mpBVitaInstallCompaction);
+	mpBVitaInstallCompaction->SetFocusNavigation(eUIArrow_Up,
+		mpBVitaDataOptimization);
+	mpBVitaInstallCompaction->SetFocusNavigation(eUIArrow_Down, mpBOK);
 #elif defined(__ANDROID__)
 	mpChBLimitFPS->SetFocusNavigation(eUIArrow_Down, mpCBTextureSizeLevel);
 #else
@@ -1308,6 +1418,12 @@ void cLuxMainMenu_Options::SetInputValues(cResourceVarsObject& aObj)
 		mpChBShowSubtitles->SetChecked(aObj.GetVarBool("ShowSubtitles"),false);
 		mpChBShowEffectSubtitles->SetChecked(aObj.GetVarBool("ShowEffectSubtitles"), false);
 		mpChBShowHints->SetChecked(aObj.GetVarBool("ShowHints"), false);
+		const eLuxHintTextSize hintTextSize = LuxHintTextSizeFromInt(
+			aObj.GetVarInt("HintTextSize", LuxHintTextSizeToConfig(
+				gpBase->mpHintHandler->GetHintTextSize())),
+			gpBase->mpHintHandler->GetHintTextSize());
+		mpCBHintTextSize->SetSelectedItem(
+			LuxHintTextSizeToConfig(hintTextSize), false, false);
 		mpChBShowDeathHints->SetChecked(aObj.GetVarBool("ShowDeathHints"), false);
 
 		mpChBShowCrosshair->SetChecked(aObj.GetVarBool("ShowCrosshair"), false);
@@ -1701,6 +1817,9 @@ void cLuxMainMenu_Options::ApplyChanges()
 		gpBase->mpMessageHandler->SetShowSubtitles(mpChBShowSubtitles->IsChecked());
 		gpBase->mpMessageHandler->SetShowEffectSubtitles(mpChBShowEffectSubtitles->IsChecked());
 		gpBase->mpHintHandler->SetActive(mpChBShowHints->IsChecked());
+		gpBase->mpHintHandler->SetHintTextSize(LuxHintTextSizeFromInt(
+			mpCBHintTextSize->GetSelectedItem(),
+			gpBase->mpHintHandler->GetHintTextSize()));
 		gpBase->mpPlayer->GetHelperDeath()->SetShowHint(mpChBShowDeathHints->IsChecked());
 
 		if(mbShowCommentary)
@@ -2017,6 +2136,198 @@ void cLuxMainMenu_Options::UpdateVitaGammaPreview(float afGamma)
 			cColor(fRight, fRight, fRight, 1.0f));
 	}
 }
+
+//-----------------------------------------------------------------------
+
+void cLuxMainMenu_Options::UpdateVitaDataOptimizationStatus()
+{
+	if(mpBVitaDataOptimization == NULL ||
+		mpLVitaDataOptimizationStatus == NULL)
+		return;
+
+	cLuxVitaDataOptimizer* pOptimizer = gpBase->mpPreMenu == NULL ? NULL :
+		gpBase->mpPreMenu->GetVitaDataOptimizer();
+	if(pOptimizer == NULL)
+	{
+		mpBVitaDataOptimization->SetText(_W("Optimization unavailable"));
+		mpBVitaDataOptimization->SetEnabled(false);
+		mpLVitaDataOptimizationStatus->SetText(
+			_W("The texture-cache service is unavailable."));
+		return;
+	}
+
+	const cLuxVitaDataOptimizationSnapshot snapshot =
+		pOptimizer->GetSnapshot();
+	const bool bRunning = pOptimizer->IsRunning();
+	if(snapshot.mPhase == eLuxVitaOptimizationPhase_Complete)
+	{
+		mbVitaDataOptimizationCompletionKnown = true;
+		mbVitaDataOptimizationCompleted = true;
+	}
+	else if(!mbVitaDataOptimizationCompletionKnown)
+	{
+		mbVitaDataOptimizationCompleted = pOptimizer->HasCompleted();
+		mbVitaDataOptimizationCompletionKnown = true;
+	}
+	const cLuxVitaOptimizationUiActions actions =
+		LuxVitaOptimizationUiActions(snapshot.mPhase, bRunning);
+
+	if(bRunning)
+	{
+		if(actions.mSecondary == eLuxVitaOptimizationUiAction_Cancel)
+		{
+			mpBVitaDataOptimization->SetText(_W("Cancel optimization"));
+			mpBVitaDataOptimization->SetEnabled(true);
+		}
+		else
+		{
+			mpBVitaDataOptimization->SetText(_W("Stopping safely..."));
+			mpBVitaDataOptimization->SetEnabled(false);
+		}
+	}
+	else if(mbVitaDataOptimizationCompleted)
+	{
+		mpBVitaDataOptimization->SetText(_W("Recheck optimization"));
+		// A later data transfer may add or replace files. Keep the completed cache
+		// verifiable without ever requiring the first-launch prompt again.
+		mpBVitaDataOptimization->SetEnabled(true);
+	}
+	else if(actions.mPrimary == eLuxVitaOptimizationUiAction_Start)
+	{
+		mpBVitaDataOptimization->SetText(
+			snapshot.mPhase == eLuxVitaOptimizationPhase_Failed ?
+			_W("Retry optimization") :
+			(snapshot.msMessage.find("cancelled") != std::string::npos ?
+				_W("Resume optimization") : _W("Optimize game data")));
+		mpBVitaDataOptimization->SetEnabled(true);
+	}
+	else
+	{
+		mpBVitaDataOptimization->SetText(_W("Optimization unavailable"));
+		mpBVitaDataOptimization->SetEnabled(false);
+	}
+
+	tWString status = snapshot.msMessage.empty() ?
+		(mbVitaDataOptimizationCompleted ?
+			_W("Supported material-texture cache is ready. Original files were kept.") :
+			_W("Optional cache not built. You can play without it.")) :
+		cString::To16Char(snapshot.msMessage);
+	if(snapshot.mlFilesTotal > 0)
+	{
+		const unsigned int percent = LuxVitaOptimizationProgressPercent(
+			snapshot.mlFilesDone, snapshot.mlFilesTotal);
+		status += _W("\n") +
+			cString::ToStringW(static_cast<unsigned long>(
+				snapshot.mlFilesDone)) + _W(" / ") +
+			cString::ToStringW(static_cast<unsigned long>(
+				snapshot.mlFilesTotal)) + _W(" textures (") +
+			cString::ToStringW(static_cast<unsigned long>(percent)) +
+			_W("%)");
+	}
+	if(!snapshot.msCurrentFile.empty())
+		status += _W("\n") + cString::To16Char(snapshot.msCurrentFile);
+	mpLVitaDataOptimizationStatus->SetText(status);
+	if(snapshot.mPhase == eLuxVitaOptimizationPhase_Failed)
+		mpLVitaDataOptimizationStatus->SetDefaultFontColor(
+			cColor(1.0f, 0.45f, 0.35f, 1.0f));
+	else if(mbVitaDataOptimizationCompleted)
+		mpLVitaDataOptimizationStatus->SetDefaultFontColor(
+			cColor(0.45f, 1.0f, 0.5f, 1.0f));
+	else
+		mpLVitaDataOptimizationStatus->SetDefaultFontColor(cColor(1));
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxMainMenu_Options::UpdateVitaInstallCompactionStatus()
+{
+	if(mpBVitaInstallCompaction == NULL ||
+		mpLVitaInstallCompactionStatus == NULL)
+		return;
+	if(mpVitaInstallCompactionTask == NULL)
+	{
+		mpBVitaInstallCompaction->SetText(_W("Compaction unavailable"));
+		mpBVitaInstallCompaction->SetEnabled(false);
+		mpLVitaInstallCompactionStatus->SetText(
+			_W("The compaction service is unavailable."));
+		return;
+	}
+
+	const cLuxVitaCompactionTaskSnapshot snapshot =
+		mpVitaInstallCompactionTask->GetSnapshot();
+	if(snapshot.mbRunning)
+	{
+		if(snapshot.mPhase == eLuxVitaCompactionTaskPhase_Cancelling)
+		{
+			mpBVitaInstallCompaction->SetText(_W("Stopping safely..."));
+			mpBVitaInstallCompaction->SetEnabled(false);
+		}
+		else
+		{
+			mpBVitaInstallCompaction->SetText(
+				snapshot.mPhase == eLuxVitaCompactionTaskPhase_Analyzing ?
+				_W("Cancel review") : _W("Cancel compaction"));
+			mpBVitaInstallCompaction->SetEnabled(true);
+		}
+		mpLVitaInstallCompactionStatus->SetDefaultFontColor(cColor(1));
+	}
+	else
+	{
+		mpBVitaInstallCompaction->SetText(_W("Compact installation"));
+		if(snapshot.mbFinished &&
+			snapshot.mResult == eLuxVitaCompactionResult_Complete)
+			mpLVitaInstallCompactionStatus->SetDefaultFontColor(
+				cColor(0.45f, 1.0f, 0.5f, 1.0f));
+		else if(snapshot.mbFinished &&
+			snapshot.mResult != eLuxVitaCompactionResult_NotConfirmed &&
+			snapshot.mResult != eLuxVitaCompactionResult_Cancelled)
+			mpLVitaInstallCompactionStatus->SetDefaultFontColor(
+				cColor(1.0f, 0.45f, 0.35f, 1.0f));
+		else
+			mpLVitaInstallCompactionStatus->SetDefaultFontColor(cColor(1));
+	}
+	if(!snapshot.mbRunning)
+		mpBVitaInstallCompaction->SetEnabled(true);
+
+	tWString status;
+	if(snapshot.mbRunning &&
+		snapshot.mPhase == eLuxVitaCompactionTaskPhase_Cancelling)
+	{
+		status = _W("Stopping safely...");
+	}
+	else if(snapshot.mbRunning &&
+		snapshot.mPhase == eLuxVitaCompactionTaskPhase_Analyzing)
+	{
+		status = _W("Reviewing installation");
+		if(snapshot.mlFilesScanned > 0)
+			status += _W(": ") +
+				cString::ToStringW(static_cast<unsigned long>(
+					snapshot.mlFilesScanned)) + _W(" files scanned");
+		status += _W("...");
+	}
+	else if(snapshot.mbRunning && snapshot.mlFilesTotal > 0)
+	{
+		status = _W("Removing ") +
+			cString::ToStringW(static_cast<unsigned long>(
+				snapshot.mlFilesDone)) + _W("/") +
+			cString::ToStringW(static_cast<unsigned long>(
+				snapshot.mlFilesTotal)) + _W(" reviewed files...");
+	}
+	else if(snapshot.msMessage.empty() && snapshot.mbFinished &&
+		snapshot.mResult != eLuxVitaCompactionResult_Complete &&
+		snapshot.mResult != eLuxVitaCompactionResult_Cancelled &&
+		snapshot.mResult != eLuxVitaCompactionResult_NotConfirmed)
+	{
+		// Finish deliberately tolerates allocation failure. Keep the terminal
+		// failure visible even when no diagnostic string could be retained.
+		status = _W("Compaction stopped safely after an error.");
+	}
+	else
+		status = snapshot.msMessage.empty() ?
+			_W("Review and confirm twice before removal.") :
+			cString::To16Char(snapshot.msMessage);
+	mpLVitaInstallCompactionStatus->SetText(status);
+}
 #endif
 
 //-----------------------------------------------------------------------
@@ -2204,6 +2515,8 @@ void cLuxMainMenu_Options::DumpInitialValues(cResourceVarsObject &aObj)
 	{
 		// Show hints
 		aObj.AddVarBool("ShowHints", gpBase->mpHintHandler->IsActive());
+		aObj.AddVarInt("HintTextSize", LuxHintTextSizeToConfig(
+			gpBase->mpHintHandler->GetHintTextSize()));
 		aObj.AddVarBool("ShowDeathHints", gpBase->mpPlayer->GetHelperDeath()->ShowHint());
 		aObj.AddVarBool("ShowSubtitles", gpBase->mpMessageHandler->ShowSubtitles());
 		aObj.AddVarBool("ShowEffectSubtitles", gpBase->mpMessageHandler->ShowEffectSubtitles());
@@ -2315,6 +2628,8 @@ void cLuxMainMenu_Options::DumpCurrentValues(cResourceVarsObject &aObj)
 	// Game options
 	{
 		aObj.AddVarBool("ShowHints",		mpChBShowHints->IsChecked());
+		aObj.AddVarInt("HintTextSize",
+			mpCBHintTextSize->GetSelectedItem());
 		aObj.AddVarBool("ShowDeathHints",	mpChBShowDeathHints->IsChecked());
 		aObj.AddVarBool("ShowSubtitles",	mpChBShowSubtitles->IsChecked());
 		aObj.AddVarBool("ShowEffectSubtitles", mpChBShowEffectSubtitles->IsChecked());
@@ -2439,10 +2754,19 @@ void cLuxMainMenu_Options::DumpCurrentValues(cResourceVarsObject &aObj)
 
 bool cLuxMainMenu_Options::Window_OnUpdate(iWidget* apWidget, const cGuiMessageData& aData)
 {
+#if defined(HPL2_VITA)
+	UpdateVitaDataOptimizationStatus();
+	UpdateVitaInstallCompactionStatus();
+#endif
 	///////////////////////////////////////////////////
 	// If there is a popup active, dont update tips
 	if(mpGuiSet->PopUpIsActive())
 		return true;
+#if defined(HPL2_VITA)
+	PollVitaInstallCompactionAnalysis();
+	if(mpGuiSet->PopUpIsActive())
+		return true;
+#endif
 
 	////////////////////////////////////////////////////
 	// Update Tip label fade
@@ -2563,6 +2887,349 @@ bool cLuxMainMenu_Options::GraphicsPreset_OnChange(iWidget* apWidget,
 	return true;
 }
 kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_Options, GraphicsPreset_OnChange);
+#endif
+
+//-----------------------------------------------------------------------
+
+#if defined(HPL2_VITA)
+bool cLuxMainMenu_Options::VitaDataOptimization_OnPress(iWidget* apWidget,
+	const cGuiMessageData& aData)
+{
+	cLuxVitaDataOptimizer* pOptimizer = gpBase->mpPreMenu == NULL ? NULL :
+		gpBase->mpPreMenu->GetVitaDataOptimizer();
+	if(pOptimizer == NULL) return true;
+
+	const cLuxVitaDataOptimizationSnapshot snapshot =
+		pOptimizer->GetSnapshot();
+	if(mbVitaDataOptimizationCompleted && !pOptimizer->IsRunning())
+	{
+		mbVitaDataOptimizationCompleted = false;
+		mbVitaDataOptimizationCompletionKnown = true;
+		(void)pOptimizer->Start();
+		UpdateVitaDataOptimizationStatus();
+		return true;
+	}
+	const cLuxVitaOptimizationUiActions actions =
+		LuxVitaOptimizationUiActions(snapshot.mPhase,
+			pOptimizer->IsRunning());
+	if(actions.mSecondary == eLuxVitaOptimizationUiAction_Cancel)
+		pOptimizer->RequestCancel();
+	else if(actions.mPrimary == eLuxVitaOptimizationUiAction_Start)
+		(void)pOptimizer->Start();
+	UpdateVitaDataOptimizationStatus();
+	return true;
+}
+kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_Options,
+	VitaDataOptimization_OnPress);
+
+//-----------------------------------------------------------------------
+
+bool cLuxMainMenu_Options::VitaInstallCompaction_OnPress(iWidget* apWidget,
+	const cGuiMessageData& aData)
+{
+	if(mpVitaInstallCompactionTask == NULL) return true;
+	if(mpVitaInstallCompactionTask->IsRunning())
+	{
+		mpVitaInstallCompactionTask->RequestCancel();
+		UpdateVitaInstallCompactionStatus();
+		return true;
+	}
+
+	mVitaCompactionConfirmationStage =
+		eLuxVitaCompactionConfirmationStage_None;
+	mbVitaInstallCompactionAnalysisAwaiting = true;
+	if(!mpVitaInstallCompactionTask->StartAnalysis())
+	{
+		mbVitaInstallCompactionAnalysisAwaiting = false;
+		mpGuiSet->CreatePopUpMessageBox(_W("Compact installation"),
+			_W("The background installation review could not be started."),
+			_W("OK"), _W(""), NULL, NULL);
+		return true;
+	}
+	UpdateVitaInstallCompactionStatus();
+	return true;
+}
+kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_Options,
+	VitaInstallCompaction_OnPress);
+
+//-----------------------------------------------------------------------
+
+void cLuxMainMenu_Options::PollVitaInstallCompactionAnalysis()
+{
+	if(!mbVitaInstallCompactionAnalysisAwaiting ||
+		mpVitaInstallCompactionTask == NULL ||
+		mpVitaInstallCompactionTask->IsRunning())
+		return;
+	try
+	{
+		const cLuxVitaCompactionTaskSnapshot snapshot =
+			mpVitaInstallCompactionTask->GetSnapshot();
+		if(snapshot.mbAnalysisReady &&
+			snapshot.mPhase == eLuxVitaCompactionTaskPhase_AnalysisReady)
+		{
+			std::string error;
+			if(!mpVitaInstallCompactionTask->ConsumeAnalysis(
+				mVitaInstallCompactionPlan, error))
+				return;
+			mbVitaInstallCompactionAnalysisAwaiting = false;
+			if(mVitaInstallCompactionPlan.mvItems.empty())
+			{
+				mpGuiSet->CreatePopUpMessageBox(_W("Compact installation"),
+					_W("No reviewed PC-only files or old retail map caches remain."),
+					_W("OK"), _W(""), NULL, NULL);
+				return;
+			}
+			mVitaCompactionConfirmationStage =
+				eLuxVitaCompactionConfirmationStage_Previewing;
+			mVitaInstallCompactionPreviewCursor =
+				cLuxVitaCompactionPreviewCursor();
+			ShowVitaInstallCompactionPreviewPage();
+			return;
+		}
+		if(snapshot.mbFinished)
+			mbVitaInstallCompactionAnalysisAwaiting = false;
+	}
+	catch(...)
+	{
+		mbVitaInstallCompactionAnalysisAwaiting = false;
+		mVitaCompactionConfirmationStage =
+			eLuxVitaCompactionConfirmationStage_None;
+		RestoreVitaOptionsFocus();
+	}
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxMainMenu_Options::ShowVitaInstallCompactionPreviewPage()
+{
+	if(mVitaCompactionConfirmationStage !=
+		eLuxVitaCompactionConfirmationStage_Previewing)
+		return;
+	try
+	{
+		const tWString title = _W("Review exact delete targets");
+		cLuxVitaCompactionPreviewPage page;
+		tWString pageText;
+		bool visiblePageBuilt = false;
+		for(std::size_t textBytes = 100; textBytes >= 64; --textBytes)
+		{
+			cLuxVitaCompactionPreviewPage candidate;
+			std::string error;
+			if(!LuxVitaBuildCompactionPreviewPage(
+				mVitaInstallCompactionPlan,
+				mVitaInstallCompactionPreviewCursor, textBytes, 3,
+				candidate, error))
+			{
+				if(textBytes == 64) break;
+				continue;
+			}
+			const tWString candidateText =
+				cString::To16Char(candidate.msText);
+			if(candidateText.empty() ||
+				cString::S16BitToUTF8(candidateText) != candidate.msText ||
+				!VitaCompactionPopUpTextFits(mpGuiSet, title,
+					candidateText))
+			{
+				if(textBytes == 64) break;
+				continue;
+			}
+			page = candidate;
+			pageText = candidateText;
+			visiblePageBuilt = true;
+			break;
+		}
+		if(!visiblePageBuilt)
+		{
+			mVitaCompactionConfirmationStage =
+				eLuxVitaCompactionConfirmationStage_None;
+			RestoreVitaOptionsFocus();
+			mpGuiSet->CreatePopUpMessageBox(_W("Compact installation"),
+				_W("An exact target cannot fit safely on this display."),
+				_W("OK"), _W(""), NULL, NULL);
+			return;
+		}
+		mVitaInstallCompactionPreviewCursor = page.mNext;
+		mpGuiSet->SetDrawFocus(gpBase->mpInputHandler->IsGamepadPresent());
+		cGuiPopUpMessageBox* pPopUp = mpGuiSet->CreatePopUpMessageBox(
+			title, pageText, page.mbHasMore ? _W("Next") : _W("Done"),
+			_W("Cancel"), this,
+			kGuiCallback(VitaInstallCompaction_PreviewPage));
+		pPopUp->GetGuiSet()->SetDrawFocus(mpGuiSet->GetDrawFocus());
+		pPopUp->SetKillOnEscapeKey(false);
+	}
+	catch(...)
+	{
+		mVitaCompactionConfirmationStage =
+			eLuxVitaCompactionConfirmationStage_None;
+		RestoreVitaOptionsFocus();
+	}
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxMainMenu_Options::RestoreVitaOptionsFocus()
+{
+	mpGuiSet->SetDrawFocus(gpBase->mpInputHandler->IsGamepadPresent());
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxMainMenu_Options::ShowVitaInstallCompactionFirstConfirmation()
+{
+	if(mVitaCompactionConfirmationStage !=
+		eLuxVitaCompactionConfirmationStage_PlanReviewed)
+		return;
+
+	try
+	{
+		std::ostringstream summary;
+		summary << mVitaInstallCompactionPlan.mvItems.size()
+			<< " paths shown; "
+			<< mVitaInstallCompactionPlan.mlReclaimableBytes
+			<< " bytes. Confirm permanent removal (1 of 2)?";
+		const tWString title = _W("Compact installation");
+		const tWString text = cString::To16Char(summary.str());
+		if(!VitaCompactionPopUpTextFits(mpGuiSet, title, text))
+		{
+			mVitaCompactionConfirmationStage =
+				eLuxVitaCompactionConfirmationStage_None;
+			RestoreVitaOptionsFocus();
+			return;
+		}
+		mpGuiSet->SetDrawFocus(gpBase->mpInputHandler->IsGamepadPresent());
+		cGuiPopUpMessageBox* pPopUp = mpGuiSet->CreatePopUpMessageBox(
+			title, text, _W("Continue"), _W("Cancel"), this,
+			kGuiCallback(VitaInstallCompaction_FirstConfirmation));
+		pPopUp->GetGuiSet()->SetDrawFocus(mpGuiSet->GetDrawFocus());
+		pPopUp->SetKillOnEscapeKey(false);
+	}
+	catch(...)
+	{
+		mVitaCompactionConfirmationStage =
+			eLuxVitaCompactionConfirmationStage_None;
+		RestoreVitaOptionsFocus();
+	}
+}
+
+//-----------------------------------------------------------------------
+
+bool cLuxMainMenu_Options::VitaInstallCompaction_PreviewPage(
+	iWidget* apWidget, const cGuiMessageData& aData)
+{
+	if(aData.mlVal != 0 || mVitaCompactionConfirmationStage !=
+		eLuxVitaCompactionConfirmationStage_Previewing)
+	{
+		mVitaCompactionConfirmationStage =
+			eLuxVitaCompactionConfirmationStage_None;
+		RestoreVitaOptionsFocus();
+		return true;
+	}
+	if(mVitaInstallCompactionPreviewCursor.mlItemIndex <
+		mVitaInstallCompactionPlan.mvItems.size() ||
+		mVitaInstallCompactionPreviewCursor.mlPathByteOffset != 0)
+	{
+		ShowVitaInstallCompactionPreviewPage();
+		return true;
+	}
+	mVitaCompactionConfirmationStage =
+		LuxVitaCompleteCompactionPlanReview(
+			mVitaCompactionConfirmationStage, true);
+	if(mVitaCompactionConfirmationStage ==
+		eLuxVitaCompactionConfirmationStage_PlanReviewed)
+		ShowVitaInstallCompactionFirstConfirmation();
+	else
+		RestoreVitaOptionsFocus();
+	return true;
+}
+kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_Options,
+	VitaInstallCompaction_PreviewPage);
+
+//-----------------------------------------------------------------------
+
+bool cLuxMainMenu_Options::VitaInstallCompaction_FirstConfirmation(
+	iWidget* apWidget, const cGuiMessageData& aData)
+{
+	if(aData.mlVal != 0)
+	{
+		mVitaCompactionConfirmationStage =
+			LuxVitaAdvanceCompactionConfirmation(
+				mVitaCompactionConfirmationStage, false);
+		RestoreVitaOptionsFocus();
+		return true;
+	}
+	mVitaCompactionConfirmationStage = LuxVitaAdvanceCompactionConfirmation(
+		mVitaCompactionConfirmationStage, true);
+	if(mVitaCompactionConfirmationStage !=
+		eLuxVitaCompactionConfirmationStage_FirstAccepted)
+	{
+		RestoreVitaOptionsFocus();
+		return true;
+	}
+	try
+	{
+		std::ostringstream warning;
+		warning << "Permanently remove "
+			<< mVitaInstallCompactionPlan.mvItems.size()
+			<< " files? Restore by recopying Steam data.";
+		const tWString title = _W("Final confirmation");
+		const tWString text = cString::To16Char(warning.str());
+		if(!VitaCompactionPopUpTextFits(mpGuiSet, title, text))
+		{
+			mVitaCompactionConfirmationStage =
+				eLuxVitaCompactionConfirmationStage_None;
+			RestoreVitaOptionsFocus();
+			return true;
+		}
+		mpGuiSet->SetDrawFocus(gpBase->mpInputHandler->IsGamepadPresent());
+		cGuiPopUpMessageBox* pPopUp = mpGuiSet->CreatePopUpMessageBox(
+			title, text, _W("Remove"), _W("Keep files"), this,
+			kGuiCallback(VitaInstallCompaction_FinalConfirmation));
+		pPopUp->GetGuiSet()->SetDrawFocus(mpGuiSet->GetDrawFocus());
+		pPopUp->SetKillOnEscapeKey(false);
+	}
+	catch(...)
+	{
+		mVitaCompactionConfirmationStage =
+			eLuxVitaCompactionConfirmationStage_None;
+		RestoreVitaOptionsFocus();
+	}
+	return true;
+}
+kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_Options,
+	VitaInstallCompaction_FirstConfirmation);
+
+//-----------------------------------------------------------------------
+
+bool cLuxMainMenu_Options::VitaInstallCompaction_FinalConfirmation(
+	iWidget* apWidget, const cGuiMessageData& aData)
+{
+	RestoreVitaOptionsFocus();
+	if(aData.mlVal != 0)
+	{
+		mVitaCompactionConfirmationStage =
+			LuxVitaAdvanceCompactionConfirmation(
+				mVitaCompactionConfirmationStage, false);
+		return true;
+	}
+	mVitaCompactionConfirmationStage = LuxVitaAdvanceCompactionConfirmation(
+		mVitaCompactionConfirmationStage, true);
+	const bool bAuthorized = LuxVitaCompactionIsAuthorized(
+		mVitaCompactionConfirmationStage);
+	mVitaCompactionConfirmationStage =
+		eLuxVitaCompactionConfirmationStage_None;
+	if(!bAuthorized || mpVitaInstallCompactionTask == NULL) return true;
+	if(!mpVitaInstallCompactionTask->Start(
+		mVitaInstallCompactionPlan, bAuthorized))
+	{
+		mpGuiSet->CreatePopUpMessageBox(_W("Compact installation"),
+			_W("The reviewed compaction task could not be started."),
+			_W("OK"), _W(""), NULL, NULL);
+	}
+	UpdateVitaInstallCompactionStatus();
+	return true;
+}
+kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_Options,
+	VitaInstallCompaction_FinalConfirmation);
 #endif
 
 //-----------------------------------------------------------------------
@@ -2738,9 +3405,31 @@ kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_Options, UIPressCancel);
 
 void cLuxMainMenu_Options::OnSetActive(bool abX)
 {
+#if defined(HPL2_VITA)
+	if(!abX)
+	{
+		mVitaCompactionConfirmationStage =
+			eLuxVitaCompactionConfirmationStage_None;
+		mbVitaInstallCompactionAnalysisAwaiting = false;
+		cLuxVitaDataOptimizer* pOptimizer =
+			gpBase->mpPreMenu == NULL ? NULL :
+			gpBase->mpPreMenu->GetVitaDataOptimizer();
+		if(pOptimizer != NULL && pOptimizer->IsRunning())
+			(void)pOptimizer->CancelAndWait();
+		if(mpVitaInstallCompactionTask != NULL &&
+			mpVitaInstallCompactionTask->IsRunning())
+			(void)mpVitaInstallCompactionTask->CancelAndWait();
+		UpdateVitaDataOptimizationStatus();
+		UpdateVitaInstallCompactionStatus();
+	}
+#endif
+
 	// If the key config menu is open, dont touch anything. Else, set up initial values.
 	if(abX)
 	{
+#if defined(HPL2_VITA)
+		UpdateVitaDataOptimizationStatus();
+#endif
 		SetTabNavigation(mpTabGame->GetParentTabFrame()->GetTabOnTop(), true);
 
 		if(mbKeyConfigOpen==false)

@@ -82,6 +82,13 @@ namespace hpl {
 		unsigned int Select(const cCandidate *apCandidates,
 			unsigned int alCandidateCount, cCandidate *apOutput)
 		{
+			// The retail Vita policy owns exactly one direct-light slot. Resolve
+			// that case in one candidate pass while preserving the same duplicate
+			// normalization, priority ordering and 25-percent retention threshold
+			// as the general four-slot algorithm below.
+			if(mlSlotLimit == 1)
+				return SelectOneSlot(apCandidates, alCandidateCount, apOutput);
+
 			bool vRetained[kMaxSlots] = { false, false, false, false };
 			for(unsigned int slot = 0; slot < mlSlotLimit; ++slot)
 			{
@@ -266,6 +273,63 @@ namespace hpl {
 					aRetained.mlGameplayPriority;
 			}
 			return aChallenger.mfScore > aRetained.mfScore * 1.25f;
+		}
+
+		unsigned int SelectOneSlot(const cCandidate *apCandidates,
+			unsigned int alCandidateCount, cCandidate *apOutput)
+		{
+			const bool bHadRetained = mbOccupied[0];
+			const void *pRetainedId = bHadRetained
+				? mvSlots[0].mpStableId : NULL;
+			bool bFoundRetained = false;
+			bool bFoundChallenger = false;
+			cCandidate retained;
+			cCandidate challenger;
+			cStronger stronger;
+
+			if(apCandidates != NULL)
+			{
+				for(unsigned int i = 0; i < alCandidateCount; ++i)
+				{
+					if(apCandidates[i].mpStableId == NULL) continue;
+					cCandidate candidate = apCandidates[i];
+					candidate.mfScore = NormalizeScore(candidate.mfScore);
+					if(bHadRetained && candidate.mpStableId == pRetainedId)
+					{
+						if(!bFoundRetained || stronger(candidate, retained))
+							retained = candidate;
+						bFoundRetained = true;
+					}
+					else
+					{
+						if(!bFoundChallenger || stronger(candidate, challenger))
+							challenger = candidate;
+						bFoundChallenger = true;
+					}
+				}
+			}
+
+			if(bFoundRetained)
+			{
+				mvSlots[0] = retained;
+				mbOccupied[0] = true;
+				if(bFoundChallenger && CanReplace(challenger, retained))
+					mvSlots[0] = challenger;
+			}
+			else if(bFoundChallenger)
+			{
+				mvSlots[0] = challenger;
+				mbOccupied[0] = true;
+			}
+			else
+			{
+				mvSlots[0] = cCandidate();
+				mbOccupied[0] = false;
+			}
+
+			if(!mbOccupied[0]) return 0;
+			if(apOutput != NULL) apOutput[0] = mvSlots[0];
+			return 1;
 		}
 
 		int FindReplacementSlot(const cCandidate& aChallenger,

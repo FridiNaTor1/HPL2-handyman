@@ -71,9 +71,98 @@ OPTION(HPL2_ENABLE_PARALLEL_SKINNING
 OPTION(HPL2_VITA_DEBUG_DIAGNOSTICS
     "Enable Vita debug log capture and diagnostic input shortcuts"
     OFF)
+OPTION(HPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT
+    "Allocate only the Vita forward scene color/depth targets in dedicated CDRAM"
+    OFF)
+OPTION(HPL2_VITA_FORWARD_SCENE_COLOR_CDRAM_EXPERIMENT
+    "Allocate only the Vita forward scene-color target in dedicated CDRAM"
+    OFF)
+OPTION(HPL2_VITA_FORWARD_SCENE_DEPTH_CDRAM_EXPERIMENT
+    "Allocate only the Vita forward scene-depth target in dedicated CDRAM"
+    OFF)
+IF((HPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT OR
+    HPL2_VITA_FORWARD_SCENE_COLOR_CDRAM_EXPERIMENT OR
+    HPL2_VITA_FORWARD_SCENE_DEPTH_CDRAM_EXPERIMENT) AND
+   NOT HPL2_VITA_DEBUG_DIAGNOSTICS)
+    MESSAGE(FATAL_ERROR
+        "Vita forward scene CDRAM experiments are restricted to diagnostics builds")
+ENDIF()
+IF(HPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT AND
+   (HPL2_VITA_FORWARD_SCENE_COLOR_CDRAM_EXPERIMENT OR
+    HPL2_VITA_FORWARD_SCENE_DEPTH_CDRAM_EXPERIMENT))
+    MESSAGE(FATAL_ERROR
+        "The combined Vita scene CDRAM experiment cannot be mixed with a selective experiment")
+ENDIF()
+IF(HPL2_VITA_FORWARD_SCENE_COLOR_CDRAM_EXPERIMENT AND
+   HPL2_VITA_FORWARD_SCENE_DEPTH_CDRAM_EXPERIMENT)
+    MESSAGE(FATAL_ERROR
+        "The selective Vita scene CDRAM experiments are mutually exclusive; "
+        "use HPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT to select both scene targets")
+ENDIF()
 OPTION(HPL2_VITA_RUNTIME_SHADER_COMPILER
     "Build the optional Vita runtime Cg compiler recovery path"
     OFF)
+IF(VITA)
+    SET(_HPL2_VITA_FORWARD_SCENE_WIDTH_DEFINED OFF)
+    SET(_HPL2_VITA_FORWARD_SCENE_HEIGHT_DEFINED OFF)
+    IF(DEFINED HPL2_VITA_FORWARD_SCENE_WIDTH)
+        SET(_HPL2_VITA_FORWARD_SCENE_WIDTH_DEFINED ON)
+    ENDIF()
+    IF(DEFINED HPL2_VITA_FORWARD_SCENE_HEIGHT)
+        SET(_HPL2_VITA_FORWARD_SCENE_HEIGHT_DEFINED ON)
+    ENDIF()
+    IF(NOT _HPL2_VITA_FORWARD_SCENE_WIDTH_DEFINED STREQUAL
+           _HPL2_VITA_FORWARD_SCENE_HEIGHT_DEFINED)
+        MESSAGE(FATAL_ERROR
+            "HPL2_VITA_FORWARD_SCENE_WIDTH and HPL2_VITA_FORWARD_SCENE_HEIGHT must be set together")
+    ENDIF()
+
+    IF(_HPL2_VITA_FORWARD_SCENE_WIDTH_DEFINED)
+        SET(_HPL2_VITA_FORWARD_SCENE_WIDTH
+            "${HPL2_VITA_FORWARD_SCENE_WIDTH}")
+        SET(_HPL2_VITA_FORWARD_SCENE_HEIGHT
+            "${HPL2_VITA_FORWARD_SCENE_HEIGHT}")
+    ELSE()
+        SET(_HPL2_VITA_FORWARD_SCENE_WIDTH 480)
+        SET(_HPL2_VITA_FORWARD_SCENE_HEIGHT 272)
+    ENDIF()
+
+    IF(NOT _HPL2_VITA_FORWARD_SCENE_WIDTH MATCHES "^[1-9][0-9]*$")
+        MESSAGE(FATAL_ERROR
+            "HPL2_VITA_FORWARD_SCENE_WIDTH must be a positive decimal integer")
+    ENDIF()
+    IF(NOT _HPL2_VITA_FORWARD_SCENE_HEIGHT MATCHES "^[1-9][0-9]*$")
+        MESSAGE(FATAL_ERROR
+            "HPL2_VITA_FORWARD_SCENE_HEIGHT must be a positive decimal integer")
+    ENDIF()
+    IF(_HPL2_VITA_FORWARD_SCENE_WIDTH GREATER 960 OR
+       _HPL2_VITA_FORWARD_SCENE_HEIGHT GREATER 544)
+        MESSAGE(FATAL_ERROR
+            "The Vita forward scene extent must not exceed the 960x544 display")
+    ENDIF()
+    MATH(EXPR _HPL2_VITA_FORWARD_SCENE_ASPECT_ERROR
+        "${_HPL2_VITA_FORWARD_SCENE_WIDTH} * 17 - ${_HPL2_VITA_FORWARD_SCENE_HEIGHT} * 30")
+    IF(_HPL2_VITA_FORWARD_SCENE_ASPECT_ERROR LESS 0)
+        MATH(EXPR _HPL2_VITA_FORWARD_SCENE_ASPECT_ERROR
+            "-${_HPL2_VITA_FORWARD_SCENE_ASPECT_ERROR}")
+    ENDIF()
+    IF(_HPL2_VITA_FORWARD_SCENE_ASPECT_ERROR GREATER 15)
+        MESSAGE(FATAL_ERROR
+            "The Vita forward scene extent must preserve the 30:17 display aspect within half a pixel")
+    ENDIF()
+
+    SET(HPL2_VITA_FORWARD_SCENE_WIDTH
+        "${_HPL2_VITA_FORWARD_SCENE_WIDTH}" CACHE STRING
+        "Fixed Vita internal 3D scene width" FORCE)
+    SET(HPL2_VITA_FORWARD_SCENE_HEIGHT
+        "${_HPL2_VITA_FORWARD_SCENE_HEIGHT}" CACHE STRING
+        "Fixed Vita internal 3D scene height" FORCE)
+    UNSET(_HPL2_VITA_FORWARD_SCENE_WIDTH)
+    UNSET(_HPL2_VITA_FORWARD_SCENE_HEIGHT)
+    UNSET(_HPL2_VITA_FORWARD_SCENE_WIDTH_DEFINED)
+    UNSET(_HPL2_VITA_FORWARD_SCENE_HEIGHT_DEFINED)
+    UNSET(_HPL2_VITA_FORWARD_SCENE_ASPECT_ERROR)
+ENDIF()
 SET(HPL2_VITA_FORWARD_SPOT_SHADOWS_DEFAULT OFF)
 OPTION(HPL2_VITA_FORWARD_SPOT_SHADOWS
     "Enable the bounded single-spotlight shadow path in the Vita forward renderer"
@@ -220,6 +309,9 @@ SET(HPL2_DEFINES
     PUBLIC $<$<BOOL:${HPL2_ENABLE_UPDATE_TIMING}>:HPL2_ENABLE_UPDATE_TIMING>
     PUBLIC $<$<BOOL:${VITA}>:HPL2_VITA=1>
     PUBLIC $<$<BOOL:${HPL2_VITA_DEBUG_DIAGNOSTICS}>:HPL2_VITA_DEBUG_DIAGNOSTICS=1>
+    PUBLIC $<$<BOOL:${HPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT}>:HPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT=1>
+    PUBLIC $<$<BOOL:${HPL2_VITA_FORWARD_SCENE_COLOR_CDRAM_EXPERIMENT}>:HPL2_VITA_FORWARD_SCENE_COLOR_CDRAM_EXPERIMENT=1>
+    PUBLIC $<$<BOOL:${HPL2_VITA_FORWARD_SCENE_DEPTH_CDRAM_EXPERIMENT}>:HPL2_VITA_FORWARD_SCENE_DEPTH_CDRAM_EXPERIMENT=1>
     PUBLIC $<$<BOOL:${HPL2_VITA_RUNTIME_SHADER_COMPILER}>:HPL2_VITA_RUNTIME_SHADER_COMPILER=1>
     PUBLIC $<$<BOOL:${HPL2_VITA_FORWARD_SPOT_SHADOWS_ENABLED}>:HPL2_VITA_FORWARD_SPOT_SHADOWS=1>
     PUBLIC $<$<BOOL:${HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS_ENABLED}>:HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS=1>
@@ -377,7 +469,13 @@ IF(VITA)
 ENDIF()
 
 IF(HPL2_ENABLE_VULKAN)
-    FIND_PACKAGE(Vulkan 1.3 REQUIRED)
+    IF(ANDROID)
+        # Android's renderer uses core Vulkan 1.1 plus
+        # VK_KHR_dynamic_rendering on pre-1.3 drivers.
+        FIND_PACKAGE(Vulkan 1.1 REQUIRED)
+    ELSE()
+        FIND_PACKAGE(Vulkan 1.3 REQUIRED)
+    ENDIF()
     IF(WIN32 OR ANDROID OR HPL2_TARGET_AARCH64)
         IF(ANDROID AND DEFINED HPL2_ANDROID_SHADERC_TARGET AND
            TARGET ${HPL2_ANDROID_SHADERC_TARGET})
@@ -453,6 +551,7 @@ ELSEIF(VITA)
         sources/impl/PlatformSDL.cpp
 		sources/impl/TextureVitaGxm.cpp
         sources/impl/VertexBufferVitaGxm.cpp
+		sources/impl/VitaDdsMipReader.cpp
         sources/impl/VitaGxmContext.cpp
 		sources/impl/VitaGxmForwardShaderSources.cpp
     )
@@ -739,6 +838,14 @@ target_include_directories(HPL2
 target_compile_definitions(HPL2
     ${HPL2_DEFINES}
 )
+IF(VITA)
+    # Consumers such as Amnesia include the same renderer policy headers as
+    # the engine. Export one validated pair so no translation unit can retain
+    # the header defaults while HPL2 uses a diagnostic override.
+    TARGET_COMPILE_DEFINITIONS(HPL2 PUBLIC
+        HPL2_VITA_FORWARD_SCENE_WIDTH=${HPL2_VITA_FORWARD_SCENE_WIDTH}
+        HPL2_VITA_FORWARD_SCENE_HEIGHT=${HPL2_VITA_FORWARD_SCENE_HEIGHT})
+ENDIF()
 
 IF(HPL2_BUILD_LEGACY_DEPENDENCIES)
     # Newton collision serialization is not compatible between the retail
@@ -819,6 +926,7 @@ IF(VITA)
         SceAppMgr_stub
         SceAppUtil_stub
         SceCommonDialog_stub
+        SceIme_stub
     )
     IF(HPL2_VITA_RUNTIME_SHADER_COMPILER)
         IF(NOT HPL2_VITASHARK_LINK_TARGET)
@@ -991,10 +1099,288 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         -Wall -Wextra -Werror -pedantic-errors)
 endif()
 add_test(NAME EngineRenderFramePolicyTest COMMAND EngineRenderFramePolicyTest)
+AddStandaloneTestTarget(VitaParticleEmitterSleepPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaParticleEmitterSleepPolicyTest.cpp
+)
+target_compile_definitions(VitaParticleEmitterSleepPolicyTest PRIVATE
+    HPL2_PARTICLE_EMITTER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/scene/ParticleEmitter.cpp"
+    HPL2_PARTICLE_EMITTER_HEADER_PATH="${CMAKE_CURRENT_SOURCE_DIR}/include/scene/ParticleEmitter.h")
+set_target_properties(VitaParticleEmitterSleepPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaParticleEmitterSleepPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaParticleEmitterSleepPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaParticleEmitterSleepPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaParticleEmitterSleepPolicyTest
+    COMMAND VitaParticleEmitterSleepPolicyTest)
+AddStandaloneTestTarget(VitaSelectiveLodPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaSelectiveLodPolicyTest.cpp
+)
+set_target_properties(VitaSelectiveLodPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaSelectiveLodPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaSelectiveLodPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaSelectiveLodPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaSelectiveLodPolicyTest COMMAND VitaSelectiveLodPolicyTest)
+AddStandaloneTestTarget(VitaGxmMemoryDomainPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmMemoryDomainPolicyTest.cpp
+)
+set_target_properties(VitaGxmMemoryDomainPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaGxmMemoryDomainPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaGxmMemoryDomainPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaGxmMemoryDomainPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaGxmMemoryDomainPolicyTest
+    COMMAND VitaGxmMemoryDomainPolicyTest)
+AddStandaloneTestTarget(VitaGxmCdramSourcePolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmCdramSourcePolicyTest.cpp
+)
+target_compile_definitions(VitaGxmCdramSourcePolicyTest PRIVATE
+    HPL2_VITA_GXM_CONTEXT_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/VitaGxmContext.cpp"
+    HPL2_VITA_GXM_CONTEXT_HEADER_PATH="${CMAKE_CURRENT_SOURCE_DIR}/include/impl/VitaGxmContext.h"
+	HPL2_VITA_GXM_DEPTH_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/DepthStencilBufferVitaGxm.cpp"
+	HPL2_VITA_GXM_TEXTURE_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/TextureVitaGxm.cpp"
+	HPL2_GRAPHICS_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/graphics/Graphics.cpp"
+	HPL2_VITA_FORWARD_RENDERER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/graphics/RendererVitaForward.cpp")
+set_target_properties(VitaGxmCdramSourcePolicyTest PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaGxmCdramSourcePolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaGxmCdramSourcePolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaGxmCdramSourcePolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaGxmCdramSourcePolicyTest
+    COMMAND VitaGxmCdramSourcePolicyTest)
+AddStandaloneTestTarget(VitaPhysicsDiagnosticsPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaPhysicsDiagnosticsPolicyTest.cpp
+)
+target_compile_definitions(VitaPhysicsDiagnosticsPolicyTest PRIVATE
+    HPL2_PHYSICS_WORLD_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/physics/PhysicsWorld.cpp"
+    HPL2_PHYSICS_NEWTON_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/PhysicsWorldNewton.cpp"
+    HPL2_WORLD_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/scene/World.cpp"
+    HPL2_DEVLINK_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../amnesia/src/game/LuxVitaDevLink.cpp")
+set_target_properties(VitaPhysicsDiagnosticsPolicyTest PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaPhysicsDiagnosticsPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaPhysicsDiagnosticsPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaPhysicsDiagnosticsPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaPhysicsDiagnosticsPolicyTest
+    COMMAND VitaPhysicsDiagnosticsPolicyTest)
+AddStandaloneTestTarget(VitaNewton30HzPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaNewton30HzPolicyTest.cpp
+)
+set_target_properties(VitaNewton30HzPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaNewton30HzPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaNewton30HzPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaNewton30HzPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaNewton30HzPolicyTest COMMAND VitaNewton30HzPolicyTest)
+AddStandaloneTestTarget(VitaMainMenuPhysicsPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaMainMenuPhysicsPolicyTest.cpp
+)
+target_compile_definitions(VitaMainMenuPhysicsPolicyTest PRIVATE
+    HPL2_WORLD_HEADER_PATH="${CMAKE_CURRENT_SOURCE_DIR}/include/scene/World.h"
+    HPL2_WORLD_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/scene/World.cpp"
+    HPL2_MAIN_MENU_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../amnesia/src/game/LuxMainMenu.cpp")
+set_target_properties(VitaMainMenuPhysicsPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaMainMenuPhysicsPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaMainMenuPhysicsPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaMainMenuPhysicsPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaMainMenuPhysicsPolicyTest
+    COMMAND VitaMainMenuPhysicsPolicyTest)
+AddStandaloneTestTarget(VitaPhysicsRayClipPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaPhysicsRayClipPolicyTest.cpp
+)
+target_compile_definitions(VitaPhysicsRayClipPolicyTest PRIVATE
+    HPL2_VITA=1
+    HPL2_PHYSICS_TYPES_HEADER_PATH="${CMAKE_CURRENT_SOURCE_DIR}/include/physics/PhysicsTypes.h"
+    HPL2_PHYSICS_NEWTON_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/PhysicsWorldNewton.cpp"
+    HPL2_CHARACTER_BODY_HEADER_PATH="${CMAKE_CURRENT_SOURCE_DIR}/include/physics/CharacterBody.h"
+    HPL2_CHARACTER_BODY_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/physics/CharacterBody.cpp"
+    HPL2_LUX_MAP_HELPER_HEADER_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../amnesia/src/game/LuxMapHelper.h"
+    HPL2_LUX_MAP_HELPER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../amnesia/src/game/LuxMapHelper.cpp")
+set_target_properties(VitaPhysicsRayClipPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaPhysicsRayClipPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaPhysicsRayClipPolicyTest PRIVATE
+        -Wall -Wextra -Werror -Wno-unknown-pragmas
+        -Wno-unused-parameter -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaPhysicsRayClipPolicyTest PRIVATE
+        -Wall -Wextra -Werror -Wno-unknown-pragmas
+        -Wno-unused-parameter)
+endif()
+add_test(NAME VitaPhysicsRayClipPolicyTest
+    COMMAND VitaPhysicsRayClipPolicyTest)
 AddStandaloneTestTarget(VitaForwardShadowPolicyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaForwardShadowPolicyTest.cpp
 )
 add_test(NAME VitaForwardShadowPolicyTest COMMAND VitaForwardShadowPolicyTest)
+AddStandaloneTestTarget(VitaForwardResolutionPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaForwardResolutionPolicyTest.cpp
+)
+target_compile_definitions(VitaForwardResolutionPolicyTest PRIVATE
+    HPL2_VITA_FORWARD_EXPECTED_SCENE_WIDTH=480
+    HPL2_VITA_FORWARD_EXPECTED_SCENE_HEIGHT=272)
+AddStandaloneTestTarget(VitaForwardResolution768PolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaForwardResolutionPolicyTest.cpp
+)
+target_compile_definitions(VitaForwardResolution768PolicyTest PRIVATE
+    HPL2_VITA_FORWARD_SCENE_WIDTH=768
+    HPL2_VITA_FORWARD_SCENE_HEIGHT=435
+    HPL2_VITA_FORWARD_EXPECTED_SCENE_WIDTH=768
+    HPL2_VITA_FORWARD_EXPECTED_SCENE_HEIGHT=435)
+AddStandaloneTestTarget(VitaForwardResolutionNativePolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaForwardResolutionPolicyTest.cpp
+)
+target_compile_definitions(VitaForwardResolutionNativePolicyTest PRIVATE
+    HPL2_VITA_FORWARD_SCENE_WIDTH=960
+    HPL2_VITA_FORWARD_SCENE_HEIGHT=544
+    HPL2_VITA_FORWARD_EXPECTED_SCENE_WIDTH=960
+    HPL2_VITA_FORWARD_EXPECTED_SCENE_HEIGHT=544)
+set(_vita_forward_resolution_policy_tests
+    VitaForwardResolutionPolicyTest
+    VitaForwardResolution768PolicyTest
+    VitaForwardResolutionNativePolicyTest)
+foreach(_vita_forward_resolution_policy_test
+        IN LISTS _vita_forward_resolution_policy_tests)
+    set_target_properties(${_vita_forward_resolution_policy_test} PROPERTIES
+        CXX_STANDARD 98
+        CXX_STANDARD_REQUIRED YES
+        CXX_EXTENSIONS NO)
+    if(MSVC)
+        target_compile_options(${_vita_forward_resolution_policy_test}
+            PRIVATE /W4 /WX)
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(${_vita_forward_resolution_policy_test}
+            PRIVATE -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(${_vita_forward_resolution_policy_test}
+            PRIVATE -Wall -Wextra -Werror -pedantic-errors)
+    endif()
+    add_test(NAME ${_vita_forward_resolution_policy_test}
+        COMMAND ${_vita_forward_resolution_policy_test})
+endforeach()
+unset(_vita_forward_resolution_policy_test)
+unset(_vita_forward_resolution_policy_tests)
+AddStandaloneTestTarget(VitaMaterialTexturePolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaMaterialTexturePolicyTest.cpp
+)
+target_compile_definitions(VitaMaterialTexturePolicyTest PRIVATE
+    HPL2_MATERIAL_MANAGER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/resources/MaterialManager.cpp")
+set_target_properties(VitaMaterialTexturePolicyTest PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaMaterialTexturePolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaMaterialTexturePolicyTest PRIVATE
+        -Wall -Wextra -Werror -Wno-unknown-pragmas -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaMaterialTexturePolicyTest PRIVATE
+        -Wall -Wextra -Werror -Wno-unknown-pragmas)
+endif()
+add_test(NAME VitaMaterialTexturePolicyTest
+    COMMAND VitaMaterialTexturePolicyTest)
+AddStandaloneTestTarget(VitaMaterialTextureFeaturePolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaMaterialTexturePolicyTest.cpp
+)
+target_compile_definitions(VitaMaterialTextureFeaturePolicyTest PRIVATE
+    HPL2_MATERIAL_MANAGER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/resources/MaterialManager.cpp"
+    HPL2_VITA_FORWARD_CUBEMAP_REFLECTIONS=1)
+set_target_properties(VitaMaterialTextureFeaturePolicyTest PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaMaterialTextureFeaturePolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaMaterialTextureFeaturePolicyTest PRIVATE
+        -Wall -Wextra -Werror -Wno-unknown-pragmas -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaMaterialTextureFeaturePolicyTest PRIVATE
+        -Wall -Wextra -Werror -Wno-unknown-pragmas)
+endif()
+add_test(NAME VitaMaterialTextureFeaturePolicyTest
+    COMMAND VitaMaterialTextureFeaturePolicyTest)
+AddStandaloneTestTarget(VitaMapCachePolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaMapCachePolicyTest.cpp
+)
+target_compile_definitions(VitaMapCachePolicyTest PRIVATE
+    HPL2_WORLD_LOADER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/resources/WorldLoaderHplMap.cpp")
+set_target_properties(VitaMapCachePolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaMapCachePolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaMapCachePolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaMapCachePolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaMapCachePolicyTest COMMAND VitaMapCachePolicyTest)
 AddStandaloneTestTarget(VitaForwardGoboPolicyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaForwardGoboPolicyTest.cpp
 )
@@ -1053,6 +1439,26 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 add_test(NAME VitaForwardLightBroadPhasePolicyTest
     COMMAND VitaForwardLightBroadPhasePolicyTest)
+AddStandaloneTestTarget(VitaRenderListSortPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaRenderListSortPolicyTest.cpp
+)
+target_compile_definitions(VitaRenderListSortPolicyTest PRIVATE
+    HPL2_RENDER_LIST_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/graphics/RenderList.cpp")
+set_target_properties(VitaRenderListSortPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaRenderListSortPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaRenderListSortPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaRenderListSortPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaRenderListSortPolicyTest
+    COMMAND VitaRenderListSortPolicyTest)
 AddStandaloneTestTarget(VitaForwardFalloffPolicyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaForwardFalloffPolicyTest.cpp
 )
@@ -1120,6 +1526,29 @@ AddStandaloneTestTarget(VitaGxmPipelineKeyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmPipelineKeyTest.cpp
 )
 add_test(NAME VitaGxmPipelineKeyTest COMMAND VitaGxmPipelineKeyTest)
+AddStandaloneTestTarget(VitaGxmNormalMatrixPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmNormalMatrixPolicyTest.cpp
+)
+add_test(NAME VitaGxmNormalMatrixPolicyTest
+    COMMAND VitaGxmNormalMatrixPolicyTest)
+AddStandaloneTestTarget(VitaGxmVisibilityPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmVisibilityPolicyTest.cpp
+)
+set_target_properties(VitaGxmVisibilityPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaGxmVisibilityPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaGxmVisibilityPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaGxmVisibilityPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaGxmVisibilityPolicyTest
+    COMMAND VitaGxmVisibilityPolicyTest)
 AddStandaloneTestTarget(VitaGxmUniformBufferPolicyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmUniformBufferPolicyTest.cpp
 )
@@ -1144,6 +1573,30 @@ AddStandaloneTestTarget(VitaGxmResourcePolicyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmResourcePolicyTest.cpp
 )
 add_test(NAME VitaGxmResourcePolicyTest COMMAND VitaGxmResourcePolicyTest)
+AddStandaloneTestTarget(VitaGxmRetirementBatchPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmRetirementBatchPolicyTest.cpp
+)
+target_compile_definitions(VitaGxmRetirementBatchPolicyTest PRIVATE
+    HPL2_VITA_GXM_CONTEXT_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/VitaGxmContext.cpp"
+    HPL2_VITA_GXM_LOW_LEVEL_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/LowLevelGraphicsVitaGxm.cpp"
+    HPL2_LOW_LEVEL_GRAPHICS_HEADER_PATH="${CMAKE_CURRENT_SOURCE_DIR}/include/graphics/LowLevelGraphics.h"
+    HPL2_LUX_MAP_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../amnesia/src/game/LuxMap.cpp"
+    HPL2_LUX_MAP_HANDLER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../amnesia/src/game/LuxMapHandler.cpp")
+set_target_properties(VitaGxmRetirementBatchPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaGxmRetirementBatchPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaGxmRetirementBatchPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaGxmRetirementBatchPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaGxmRetirementBatchPolicyTest
+    COMMAND VitaGxmRetirementBatchPolicyTest)
 AddStandaloneTestTarget(VitaGxmTexturePolicyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmTexturePolicyTest.cpp
 )
@@ -1179,6 +1632,47 @@ AddStandaloneTestTarget(VitaGxmMipSelectionPolicyTest
 )
 add_test(NAME VitaGxmMipSelectionPolicyTest
     COMMAND VitaGxmMipSelectionPolicyTest)
+AddStandaloneTestTarget(VitaDdsMipPolicyTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaDdsMipPolicyTest.cpp
+)
+target_compile_definitions(VitaDdsMipPolicyTest PRIVATE
+    HPL2_VITA_DDS_READER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/VitaDdsMipReader.cpp"
+    HPL2_TEXTURE_MANAGER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/resources/TextureManager.cpp")
+set_target_properties(VitaDdsMipPolicyTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaDdsMipPolicyTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaDdsMipPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaDdsMipPolicyTest PRIVATE
+        -Wall -Wextra -Werror -pedantic-errors)
+endif()
+add_test(NAME VitaDdsMipPolicyTest COMMAND VitaDdsMipPolicyTest)
+AddTestTarget(VitaDdsMipFileTest
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaDdsMipFileTest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/VitaDdsMipReader.cpp
+)
+target_compile_definitions(VitaDdsMipFileTest PRIVATE
+    HPL2_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    HPL2_VITA_DDS_TEST_OPEN_PROBE=1)
+set_target_properties(VitaDdsMipFileTest PROPERTIES
+    CXX_STANDARD 98
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+if(MSVC)
+    target_compile_options(VitaDdsMipFileTest PRIVATE /W4 /WX)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(VitaDdsMipFileTest PRIVATE
+        -Wall -Wextra -Werror -Wno-unknown-pragmas)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(VitaDdsMipFileTest PRIVATE
+        -Wall -Wextra -Werror -Wno-unknown-pragmas)
+endif()
+add_test(NAME VitaDdsMipFileTest COMMAND VitaDdsMipFileTest)
 AddStandaloneTestTarget(VitaGxmClipPolicyTest
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaGxmClipPolicyTest.cpp
 )
@@ -1277,6 +1771,54 @@ IF(UNIX AND NOT VITA AND NOT ANDROID)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaStartupPolicyTest.cpp
     )
     add_test(NAME VitaStartupPolicyTest COMMAND VitaStartupPolicyTest)
+ENDIF()
+IF(NOT VITA AND NOT ANDROID)
+	AddStandaloneTestTarget(VitaOALNonBlockingPolicyTest
+		${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaOALNonBlockingPolicyTest.cpp
+	)
+		target_compile_definitions(VitaOALNonBlockingPolicyTest PRIVATE
+			HPL2_OAL_SOURCE_MANAGER_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../dependencies/OALWrapper/sources/OAL_SourceManager.cpp"
+			HPL2_OAL_DEVICE_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../dependencies/OALWrapper/sources/OAL_Device.cpp"
+			HPL2_OAL_PLAYBACK_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../dependencies/OALWrapper/sources/OAL_Playback.cpp"
+			HPL2_OPENAL_CHANNEL_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/impl/OpenALSoundChannel.cpp"
+			HPL2_SOUND_ENTITY_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/scene/SoundEntity.cpp")
+		set_target_properties(VitaOALNonBlockingPolicyTest PROPERTIES
+			CXX_STANDARD 98
+			CXX_STANDARD_REQUIRED YES
+			CXX_EXTENSIONS NO)
+		if(MSVC)
+			target_compile_options(VitaOALNonBlockingPolicyTest PRIVATE /W4 /WX)
+		elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+			target_compile_options(VitaOALNonBlockingPolicyTest PRIVATE
+				-Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+		elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+			target_compile_options(VitaOALNonBlockingPolicyTest PRIVATE
+				-Wall -Wextra -Werror -pedantic-errors)
+		endif()
+		add_test(NAME VitaOALNonBlockingPolicyTest
+			COMMAND VitaOALNonBlockingPolicyTest)
+	AddStandaloneTestTarget(VitaSoundStreamingPolicyTest
+		${CMAKE_CURRENT_SOURCE_DIR}/tests/VitaSoundStreamingPolicyTest.cpp
+	)
+	target_compile_definitions(VitaSoundStreamingPolicyTest PRIVATE
+		HPL2_LUX_HELP_FUNCS_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../amnesia/src/game/LuxHelpFuncs.cpp"
+		HPL2_SOUND_ENTITY_DATA_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/sound/SoundEntityData.cpp"
+		HPL2_SOUND_MANAGER_SOURCE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/sources/resources/SoundManager.cpp")
+	set_target_properties(VitaSoundStreamingPolicyTest PROPERTIES
+		CXX_STANDARD 98
+		CXX_STANDARD_REQUIRED YES
+		CXX_EXTENSIONS NO)
+	if(MSVC)
+		target_compile_options(VitaSoundStreamingPolicyTest PRIVATE /W4 /WX)
+	elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+		target_compile_options(VitaSoundStreamingPolicyTest PRIVATE
+			-Wall -Wextra -Werror -pedantic-errors -fno-permissive)
+	elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+		target_compile_options(VitaSoundStreamingPolicyTest PRIVATE
+			-Wall -Wextra -Werror -pedantic-errors)
+	endif()
+	add_test(NAME VitaSoundStreamingPolicyTest
+		COMMAND VitaSoundStreamingPolicyTest)
 ENDIF()
 
 IF(HPL2_ENABLE_VULKAN)

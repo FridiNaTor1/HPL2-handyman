@@ -11,7 +11,10 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "build-vita.sh"
 REPOSITORY_ROOT = SCRIPT.parents[3]
+AMNESIA_CMAKE = REPOSITORY_ROOT / "amnesia/src/CMakeLists.txt"
 GAME_CMAKE = REPOSITORY_ROOT / "amnesia/src/game/CMakeLists.txt"
+LUX_BASE = REPOSITORY_ROOT / "amnesia/src/game/LuxBase.cpp"
+ANDROID_GRADLE = REPOSITORY_ROOT / "amnesia/src/android/app/build.gradle"
 VITA_ENTRY_CMAKE = REPOSITORY_ROOT / "amnesia/src/vita/CMakeLists.txt"
 HPL2_CMAKE = REPOSITORY_ROOT / "HPL2/core/CMakeLists.txt"
 GPU_SHADER_SOURCE = (
@@ -47,6 +50,225 @@ class BuildVitaVariantTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
+
+    def create_game_dependencies(self) -> None:
+        library_directory = self.sdk / "arm-vita-eabi/lib"
+        library_directory.mkdir(parents=True, exist_ok=True)
+        for name in ("libSDL2.a", "libopenal.a", "libtheoradec.a"):
+            (library_directory / name).write_bytes(b"test\n")
+
+    def run_release(self, **overrides: str) -> subprocess.CompletedProcess[str]:
+        self.create_game_dependencies()
+        environment = os.environ.copy()
+        environment.pop("HPL2_VITA_FORWARD_SCENE_WIDTH", None)
+        environment.pop("HPL2_VITA_FORWARD_SCENE_HEIGHT", None)
+        environment.pop("HPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT", None)
+        environment.pop(
+            "HPL2_VITA_FORWARD_SCENE_COLOR_CDRAM_EXPERIMENT", None
+        )
+        environment.pop(
+            "HPL2_VITA_FORWARD_SCENE_DEPTH_CDRAM_EXPERIMENT", None
+        )
+        environment.update(
+            {
+                "VITASDK": str(self.sdk),
+                "HPL2_VITA_BUILD_VARIANT": "release",
+                "VITA_BUILD_DIR": str(self.root / "release-build"),
+                "HPL2_TEST_CMAKE_CAPTURE": str(self.capture),
+                "HPL2_VITA_DEVLINK_HOST": "192.0.2.10",
+            }
+        )
+        environment.update(overrides)
+        return subprocess.run(
+            [str(SCRIPT)],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=environment,
+        )
+
+    def test_default_scene_extent_is_forwarded_as_one_pair(self) -> None:
+        completed = self.run_release()
+
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        arguments = self.capture.read_text(encoding="utf-8")
+        self.assertIn("<-DHPL2_VITA_FORWARD_SCENE_WIDTH=480>", arguments)
+        self.assertIn("<-DHPL2_VITA_FORWARD_SCENE_HEIGHT=272>", arguments)
+
+    def test_public_release_identity_is_1_5(self) -> None:
+        self.assertIn(
+            'set(VERSION "1.5.0")',
+            AMNESIA_CMAKE.read_text(encoding="utf-8"),
+        )
+        game_cmake = GAME_CMAKE.read_text(encoding="utf-8")
+        self.assertIn(
+            'set(HPL2_VITA_VPK_NAME "Amnesia-Vita-01.50.vpk")',
+            game_cmake,
+        )
+        self.assertIn("\n\t\tVERSION 01.50\n", game_cmake)
+        lux_base = LUX_BASE.read_text(encoding="utf-8")
+        self.assertIn("#define kCurrentVersion_Main 1", lux_base)
+        self.assertIn("#define kCurrentVersion_Minor 5", lux_base)
+        android_gradle = ANDROID_GRADLE.read_text(encoding="utf-8")
+        self.assertIn('versionName "1.5.0"', android_gradle)
+        self.assertIn("versionCode 2", android_gradle)
+
+    def test_diagnostic_scene_extent_override_is_forwarded(self) -> None:
+        completed = self.run_release(
+            HPL2_VITA_FORWARD_SCENE_WIDTH="768",
+            HPL2_VITA_FORWARD_SCENE_HEIGHT="435",
+        )
+
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        arguments = self.capture.read_text(encoding="utf-8")
+        self.assertIn("<-DHPL2_VITA_FORWARD_SCENE_WIDTH=768>", arguments)
+        self.assertIn("<-DHPL2_VITA_FORWARD_SCENE_HEIGHT=435>", arguments)
+
+    def test_scene_cdram_experiment_defaults_off(self) -> None:
+        completed = self.run_release()
+
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        arguments = self.capture.read_text(encoding="utf-8")
+        self.assertIn(
+            "<-DHPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT=OFF>",
+            arguments,
+        )
+        self.assertIn(
+            "<-DHPL2_VITA_FORWARD_SCENE_COLOR_CDRAM_EXPERIMENT=OFF>",
+            arguments,
+        )
+        self.assertIn(
+            "<-DHPL2_VITA_FORWARD_SCENE_DEPTH_CDRAM_EXPERIMENT=OFF>",
+            arguments,
+        )
+
+    def test_diagnostics_scene_cdram_experiment_is_forwarded(self) -> None:
+        completed = self.run_release(
+            HPL2_VITA_BUILD_VARIANT="diagnostics",
+            HPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT="ON",
+            HPL2_VITA_FORWARD_SCENE_WIDTH="480",
+            HPL2_VITA_FORWARD_SCENE_HEIGHT="272",
+        )
+
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        arguments = self.capture.read_text(encoding="utf-8")
+        self.assertIn(
+            "<-DHPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT=ON>",
+            arguments,
+        )
+
+    def test_diagnostics_requires_an_explicit_pc_address(self) -> None:
+        completed = self.run_release(
+            HPL2_VITA_BUILD_VARIANT="diagnostics",
+            HPL2_VITA_DEVLINK_HOST="",
+        )
+
+        self.assertEqual(2, completed.returncode)
+        self.assertIn("Set HPL2_VITA_DEVLINK_HOST", completed.stderr)
+        self.assertFalse(self.capture.exists())
+
+    def test_scene_cdram_experiment_rejects_invalid_value(self) -> None:
+        completed = self.run_release(
+            HPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT="AUTO",
+        )
+
+        self.assertEqual(2, completed.returncode)
+        self.assertIn("must be ON or OFF", completed.stderr)
+        self.assertFalse(self.capture.exists())
+
+    def test_selective_scene_cdram_experiments_are_forwarded(self) -> None:
+        for variable, argument in (
+            (
+                "HPL2_VITA_FORWARD_SCENE_COLOR_CDRAM_EXPERIMENT",
+                "<-DHPL2_VITA_FORWARD_SCENE_COLOR_CDRAM_EXPERIMENT=ON>",
+            ),
+            (
+                "HPL2_VITA_FORWARD_SCENE_DEPTH_CDRAM_EXPERIMENT",
+                "<-DHPL2_VITA_FORWARD_SCENE_DEPTH_CDRAM_EXPERIMENT=ON>",
+            ),
+        ):
+            with self.subTest(variable=variable):
+                if self.capture.exists():
+                    self.capture.unlink()
+                completed = self.run_release(
+                    HPL2_VITA_BUILD_VARIANT="diagnostics",
+                    **{variable: "ON"},
+                )
+                self.assertEqual(0, completed.returncode, completed.stderr)
+                arguments = self.capture.read_text(encoding="utf-8")
+                self.assertIn(argument, arguments)
+
+    def test_selective_scene_cdram_experiments_reject_invalid_values(
+        self,
+    ) -> None:
+        for variable in (
+            "HPL2_VITA_FORWARD_SCENE_COLOR_CDRAM_EXPERIMENT",
+            "HPL2_VITA_FORWARD_SCENE_DEPTH_CDRAM_EXPERIMENT",
+        ):
+            with self.subTest(variable=variable):
+                completed = self.run_release(**{variable: "AUTO"})
+                self.assertEqual(2, completed.returncode)
+                self.assertIn("must be ON or OFF", completed.stderr)
+                self.assertFalse(self.capture.exists())
+
+    def test_scene_cdram_modes_are_mutually_exclusive(self) -> None:
+        conflicting_modes = (
+            {
+                "HPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT": "ON",
+                "HPL2_VITA_FORWARD_SCENE_COLOR_CDRAM_EXPERIMENT": "ON",
+            },
+            {
+                "HPL2_VITA_FORWARD_SCENE_COLOR_CDRAM_EXPERIMENT": "ON",
+                "HPL2_VITA_FORWARD_SCENE_DEPTH_CDRAM_EXPERIMENT": "ON",
+            },
+        )
+        for overrides in conflicting_modes:
+            with self.subTest(overrides=overrides):
+                completed = self.run_release(**overrides)
+                self.assertEqual(2, completed.returncode)
+                self.assertIn("CDRAM experiment", completed.stderr)
+                self.assertFalse(self.capture.exists())
+
+    def test_scene_extent_rejects_a_partial_pair(self) -> None:
+        completed = self.run_release(
+            HPL2_VITA_FORWARD_SCENE_WIDTH="480",
+        )
+
+        self.assertEqual(2, completed.returncode)
+        self.assertIn("must be set together", completed.stderr)
+        self.assertFalse(self.capture.exists())
+
+    def test_scene_extent_rejects_invalid_pairs(self) -> None:
+        invalid_pairs = (
+            ("480px", "272", "positive decimal integer"),
+            ("0", "0", "positive decimal integer"),
+            ("961", "544", "must not exceed"),
+            ("480", "271", "preserve the 30:17"),
+        )
+        for width, height, expected_error in invalid_pairs:
+            with self.subTest(width=width, height=height):
+                if self.capture.exists():
+                    self.capture.unlink()
+                completed = self.run_release(
+                    HPL2_VITA_FORWARD_SCENE_WIDTH=width,
+                    HPL2_VITA_FORWARD_SCENE_HEIGHT=height,
+                )
+                self.assertEqual(2, completed.returncode)
+                self.assertIn(expected_error, completed.stderr)
+                self.assertFalse(self.capture.exists())
+
+    def test_scene_extent_is_a_public_hpl2_build_contract(self) -> None:
+        cmake_source = HPL2_CMAKE.read_text(encoding="utf-8")
+        public_definitions = (
+            "TARGET_COMPILE_DEFINITIONS(HPL2 PUBLIC\n"
+            "        HPL2_VITA_FORWARD_SCENE_WIDTH="
+            "${HPL2_VITA_FORWARD_SCENE_WIDTH}\n"
+            "        HPL2_VITA_FORWARD_SCENE_HEIGHT="
+            "${HPL2_VITA_FORWARD_SCENE_HEIGHT})"
+        )
+        self.assertIn(public_definitions, cmake_source)
+        self.assertIn("target_link_libraries(Amnesia HPL2)",
+                      GAME_CMAKE.read_text(encoding="utf-8"))
 
     def test_gxm_smoke_uses_isolated_dependency_free_entry_point(self) -> None:
         build_dir = self.root / "gxm-build"
@@ -157,7 +379,7 @@ class BuildVitaVariantTest(unittest.TestCase):
         self.assertIn(
             "<-DHPL2_VITA_RUNTIME_SHADER_COMPILER=OFF>", arguments
         )
-        self.assertIn("<Amnesia-Vita-01.00.vpk-vpk>", arguments)
+        self.assertIn("<Amnesia-Vita-01.50.vpk-vpk>", arguments)
 
     def test_preview_keeps_runtime_shader_compiler(self) -> None:
         library_directory = self.sdk / "arm-vita-eabi/lib"

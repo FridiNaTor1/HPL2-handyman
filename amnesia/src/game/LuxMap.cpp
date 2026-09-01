@@ -32,6 +32,10 @@
 #include "LuxProgressLogHandler.h"
 #include "LuxEffectHandler.h"
 #include "LuxMapHandler.h"
+#include "LuxScriptHandler.h"
+#if defined(HPL2_VITA)
+#include "LuxVitaMapWarmupPolicy.h"
+#endif
 
 #include "LuxEnemy.h"
 #include "LuxEnemyPathfinder.h"
@@ -40,6 +44,12 @@
 #include "LuxProp_Item.h"
 #include "LuxProp_Lamp.h"
 #include "LuxArea_Sticky.h"
+
+#include "graphics/LowLevelGraphics.h"
+#if defined(HPL2_VITA)
+#include "resources/Resources.h"
+#include "resources/SoundEntityManager.h"
+#endif
 
 #include <sstream>
 
@@ -94,6 +104,12 @@ cLuxMap::cLuxMap(const tString& asName)
 
 cLuxMap::~cLuxMap()
 {
+	// Native Vita map resources are destroyed in dense texture/mesh bursts. The
+	// optional backend scope establishes one GPU idle point for the whole world;
+	// other backends keep their normal destruction behavior.
+	cLowLevelGraphicsResourceRetirementScope retirementScope(
+		mpEngine->GetGraphics()->GetLowLevel());
+
 	STLDeleteAll(mlstTimers);
 	
 	STLDeleteAll(mlstLampLightConnections);
@@ -333,6 +349,51 @@ void cLuxMap::AfterWorldLoadEntitySetup()
 
 void cLuxMap::OnEnter(bool abRunScript, bool abFirstTime)
 {
+	gpBase->mpScriptHandler->ClearMissingReferenceWarnings();
+
+#if defined(HPL2_VITA)
+	// Rainy Hall creates its one-shot rose-petal effect during the visible
+	// wake-up sequence but omits it from the map's authored preload list. Move
+	// only that bounded retail resource load under the existing map load screen.
+	const char* pParticleWarmup = LuxVitaMapEntryParticleWarmup(
+		msName, gpBase->mpCustomStory != NULL);
+	if(pParticleWarmup != NULL)
+	{
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const unsigned long lWarmupStart = cPlatform::GetApplicationTime();
+#endif
+		gpBase->PreloadParticleSystem(pParticleWarmup);
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		Log("[vita-map-warmup] Preloaded '%s' for '%s' in %lu ms.\n",
+			pParticleWarmup, msName.c_str(),
+			cPlatform::GetApplicationTime() - lWarmupStart);
+#endif
+	}
+
+	// These three one-shots are created by timers after the player becomes
+	// visible. Cache only their small .snt descriptors now; CreateSoundEntity
+	// does not decode or retain any of the underlying Ogg variants here.
+	for(unsigned int lSoundIndex = 0; ; ++lSoundIndex)
+	{
+		const char* pSoundWarmup = LuxVitaMapEntrySoundDescriptorWarmup(
+			msName, gpBase->mpCustomStory != NULL, lSoundIndex);
+		if(pSoundWarmup == NULL) break;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const unsigned long lWarmupStart = cPlatform::GetApplicationTime();
+#endif
+		cSoundEntityData* pSoundData = gpBase->mpEngine->GetResources()
+			->GetSoundEntityManager()->CreateSoundEntity(pSoundWarmup);
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		Log("[vita-map-warmup] Cached sound descriptor '%s' for '%s' "
+			"in %lu ms (ok=%d).\n", pSoundWarmup, msName.c_str(),
+			cPlatform::GetApplicationTime() - lWarmupStart,
+			pSoundData != NULL ? 1 : 0);
+#else
+		(void)pSoundData;
+#endif
+	}
+#endif
+
 	///////////////
 	//On world load for all entities
 	tLuxEntityListIt entityIt = mlstEntities.begin();
@@ -366,6 +427,8 @@ void cLuxMap::OnEnter(bool abRunScript, bool abFirstTime)
 
 void cLuxMap::OnLeave(bool abRunScript)
 {
+	gpBase->mpScriptHandler->ClearMissingReferenceWarnings();
+
 	if(abRunScript)
 	{
 		if(mpScript) mpScript->Run("OnLeave()");
@@ -1437,4 +1500,3 @@ void cLuxMap::UpdateCheckCommentaryIconActive(float afTimeStep)
 }
 
 //-----------------------------------------------------------------------
-

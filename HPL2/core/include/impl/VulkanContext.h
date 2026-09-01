@@ -45,7 +45,9 @@ namespace hpl {
 	};
 
 	/**
-	 * SDL2/Vulkan 1.3 WSI bootstrap shared by HPL2's Vulkan renderer.
+	 * SDL2/Vulkan WSI bootstrap shared by HPL2's Vulkan renderer. Desktop builds
+	 * use Vulkan 1.3 dynamic rendering; Android may use its Vulkan 1.1/1.2 KHR
+	 * extension form when the driver advertises it.
 	 *
 	 * BeginFrame acquires a swapchain image and begins its command buffer.
 	 * Rendering code owns the acquired image's first layout transition so its
@@ -145,6 +147,11 @@ namespace hpl {
 		VkImageView GetCurrentSwapchainImageView() const;
 		VkImageLayout GetCurrentSwapchainImageLayout() const;
 		VkCommandBuffer GetCurrentCommandBuffer() const;
+
+		/** Dispatch dynamic rendering through the core 1.3 or KHR entry points. */
+		void CmdBeginRendering(VkCommandBuffer aCommandBuffer,
+			const VkRenderingInfo* apRenderingInfo) const;
+		void CmdEndRendering(VkCommandBuffer aCommandBuffer) const;
 
 	private:
 		cVulkanContext(const cVulkanContext&);

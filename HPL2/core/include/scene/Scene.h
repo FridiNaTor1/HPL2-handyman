@@ -30,6 +30,10 @@
 
 #include "resources/MeshLoader.h"
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+#include "physics/VitaPhysicsDiagnosticsPolicy.h"
+#endif
+
 namespace hpl {
 	
 	class cAI;
@@ -83,6 +87,20 @@ namespace hpl {
 		void Render(float afFrameTime, tFlag alFlags);
 
 		void PostUpdate(float afTimeStep);
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		void ConsumeVitaWorldUpdateDiagnostics(
+			unsigned long long& alPhysicsMicroseconds,
+			unsigned long long& alEntitiesMicroseconds,
+			unsigned long long& alParticlesMicroseconds,
+			unsigned long long& alLightsMicroseconds,
+			unsigned long long& alSoundsMicroseconds,
+			unsigned long long& alListenerMicroseconds,
+			cVitaPhysicsUpdateDiagnostics& aPhysicsDiagnostics,
+			unsigned int& alActiveWorlds, unsigned int& alDynamicMeshes,
+			unsigned int& alParticleSystems, unsigned int& alLights,
+			unsigned int& alSoundEntities);
+#endif
 		
 		///// VIEW PORT METHODS ////////////////////
 		
@@ -123,6 +141,16 @@ namespace hpl {
         tViewportList mlstViewports;
 		tWorldList mlstWorlds;
 		tCameraList mlstCameras;
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		unsigned long long mlVitaWorldPhysicsMicrosecondsSinceRender;
+		unsigned long long mlVitaWorldEntitiesMicrosecondsSinceRender;
+		unsigned long long mlVitaWorldParticlesMicrosecondsSinceRender;
+		unsigned long long mlVitaWorldLightsMicrosecondsSinceRender;
+		unsigned long long mlVitaWorldSoundsMicrosecondsSinceRender;
+		unsigned long long mlVitaWorldListenerMicrosecondsSinceRender;
+		cVitaPhysicsUpdateDiagnostics mVitaPhysicsDiagnosticsSinceRender;
+#endif
 	};
 
 };

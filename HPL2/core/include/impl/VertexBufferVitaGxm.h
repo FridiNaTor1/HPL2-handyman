@@ -53,6 +53,17 @@ namespace hpl {
 		void AddIndex(unsigned int alIndex) override;
 
 		bool Compile(tVertexCompileFlag aFlags) override;
+		/**
+		 * Compile one immutable triangle mesh from the exact packed VitaForward
+		 * cache ABI. The cache pointers may be unaligned. Float4 positions live
+		 * only until bounds construction; UInt32 indices retain the existing
+		 * element-prefix semantics. Every other authored attribute goes straight
+		 * to native storage.
+		 */
+		bool CompileStaticCacheData(const unsigned char* apPackedVertices,
+			uint32_t alVertexCount, uint32_t alVertexByteSize,
+			const unsigned char* apPackedIndices, uint32_t alIndexCount,
+			uint32_t alIndexByteSize);
 		void UpdateData(tVertexElementFlag aTypes, bool abIndices) override;
 		void CreateShadowDouble(bool abUpdateData) override;
 		void Transform(const cMatrixf& a_mtxTransform) override;

@@ -259,8 +259,10 @@ namespace hpl {
 		//													mpContactBody2->GetName().c_str());
 
 		//Thread lock
-		cNewtonLockBodyUntilReturn criticalLock1(apBody1);
-		cNewtonLockBodyUntilReturn criticalLock2(apBody2);
+		// Newton's critical section belongs to the world, not an individual
+		// body. Taking it once serializes HPL callback state; taking it once per
+		// body deadlocks as soon as Newton runs with more than one worker.
+		cNewtonLockBodyUntilReturn criticalLock(apBody1);
 		
 		//Call the callbacks
 		if(pContactBody1->OnAABBCollision(pContactBody2)==false) return 0;
@@ -354,7 +356,6 @@ namespace hpl {
 
 		//Thread lock
 		NewtonWorldCriticalSectionLock (NewtonBodyGetWorld (pBody0));
-		NewtonWorldCriticalSectionLock (NewtonBodyGetWorld (pBody1));
 
 		////////////////////////////
 		//Surface data stuff
@@ -401,7 +402,6 @@ namespace hpl {
 
 		//Thread unlock
 		NewtonWorldCriticalSectionUnlock (NewtonBodyGetWorld (pBody0));
-		NewtonWorldCriticalSectionUnlock (NewtonBodyGetWorld (pBody1));
 
 
 	}

@@ -27,6 +27,10 @@
 #endif
 #include <Newton.h>
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+#include "physics/VitaNewton30HzPolicy.h"
+#endif
+
 namespace hpl {
 	class cPhysicsWorldNewton : public iPhysicsWorld
 	{
@@ -34,7 +38,13 @@ namespace hpl {
 		cPhysicsWorldNewton();
 		~cPhysicsWorldNewton();
 
-		void Simulate(float afTimeStep);
+		bool Simulate(float afTimeStep);
+
+#if defined(HPL2_VITA)
+		void SetVitaNewton30HzDiagnosticsEnabled(bool abEnabled);
+		bool GetVitaNewton30HzDiagnosticsEnabled() const;
+		float GetVitaNewtonExternalForceScale() const;
+#endif
 
 		void  SetMaxTimeStep(float afTimeStep);
 		float GetMaxTimeStep();
@@ -60,7 +70,8 @@ namespace hpl {
 		
 		iCollideShape* CreateMeshShape(iVertexBuffer *apVtxBuffer);
 		iCollideShape* LoadMeshShapeFromBuffer(cBinaryBuffer *apBuffer);
-		void SaveMeshShapeToBuffer(iCollideShape* apMeshShape, cBinaryBuffer *apBuffer);
+		bool SaveMeshShapeToBuffer(iCollideShape* apMeshShape,
+			cBinaryBuffer *apBuffer, size_t alMaxAppendBytes);
 
 		iCollideShape* CreateCompundShape(tCollideShapeVec &avShapes);
 		iCollideShape* CreateStaticSceneShape(tCollideShapeVec &avShapes, tMatrixfVec *apMatrices);
@@ -116,6 +127,14 @@ namespace hpl {
 		cVector3f mvWorldSizeMax;
 		cVector3f mvGravity;
 		float mfMaxTimeStep;
+
+#if defined(HPL2_VITA)
+		int mlVitaTicksUntilIdleMaintenance;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		cVitaNewton30HzCadence mVitaNewton30HzCadence;
+		float mfVitaNewtonExternalForceScale;
+#endif
+#endif
 
 		ePhysicsAccuracy mAccuracy;
 	};

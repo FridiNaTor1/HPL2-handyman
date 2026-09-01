@@ -44,6 +44,7 @@ public final class AmnesiaActivity extends SDLActivity implements SensorEventLis
     private int leanSensorKind = LEAN_SENSOR_NONE;
     private boolean leanSensorRegistered;
     private volatile boolean customStoryPickerOutstanding;
+    private StartupUpdateChecker startupUpdateChecker;
 
     private static native void nativeSetLeanSensorKind(int sensorKind);
     private static native void nativeOnLeanSensorSample(
@@ -66,23 +67,35 @@ public final class AmnesiaActivity extends SDLActivity implements SensorEventLis
         leanSensorManager = (SensorManager)getSystemService(Context.SENSOR_SERVICE);
         selectLeanSensor();
         enterImmersiveMode();
+        startupUpdateChecker = new StartupUpdateChecker(this);
+        startupUpdateChecker.start();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (startupUpdateChecker != null) {
+            startupUpdateChecker.onActivityResumed();
+        }
         startLeanSensor();
         clearPreferredFrameRate();
     }
 
     @Override
     protected void onPause() {
+        if (startupUpdateChecker != null) {
+            startupUpdateChecker.onActivityPaused();
+        }
         stopLeanSensor();
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        if (startupUpdateChecker != null) {
+            startupUpdateChecker.close();
+            startupUpdateChecker = null;
+        }
         if (mSurface != null) {
             mSurface.getHolder().removeCallback(this);
         }

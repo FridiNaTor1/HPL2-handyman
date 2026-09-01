@@ -322,12 +322,19 @@ highlight),attenuation);
 }
 return result;
 }
+float EvaluateFogCurve(float linearFog)
+{
+if(linearFog<=0.0||linearFog>=1.0)return linearFog;
+if(abs(uFogFalloff-1.0)<0.0001)return linearFog;
+if(abs(uFogFalloff-0.5)<0.0001)return sqrt(linearFog);
+return pow(linearFog,max(uFogFalloff,0.0001));
+}
 float FogAmount()
 {
 if(uFogEnabled<0.5)return 0.0;
 float linearFog=clamp((-vViewPosition.z-uFogStartLength.x)/
 max(uFogStartLength.y,0.0001),0.0,1.0);
-return  vglMul(pow(linearFog,max(uFogFalloff,0.0001)),uFogColor.a);
+return  vglMul(EvaluateFogCurve(linearFog),uFogColor.a);
 }
 void main()
 {
@@ -549,12 +556,19 @@ highlight),attenuation);
 }
 return result;
 }
+float EvaluateFogCurve(float linearFog)
+{
+if(linearFog<=0.0||linearFog>=1.0)return linearFog;
+if(abs(uFogFalloff-1.0)<0.0001)return linearFog;
+if(abs(uFogFalloff-0.5)<0.0001)return sqrt(linearFog);
+return pow(linearFog,max(uFogFalloff,0.0001));
+}
 float FogAmount()
 {
 if(uFogEnabled<0.5)return 0.0;
 float linearFog=clamp((-vViewPosition.z-uFogStartLength.x)/
 max(uFogStartLength.y,0.0001),0.0,1.0);
-return  vglMul(pow(linearFog,max(uFogFalloff,0.0001)),uFogColor.a);
+return  vglMul(EvaluateFogCurve(linearFog),uFogColor.a);
 }
 float DecodeShadowDepth(vec2 encodedDepth)
 {
@@ -833,12 +847,19 @@ highlight),attenuation);
 }
 return result;
 }
+float EvaluateFogCurve(float linearFog)
+{
+if(linearFog<=0.0||linearFog>=1.0)return linearFog;
+if(abs(uFogFalloff-1.0)<0.0001)return linearFog;
+if(abs(uFogFalloff-0.5)<0.0001)return sqrt(linearFog);
+return pow(linearFog,max(uFogFalloff,0.0001));
+}
 float FogAmount()
 {
 if(uFogEnabled<0.5)return 0.0;
 float linearFog=clamp((-vViewPosition.z-uFogStartLength.x)/
 max(uFogStartLength.y,0.0001),0.0,1.0);
-return  vglMul(pow(linearFog,max(uFogFalloff,0.0001)),uFogColor.a);
+return  vglMul(EvaluateFogCurve(linearFog),uFogColor.a);
 }
 void main()
 {
@@ -1033,12 +1054,19 @@ highlight),attenuation);
 }
 return result;
 }
+float EvaluateFogCurve(float linearFog)
+{
+if(linearFog<=0.0||linearFog>=1.0)return linearFog;
+if(abs(uFogFalloff-1.0)<0.0001)return linearFog;
+if(abs(uFogFalloff-0.5)<0.0001)return sqrt(linearFog);
+return pow(linearFog,max(uFogFalloff,0.0001));
+}
 float FogAmount()
 {
 if(uFogEnabled<0.5)return 0.0;
 float linearFog=clamp((-vViewPosition.z-uFogStartLength.x)/
 max(uFogStartLength.y,0.0001),0.0,1.0);
-return  vglMul(pow(linearFog,max(uFogFalloff,0.0001)),uFogColor.a);
+return  vglMul(EvaluateFogCurve(linearFog),uFogColor.a);
 }
 float DecodeShadowDepth(vec2 encodedDepth)
 {
@@ -1204,6 +1232,13 @@ uniform vec2 uFogStartLength;
 uniform vec4 uFogColor;
 uniform float uFogFalloff;
 uniform float uInverseGamma;
+float EvaluateFogCurve(float linearFog)
+{
+if(linearFog<=0.0||linearFog>=1.0)return linearFog;
+if(abs(uFogFalloff-1.0)<0.0001)return linearFog;
+if(abs(uFogFalloff-0.5)<0.0001)return sqrt(linearFog);
+return pow(linearFog,max(uFogFalloff,0.0001));
+}
 void main()
 {
 vec4 color=uHasDiffuse>0.5
@@ -1223,7 +1258,7 @@ if(uFogEnabled>0.5)
 {
 float linearFog=clamp((-vViewPosition.z-uFogStartLength.x)/
 max(uFogStartLength.y,0.0001),0.0,1.0);
-float fog= vglMul(pow(linearFog,max(uFogFalloff,0.0001)),
+float fog= vglMul(EvaluateFogCurve(linearFog),
 uFogColor.a);
 visibility=1.0-fog;
 }
@@ -1336,23 +1371,41 @@ return float4(color/1.6f,1.0f);
 }
 )HPLPOST";
 
-		static const char gSceneCompositeFragmentSource[] =
+static const char gSceneCompositeFragmentSource[] =
 R"HPLPOST(uniform sampler2D uSceneMap : TEXUNIT0;
 uniform float uInverseGamma;
+float3 ApplyFastGamma(float3 linearColor)
+{
+/* The final pass covers all 960x544 pixels. A general three-channel pow is
+ * disproportionately expensive on SGX543; interpolate between exact cheap
+ * anchor exponents over the complete 0.3..2.0 authored gamma-slider range. */
+float exponent=clamp(uInverseGamma,0.5f,4.0f);
+if(abs(exponent-1.0f)<=0.0001f)return linearColor;
+if(exponent<=1.0f)
+return lerp(sqrt(linearColor),linearColor,exponent*2.0f-1.0f);
+float3 squared=linearColor*linearColor;
+if(exponent<=2.0f)
+return lerp(linearColor,squared,exponent-1.0f);
+float3 cubed=squared*linearColor;
+if(exponent<=3.0f)
+return lerp(squared,cubed,exponent-2.0f);
+return lerp(cubed,squared*squared,exponent-3.0f);
+}
 float4 main(float2 vTexCoord : TEXCOORD0) : COLOR
 {
 float4 scene=tex2D(uSceneMap,vTexCoord);
 float3 linearColor=max(scene.rgb,float3(0.0f));
-float3 outputColor=pow(linearColor,float3(uInverseGamma));
+float3 outputColor=ApplyFastGamma(linearColor);
 return float4(outputColor,scene.a);
 }
 )HPLPOST";
 
 		/*
 		 * Gameplay screen effects are fused into a single display composite.  The
-		 * authored insanity maps retain the desktop deformation character, radial
-		 * blur retains its five weighted taps, and the authored 256x1 sepia lookup
-		 * is sampled through an equivalent height-one 2D GXM texture.
+		 * authored insanity maps retain the desktop deformation character. Radial
+		 * blur pairs the authored five-tap kernel into a normalized three-sample
+		 * bilinear approximation, and the authored 256x1 sepia lookup is sampled
+		 * through an equivalent height-one 2D GXM texture.
 		 */
 		static const char gSceneEffectsCompositeFragmentSource[] =
 R"HPLPOST(uniform sampler2D uSceneMap : TEXUNIT0;
@@ -1366,6 +1419,21 @@ uniform float2 uDistortionTimeBlend;
 uniform float2 uDistortionAlpha;
 uniform float2 uRadialBlur;
 uniform float uSepiaAmount;
+float3 ApplyFastGamma(float3 linearColor)
+{
+/* Match the inexpensive bounded transfer in the ordinary composite. */
+float exponent=clamp(uInverseGamma,0.5f,4.0f);
+if(abs(exponent-1.0f)<=0.0001f)return linearColor;
+if(exponent<=1.0f)
+return lerp(sqrt(linearColor),linearColor,exponent*2.0f-1.0f);
+float3 squared=linearColor*linearColor;
+if(exponent<=2.0f)
+return lerp(linearColor,squared,exponent-1.0f);
+float3 cubed=squared*linearColor;
+if(exponent<=3.0f)
+return lerp(squared,cubed,exponent-2.0f);
+return lerp(cubed,squared*squared,exponent-3.0f);
+}
 float3 SampleScene(float2 uv)
 {
 return max(tex2D(uSceneMap,uv).rgb,float3(0.0f));
@@ -1393,6 +1461,7 @@ float4 main(float2 vTexCoord : TEXCOORD0) : COLOR
 {
 float2 safeMin=uSceneTexel*0.5f;
 float2 safeMax=float2(1.0f)-safeMin;
+float2 centerUv=ResolveSceneUv(vTexCoord,safeMin,safeMax);
 float3 linearColor;
 if(uRadialBlur.x>0.0001f)
 {
@@ -1402,21 +1471,19 @@ float distanceFromCenter=max(0.0f,pixelDistance*2.0f*uSceneTexel.x-
 uRadialBlur.y);
 float2 blurStep=(pixelDelta/pixelDistance)*distanceFromCenter*
 uRadialBlur.x/uSceneTexel.x*uSceneTexel;
-linearColor=SampleScene(ResolveSceneUv(vTexCoord-blurStep,
-safeMin,safeMax))*0.1f;
-linearColor+=SampleScene(ResolveSceneUv(vTexCoord-blurStep*0.5f,
-safeMin,safeMax))*0.2f;
-linearColor+=SampleScene(ResolveSceneUv(vTexCoord,
-safeMin,safeMax))*0.5f;
-linearColor+=SampleScene(ResolveSceneUv(vTexCoord+blurStep*0.5f,
-safeMin,safeMax))*0.2f;
-linearColor+=SampleScene(ResolveSceneUv(vTexCoord+blurStep,
-safeMin,safeMax))*0.1f;
-linearColor/=1.1f;
+/* Pair each side's authored 0.1 outer and 0.2 inner taps into one
+ * bilinear sample at two thirds of the radius. The normalized 5:3:3
+ * weights preserve total energy and the original kernel's first moment. */
+float2 pairedStep=blurStep*0.6666666667f;
+linearColor=SampleScene(clamp(centerUv-pairedStep,safeMin,safeMax))*
+0.2727272727f;
+linearColor+=SampleScene(centerUv)*0.4545454545f;
+linearColor+=SampleScene(clamp(centerUv+pairedStep,safeMin,safeMax))*
+0.2727272727f;
 }
 else
 {
-linearColor=SampleScene(ResolveSceneUv(vTexCoord,safeMin,safeMax));
+linearColor=SampleScene(centerUv);
 }
 if(uSepiaAmount>0.0001f)
 {
@@ -1425,8 +1492,7 @@ tex2D(uSepiaMap,float2(saturate(linearColor.y),0.5f)).y,
 tex2D(uSepiaMap,float2(saturate(linearColor.z),0.5f)).z);
 linearColor=linearColor*(1.0f-uSepiaAmount)+sepia*uSepiaAmount;
 }
-float3 outputColor=pow(max(linearColor,float3(0.0f)),
-float3(uInverseGamma));
+float3 outputColor=ApplyFastGamma(max(linearColor,float3(0.0f)));
 return float4(outputColor,1.0f);
 }
 )HPLPOST";
@@ -1473,6 +1539,11 @@ return float4(linearColor,saturate(uSourceAlpha));
 
 		enum eUniqueSource
 		{
+			eUniqueSource_FixedSolidVertex,
+			eUniqueSource_FixedSolidFragment,
+			eUniqueSource_FixedSolidFastLightMathFragment,
+			eUniqueSource_FixedSharedDiffuseAlphaFragment,
+			eUniqueSource_FixedLitDecalFragment,
 			eUniqueSource_SolidVertex,
 			eUniqueSource_SolidFragment,
 			eUniqueSource_SolidShadowVertex,
@@ -1483,6 +1554,7 @@ return float4(linearColor,saturate(uSourceAlpha));
 			eUniqueSource_SolidShadowCubeFragment,
 			eUniqueSource_TranslucentVertex,
 			eUniqueSource_TranslucentFragment,
+			eUniqueSource_TranslucentAddFragment,
 			eUniqueSource_SkyBoxVertex,
 			eUniqueSource_SkyBoxFragment,
 			eUniqueSource_PostVertex,
@@ -1492,6 +1564,8 @@ return float4(linearColor,saturate(uSourceAlpha));
 			eUniqueSource_SolidShadowGoboFragment,
 			eUniqueSource_SceneEffectsCompositeFragment,
 			eUniqueSource_ImageTrailAccumFragment,
+			eUniqueSource_LitDecalShadowFragment,
+			eUniqueSource_LitDecalShadowGoboFragment,
 			eUniqueSource_Count
 		};
 
@@ -1505,6 +1579,11 @@ return float4(linearColor,saturate(uSourceAlpha));
 		static const cSourcePieces gvSourcePieces[eUniqueSource_Count] = {
 			{ gVertexStageLeader, gSolidVertexTail, true },
 			{ gFragmentStageLeader, gSolidFragmentTail, true },
+			{ gFragmentStageLeader, gSolidFragmentTail, true },
+			{ gFragmentStageLeader, gSolidFragmentTail, true },
+			{ gFragmentStageLeader, gSolidFragmentTail, true },
+			{ gVertexStageLeader, gSolidVertexTail, true },
+			{ gFragmentStageLeader, gSolidFragmentTail, true },
 			{ gVertexStageLeader, gSolidShadowVertexTail, true },
 			{ gFragmentStageLeader, gSolidShadowFragmentTail, true },
 			{ gVertexStageLeader, gShadowCasterVertexTail, true },
@@ -1512,6 +1591,7 @@ return float4(linearColor,saturate(uSourceAlpha));
 			{ gFragmentStageLeader, gSolidCubeFragmentTail, true },
 			{ gFragmentStageLeader, gSolidShadowCubeFragmentTail, true },
 			{ gVertexStageLeader, gTranslucentVertexTail, true },
+			{ gFragmentStageLeader, gTranslucentFragmentTail, true },
 			{ gFragmentStageLeader, gTranslucentFragmentTail, true },
 			{ NULL, gSkyBoxVertexSource, false },
 			{ NULL, gSkyBoxFragmentSource, false },
@@ -1522,11 +1602,14 @@ return float4(linearColor,saturate(uSourceAlpha));
 			{ gStaticGoboFragmentStageLeader, gSolidShadowFragmentTail, true },
 			{ NULL, gSceneEffectsCompositeFragmentSource, false },
 			{ NULL, gImageTrailAccumFragmentSource, false },
+			{ gFragmentStageLeader, gSolidShadowFragmentTail, true },
+			{ gStaticGoboFragmentStageLeader, gSolidShadowFragmentTail, true },
 		};
 
 		static const eUniqueSource
 			gvProgramSourceSlots[eVitaGxmForwardProgram_Count][2] = {
-			{ eUniqueSource_SolidVertex, eUniqueSource_SolidFragment },
+			{ eUniqueSource_FixedSolidVertex,
+				eUniqueSource_FixedSolidFragment },
 			{ eUniqueSource_SolidShadowVertex, eUniqueSource_SolidShadowFragment },
 			{ eUniqueSource_ShadowCasterVertex, eUniqueSource_ShadowCasterFragment },
 			{ eUniqueSource_SolidVertex, eUniqueSource_SolidCubeFragment },
@@ -1544,22 +1627,34 @@ return float4(linearColor,saturate(uSourceAlpha));
 				eUniqueSource_SceneEffectsCompositeFragment },
 			{ eUniqueSource_PostVertex,
 				eUniqueSource_ImageTrailAccumFragment },
+			{ eUniqueSource_FixedSolidVertex,
+				eUniqueSource_FixedLitDecalFragment },
+			{ eUniqueSource_SolidShadowVertex,
+				eUniqueSource_LitDecalShadowFragment },
+			{ eUniqueSource_SolidShadowVertex,
+				eUniqueSource_LitDecalShadowGoboFragment },
+			{ eUniqueSource_FixedSolidVertex,
+				eUniqueSource_FixedSharedDiffuseAlphaFragment },
+			{ eUniqueSource_TranslucentVertex,
+				eUniqueSource_TranslucentAddFragment },
+			{ eUniqueSource_FixedSolidVertex,
+				eUniqueSource_FixedSolidFastLightMathFragment },
 		};
 
 		static const cVitaGxmForwardShaderSourceIdentity
 			gvExpectedIdentities[eVitaGxmForwardProgram_Count][2] = {
-			{ { 9408u, UINT64_C(0x5a1254b86658551c) },
-			  { 13959u, UINT64_C(0xe81abacb10a4bc1d) } },
+			{ { 9151u, UINT64_C(0xa6101d7ef247a1c1) },
+			  { 12108u, UINT64_C(0x506ab9a2752d6f8a) } },
 			{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-			  { 15892u, UINT64_C(0xa487eb9673c9d093) } },
+			  { 16128u, UINT64_C(0x0189d7acc864d24a) } },
 			{ { 8798u, UINT64_C(0x533657a0f4aadf1f) },
 			  { 9098u, UINT64_C(0xf21244a9f276da4c) } },
 			{ { 9408u, UINT64_C(0x5a1254b86658551c) },
-			  { 14683u, UINT64_C(0xa747d7df19f1ac48) } },
+			  { 14919u, UINT64_C(0x90caa813b40e3a8d) } },
 			{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-			  { 15971u, UINT64_C(0xdcfc346f13faae0a) } },
+			  { 16207u, UINT64_C(0x75201d240340355b) } },
 			{ { 8950u, UINT64_C(0x8a141fc03593ffe8) },
-			  { 9893u, UINT64_C(0x774fed4fe63874f0) } },
+			  { 10129u, UINT64_C(0xd06b81036da55395) } },
 			{ { 280u, UINT64_C(0x42eb10507178fca0) },
 			  { 368u, UINT64_C(0x535512771fea8c99) } },
 			{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
@@ -1567,13 +1662,25 @@ return float4(linearColor,saturate(uSourceAlpha));
 			{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
 			  { 441u, UINT64_C(0x704c30eed36980b0) } },
 			{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-			  { 307u, UINT64_C(0x23154877718dbd8d) } },
+			  { 1004u, UINT64_C(0x53a2936876620a54) } },
 			{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-			  { 16142u, UINT64_C(0x3c17f9925346ee16) } },
+			  { 16378u, UINT64_C(0xaa9012b598e1fc2d) } },
 			{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-			  { 2578u, UINT64_C(0xd350036d8056c985) } },
+			  { 3176u, UINT64_C(0x81d06619dc065403) } },
 			{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
 			  { 1156u, UINT64_C(0x2fa60e0aa3e34ddb) } },
+			{ { 9151u, UINT64_C(0xa6101d7ef247a1c1) },
+			  { 12141u, UINT64_C(0x1a55f903ef5ff365) } },
+			{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
+			  { 16161u, UINT64_C(0xe8d4b2b3cb11c075) } },
+			{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
+			  { 16411u, UINT64_C(0xf701a28396fe21f8) } },
+			{ { 9151u, UINT64_C(0xa6101d7ef247a1c1) },
+			  { 11760u, UINT64_C(0x17465628e35555df) } },
+			{ { 8950u, UINT64_C(0x8a141fc03593ffe8) },
+			  { 9809u, UINT64_C(0xe2cba49a074ef2a6) } },
+			{ { 9151u, UINT64_C(0xa6101d7ef247a1c1) },
+			  { 12200u, UINT64_C(0xfe87ef940a3a3f0a) } },
 		};
 
 		bool ReplaceSingleSourceText(std::string& asSource,
@@ -1585,6 +1692,226 @@ return float4(linearColor,saturate(uSourceAlpha));
 				return false;
 			asSource.replace(position, std::strlen(apNeedle), apReplacement);
 			return true;
+		}
+
+		bool SpecializeFixedOneLightVertex(std::string& asSource)
+		{
+			/* The retail Vita policy never enables normal/specular maps. Avoid
+			 * fetching or transforming a tangent, and carry only the four values
+			 * consumed by the matching fixed fragment program. Dormant shadow and
+			 * cubemap permutations retain the complete captured vertex ABI. */
+			return ReplaceSingleSourceText(asSource,
+				"vgl in    vec4 aTangent;\n", "") &&
+				ReplaceSingleSourceText(asSource,
+					"VOUT(vec3 vViewTangent,3);\n"
+					"VOUT(vec3 vViewBinormal,4);\n"
+					"VOUT(vec4 vVertexColor,5);",
+					"VOUT(vec4 vVertexColor,3);") &&
+				ReplaceSingleSourceText(asSource,
+					"vec3 tangent=normalize( vglMul(gl_NormalMatrix,aTangent.xyz));\n",
+					"") &&
+				ReplaceSingleSourceText(asSource,
+					"vec3 binormal=normalize( vglMul(cross(normal,tangent),aTangent.w));\n",
+					"") &&
+				ReplaceSingleSourceText(asSource,
+					"vViewTangent=tangent;\n", "") &&
+				ReplaceSingleSourceText(asSource,
+					"vViewBinormal=binormal;\n", "");
+		}
+
+		bool SpecializeFixedOneLightFragment(std::string& asSource)
+		{
+			/* One direct light, vertex normals, and diffuse/aux material maps are
+			 * immutable Vita policy. Remove the dead tangent basis, normal/specular
+			 * samplers, specular eye vector/pow path, and light slots one through
+			 * three. Alpha test, coverage, illumination, fog, gamma, authored
+			 * falloff, point/spot cones, and the zero-light ambient path stay exact. */
+			return ReplaceSingleSourceText(asSource,
+				"VIN(vec3 vViewTangent, 3);\n"
+				"VIN(vec3 vViewBinormal, 4);\n"
+				"VIN(vec4 vVertexColor, 5);",
+				"VIN(vec4 vVertexColor, 3);") &&
+				ReplaceSingleSourceText(asSource,
+					"uniform sampler2D uNormalMap;\n"
+					"uniform sampler2D uSpecularMap;\n"
+					"uniform sampler2D uAuxMap;",
+					"uniform sampler2D uAuxMap : TEXUNIT3;") &&
+				ReplaceSingleSourceText(asSource,
+					"uniform float uHasNormal;\n"
+					"uniform float uHasSpecular;\n", "") &&
+				ReplaceSingleSourceText(asSource,
+					"uniform vec4 uLightPositionRadius0;\n"
+					"uniform vec4 uLightPositionRadius1;\n"
+					"uniform vec4 uLightPositionRadius2;\n"
+					"uniform vec4 uLightPositionRadius3;\n"
+					"uniform vec4 uLightColor0;\n"
+					"uniform vec4 uLightColor1;\n"
+					"uniform vec4 uLightColor2;\n"
+					"uniform vec4 uLightColor3;\n"
+					"uniform vec4 uLightDirectionCone0;\n"
+					"uniform vec4 uLightDirectionCone1;\n"
+					"uniform vec4 uLightDirectionCone2;\n"
+					"uniform vec4 uLightDirectionCone3;",
+					"uniform vec4 uLightPositionRadius0;\n"
+					"uniform vec4 uLightColor0;\n"
+					"uniform vec4 uLightDirectionCone0;") &&
+				ReplaceSingleSourceText(asSource,
+					"vec4 directionCone,float packedFalloffMode,vec3 normal,vec3 eyeDirection,\n"
+					"vec3 diffuseColor,float specularAmount,float specularPower)",
+					"vec4 directionCone,float packedFalloffMode,vec3 diffuseColor)") &&
+				ReplaceSingleSourceText(asSource,
+					"vec3 lightingNormal=directionCone.w<-1.5\n"
+					"?normalize(vViewNormal):normal;",
+					"vec3 lightingNormal=normalize(vViewNormal);") &&
+				ReplaceSingleSourceText(asSource,
+					"if(specularAmount>0.0&&lightColor.a>0.0&&diffuseAmount>0.0)\n"
+					"{\n"
+					"vec3 halfDirection=normalize(lightDirection+eyeDirection);\n"
+					"float highlight=pow(max(dot(lightingNormal,halfDirection),0.0),\n"
+					"specularPower);\n"
+					"result+= vglMul( vglMul( vglMul( vglMul(lightColor.rgb,lightColor.a),specularAmount),\n"
+					"highlight),attenuation);\n"
+					"}\n", "") &&
+				ReplaceSingleSourceText(asSource,
+					"vec3 normal=normalize(vViewNormal);\n"
+					"if(uHasNormal>0.5)\n"
+					"{\n"
+					"vec3 tangentNormal= vglMul(texture2D(uNormalMap,vUv).xyz,2.0)-1.0;\n"
+					"normal=normalize( vglMul(tangentNormal.x,vViewTangent)+ vglMul(\n"
+					"tangentNormal.y,vViewBinormal)+ vglMul(\n"
+					"tangentNormal.z,vViewNormal));\n"
+					"}\n"
+					"float specularAmount=0.0;\n"
+					"float specularPower=1.0;\n"
+					"if(uHasSpecular>0.5)\n"
+					"{\n"
+					"vec2 specular=texture2D(uSpecularMap,vUv).rg;\n"
+					"specularAmount=specular.r;\n"
+					"specularPower=exp2( vglMul(specular.g,10.0))+1.0;\n"
+					"}\n"
+					"vec3 surfaceDiffuse=diffuseSample.rgb;\n"
+					"vec3 eyeDirection=normalize(-vViewPosition);\n"
+					"vec3 light0=vec3(0.0);\n"
+					"if(uActiveLightCount>0.5)light0=EvaluateLight(uLightPositionRadius0,uLightColor0,\n"
+					"uLightDirectionCone0,uLightFalloffModes.x,normal,eyeDirection,surfaceDiffuse,\n"
+					"specularAmount,specularPower);\n"
+					"vec3 light1=vec3(0.0);\n"
+					"if(uActiveLightCount>1.5)light1=EvaluateLight(uLightPositionRadius1,uLightColor1,\n"
+					"uLightDirectionCone1,uLightFalloffModes.y,normal,eyeDirection,surfaceDiffuse,\n"
+					"specularAmount,specularPower);\n"
+					"vec3 light2=vec3(0.0);\n"
+					"if(uActiveLightCount>2.5)light2=EvaluateLight(uLightPositionRadius2,uLightColor2,\n"
+					"uLightDirectionCone2,uLightFalloffModes.z,normal,eyeDirection,surfaceDiffuse,\n"
+					"specularAmount,specularPower);\n"
+					"vec3 light3=vec3(0.0);\n"
+					"if(uActiveLightCount>3.5)light3=EvaluateLight(uLightPositionRadius3,uLightColor3,\n"
+					"uLightDirectionCone3,uLightFalloffModes.w,normal,eyeDirection,surfaceDiffuse,\n"
+					"specularAmount,specularPower);\n"
+					"vec3 litColor= vglMul(surfaceDiffuse,uBoxAmbient);\n"
+					"litColor+=light0+light1+light2+light3;",
+					"vec3 surfaceDiffuse=diffuseSample.rgb;\n"
+					"vec3 light0=vec3(0.0);\n"
+					"if(uActiveLightCount>0.5)light0=EvaluateLight(uLightPositionRadius0,uLightColor0,\n"
+					"uLightDirectionCone0,uLightFalloffModes.x,surfaceDiffuse);\n"
+					"vec3 litColor= vglMul(surfaceDiffuse,uBoxAmbient);\n"
+					"litColor+=light0;");
+		}
+
+		bool SpecializeFastOneLightMathFragment(std::string& asSource)
+		{
+			/* Preserve the fixed one-light equation while sharing one squared-distance
+			 * dot product between vector normalization and radial attenuation. The
+			 * original emits length (dot + square root), a guarded vector divide, and
+			 * another dot after scaling delta by inverse radius. This form replaces
+			 * those with one dot, one reciprocal square root, and scalar multiplies.
+			 * max(distanceSquared, 1e-8) exactly matches the original 1e-4 distance
+			 * floor before squaring, including a zero delta. */
+			return ReplaceSingleSourceText(asSource,
+				"vec3 delta=positionRadius.xyz-vViewPosition;\n"
+				"float distanceToLight=length(delta);\n"
+				"vec3 lightDirection=delta/max(distanceToLight,0.0001);\n"
+				"vec3 scaledDelta= vglMul(delta,positionRadius.w);\n"
+				"float spotMode=floor(packedFalloffMode/3.0);\n"
+				"float radialMode=packedFalloffMode- vglMul(spotMode,3.0);\n"
+				"float attenuation=EvaluateFalloff(dot(scaledDelta,scaledDelta),radialMode);",
+				"vec3 delta=positionRadius.xyz-vViewPosition;\n"
+				"float distanceSquared=dot(delta,delta);\n"
+				"float inverseDistance=inversesqrt(max(distanceSquared,0.00000001));\n"
+				"vec3 lightDirection= vglMul(delta,inverseDistance);\n"
+				"float spotMode=floor(packedFalloffMode/3.0);\n"
+				"float radialMode=packedFalloffMode- vglMul(spotMode,3.0);\n"
+				"float radiusSquared= vglMul(positionRadius.w,positionRadius.w);\n"
+				"float attenuation=EvaluateFalloff( vglMul(distanceSquared,radiusSquared),radialMode);");
+		}
+
+		bool SpecializeSharedDiffuseAlphaFragment(std::string& asSource)
+		{
+			/* This permutation is selected only when the exact same texture object
+			 * supplies both diffuse color and the alpha-test mask. Preserve the raw
+			 * texture alpha before vertex-color modulation, matching the original
+			 * independent auxiliary sample exactly, and statically remove every aux
+			 * and emission reference so the compiler cannot retain a second texture
+			 * fetch behind a dynamic uniform branch. */
+			return ReplaceSingleSourceText(asSource,
+				"uniform sampler2D uAuxMap : TEXUNIT3;\n", "") &&
+				ReplaceSingleSourceText(asSource,
+					"uniform float uAuxMode;\n"
+					"uniform float uIlluminationAmount;\n", "") &&
+				ReplaceSingleSourceText(asSource,
+					"uniform float uEmissionOnly;\n", "") &&
+				ReplaceSingleSourceText(asSource,
+					"diffuseSample*=vVertexColor;\n"
+					"if(uAuxMode>0.5&&uAuxMode<1.5&&\n"
+					"texture2D(uAuxMap,vUv).a<0.5)\n"
+					"discard;",
+					"float sharedAlpha=diffuseSample.a;\n"
+					"diffuseSample*=vVertexColor;\n"
+					"if(sharedAlpha<0.5)discard;") &&
+				ReplaceSingleSourceText(asSource,
+					"vec3 emission=vec3(0.0);\n"
+					"if(uAuxMode>1.5)\n"
+					"emission= vglMul(texture2D(uAuxMap,vUv).rgb,uIlluminationAmount);\n",
+					"") &&
+				ReplaceSingleSourceText(asSource,
+					"if(uEmissionOnly>0.5)\n"
+					"{\n"
+					"gl_FragColor=vec4( vglMul(emission,(1.0-fog)),1.0);\n"
+					"return;\n"
+					"}\n", "") &&
+				ReplaceSingleSourceText(asSource,
+					"litColor+=emission;\n", "");
+		}
+
+		bool SpecializeTranslucentAddFragment(std::string& asSource)
+		{
+			/* Additive blending always follows the first authored branch. Statically
+			 * remove the selector and the other four paths while retaining the exact
+			 * texture, gamma, coverage, fog and final-alpha calculations. */
+			return ReplaceSingleSourceText(asSource,
+				"uniform float uBlendMode;\n", "") &&
+				ReplaceSingleSourceText(asSource,
+					"if(uBlendMode<1.5)\n"
+					"{\n"
+					"color.rgb*=finalAlpha;\n"
+					"}\n"
+					"else if(uBlendMode<2.5)\n"
+					"{\n"
+					"color.rgb+= vglMul((vec3(1.0)-color.rgb),(1.0-finalAlpha));\n"
+					"}\n"
+					"else if(uBlendMode<3.5)\n"
+					"{\n"
+					"color.rgb= vglMul(color.rgb,finalAlpha)+ vglMul(\n"
+					"vec3(0.5),(1.0-finalAlpha));\n"
+					"}\n"
+					"else if(uBlendMode<4.5)\n"
+					"{\n"
+					"color.a*=finalAlpha;\n"
+					"}\n"
+					"else\n"
+					"{\n"
+					"color*=finalAlpha;\n"
+					"}",
+					"color.rgb*=finalAlpha;");
 		}
 
 		bool SpecializeStaticGoboConePolicy(std::string& asSource)
@@ -1624,6 +1951,18 @@ return float4(linearColor,saturate(uSourceAlpha));
 					"uLightDirectionCone3,uLightFalloffModes.w,normal,eyeDirection,surfaceDiffuse,\n"
 					"specularAmount,specularPower,\n"
 					"(uShadowLightIndex>=2.5)?1.0:0.0);");
+		}
+
+		bool SpecializeLitDecalAlphaCutoff(std::string& asSource)
+		{
+			/* RendererDeferred applies the same fixed 0.01 cutoff to alpha-blended
+			 * decals. Keep it inside dedicated permutations so ordinary solids stay
+			 * byte-for-byte/cache-key identical, and reject transparent texels before
+			 * fog, normal reconstruction, shadow taps, or per-light evaluation. */
+			return ReplaceSingleSourceText(asSource,
+				"diffuseSample*=vVertexColor;\n",
+				"diffuseSample*=vVertexColor;\n"
+				"if(diffuseSample.a<0.01)discard;\n");
 		}
 
 		bool GetIndices(eVitaGxmForwardProgram aProgram,
@@ -1667,10 +2006,59 @@ return float4(linearColor,saturate(uSourceAlpha));
 					mvSources[i].append(gvSourcePieces[i].mpTail);
 				}
 
+				if(!SpecializeFixedOneLightVertex(
+					mvSources[eUniqueSource_FixedSolidVertex]))
+				{
+					mvSources[eUniqueSource_FixedSolidVertex].clear();
+				}
+				if(!SpecializeFixedOneLightFragment(
+					mvSources[eUniqueSource_FixedSolidFragment]))
+				{
+					mvSources[eUniqueSource_FixedSolidFragment].clear();
+				}
+				if(!SpecializeFixedOneLightFragment(
+						mvSources[eUniqueSource_FixedSolidFastLightMathFragment]) ||
+					!SpecializeFastOneLightMathFragment(
+						mvSources[eUniqueSource_FixedSolidFastLightMathFragment]))
+				{
+					mvSources[eUniqueSource_FixedSolidFastLightMathFragment].clear();
+				}
+				if(!SpecializeTranslucentAddFragment(
+					mvSources[eUniqueSource_TranslucentAddFragment]))
+				{
+					mvSources[eUniqueSource_TranslucentAddFragment].clear();
+				}
+				if(!SpecializeFixedOneLightFragment(
+						mvSources[eUniqueSource_FixedSharedDiffuseAlphaFragment]) ||
+					!SpecializeSharedDiffuseAlphaFragment(
+						mvSources[eUniqueSource_FixedSharedDiffuseAlphaFragment]))
+				{
+					mvSources[eUniqueSource_FixedSharedDiffuseAlphaFragment].clear();
+				}
+				if(!SpecializeFixedOneLightFragment(
+						mvSources[eUniqueSource_FixedLitDecalFragment]) ||
+					!SpecializeLitDecalAlphaCutoff(
+						mvSources[eUniqueSource_FixedLitDecalFragment]))
+				{
+					mvSources[eUniqueSource_FixedLitDecalFragment].clear();
+				}
+
 				if(!SpecializeStaticGoboConePolicy(
 					mvSources[eUniqueSource_SolidShadowGoboFragment]))
 				{
 					mvSources[eUniqueSource_SolidShadowGoboFragment].clear();
+				}
+				if(!SpecializeLitDecalAlphaCutoff(
+					mvSources[eUniqueSource_LitDecalShadowFragment]))
+				{
+					mvSources[eUniqueSource_LitDecalShadowFragment].clear();
+				}
+				if(!SpecializeStaticGoboConePolicy(
+					mvSources[eUniqueSource_LitDecalShadowGoboFragment]) ||
+					!SpecializeLitDecalAlphaCutoff(
+						mvSources[eUniqueSource_LitDecalShadowGoboFragment]))
+				{
+					mvSources[eUniqueSource_LitDecalShadowGoboFragment].clear();
 				}
 
 				for(size_t program = 0;

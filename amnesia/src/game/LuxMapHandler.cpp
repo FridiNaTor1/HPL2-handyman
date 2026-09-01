@@ -37,6 +37,7 @@
 
 #include "resources/ParticleManager.h"
 #include "resources/SoundManager.h"
+#include "graphics/LowLevelGraphics.h"
 
 #if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
 #include <malloc.h>
@@ -729,17 +730,23 @@ void cLuxMapHandler::CheckMapChange(float afTimeStep)
 		const bool bFirstTime = mpSavedGame->MapExists(sNewMapName)==false;
 
 #if defined(HPL2_VITA)
-		// A second full map does not fit beside the current world and its cached
-		// models on Vita. The old state is already saved above, so release it and
-		// the inexpensive particle/sound caches before allocating the new map.
-		DestroyDataCache();
-		if(pLastMap)
 		{
-			DestroyMap(pLastMap, false);
-			pLastMap = NULL;
+			// A second full map does not fit beside the current world and its cached
+			// models on Vita. The old state is already saved above, so release it and
+			// the inexpensive particle/sound caches before allocating the new map.
+			// Keep one outer retirement scope around all of those managers. The map's
+			// narrower destructor scope nests without another GXM finish.
+			cLowLevelGraphicsResourceRetirementScope retirementScope(
+				gpBase->mpEngine->GetGraphics()->GetLowLevel());
+			DestroyDataCache();
+			if(pLastMap)
+			{
+				DestroyMap(pLastMap, false);
+				pLastMap = NULL;
+			}
+			gpBase->mpEngine->GetResources()->GetParticleManager()->DestroyUnused(0);
+			gpBase->mpEngine->GetResources()->GetSoundManager()->DestroyUnused(0);
 		}
-		gpBase->mpEngine->GetResources()->GetParticleManager()->DestroyUnused(0);
-		gpBase->mpEngine->GetResources()->GetSoundManager()->DestroyUnused(0);
 #endif
 
 		//////////////////////

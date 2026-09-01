@@ -70,8 +70,26 @@ namespace hpl {
 		void SetFilterGainHF(float afGainHF);
 	
 	private:
+#ifdef HPL2_VITA
+		void FlushVitaPendingState();
+#endif
+
 		int mlChannel;
 		int mlDefaultFreq;
+
+#ifdef HPL2_VITA
+		// OALWrapper serializes source state with the streaming decoder.  Keep
+		// track of state that has actually been submitted so the Vita backend
+		// does not wait on that mutex for no-op updates every engine tick.
+		bool mbVitaSpeedApplied;
+		bool mbVitaVolumeApplied;
+		bool mbVitaPositionApplied;
+		bool mbVitaVelocityApplied;
+		bool mbVitaPriorityApplied;
+		bool mbVitaPausedApplied;
+		bool mbVitaLoopingApplied;
+		int mlVitaPriorityValue;
+#endif
 
 		float mfPosition[3];
 		float mfVelocity[3];

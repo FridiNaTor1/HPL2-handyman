@@ -89,6 +89,10 @@
 #include "haptic/Haptic.h"
 #include "haptic/LowLevelHaptic.h"
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+#include <psp2/kernel/threadmgr/thread.h>
+#endif
+
 namespace hpl {
 
 	//////////////////////////////////////////////////////////////////////////
@@ -115,12 +119,23 @@ namespace hpl {
 		msName=asName;
 
 		mbActive = true;
+#if defined(HPL2_VITA)
+		mbPhysicsUpdateActive = true;
+#endif
 
 		mAmbientColor=cColor(0,0);
 
 		mbIsSoundEmitter = false;
 
 		mlSoundCreationIDCount =0;
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlVitaLastPhysicsMicroseconds = 0;
+		mlVitaLastEntitiesMicroseconds = 0;
+		mlVitaLastParticlesMicroseconds = 0;
+		mlVitaLastLightsMicroseconds = 0;
+		mlVitaLastSoundsMicroseconds = 0;
+#endif
 
 		//TODO: Have the container type as param and create.
 		mpRenderableContainer[eWorldContainerType_Static] = hplNew( cRenderableContainer_BoxTree, () );
@@ -219,29 +234,89 @@ namespace hpl {
 
 	void cWorld::Update(float afTimeStep)
 	{
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const SceUInt64 lPhysicsStart = sceKernelGetSystemTimeWide();
+#endif
 		START_TIMING(Physics);
-		if(mpPhysicsWorld) mpPhysicsWorld->Update(afTimeStep);
+		if(mpPhysicsWorld
+#if defined(HPL2_VITA)
+			&& mbPhysicsUpdateActive
+#endif
+			) mpPhysicsWorld->Update(afTimeStep);
 		STOP_TIMING(Physics);
 
-
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const SceUInt64 lEntitiesStart = sceKernelGetSystemTimeWide();
+		mlVitaLastPhysicsMicroseconds = lEntitiesStart - lPhysicsStart;
+#endif
 		START_TIMING(Entities);
 		UpdateEntities(afTimeStep);
 		STOP_TIMING(Entities);
-		
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const SceUInt64 lParticlesStart = sceKernelGetSystemTimeWide();
+		mlVitaLastEntitiesMicroseconds = lParticlesStart - lEntitiesStart;
+#endif
 		START_TIMING(Particles);
 		UpdateParticles(afTimeStep);
 		STOP_TIMING(Particles);
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const SceUInt64 lLightsStart = sceKernelGetSystemTimeWide();
+		mlVitaLastParticlesMicroseconds = lLightsStart - lParticlesStart;
+#endif
 		START_TIMING(Lights);
 		UpdateLights(afTimeStep);
 		STOP_TIMING(Lights);
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const SceUInt64 lSoundsStart = sceKernelGetSystemTimeWide();
+		mlVitaLastLightsMicroseconds = lSoundsStart - lLightsStart;
+#endif
 		START_TIMING(SoundEntities);
 		UpdateSoundEntities(afTimeStep);
 		STOP_TIMING(SoundEntities);
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlVitaLastSoundsMicroseconds =
+			sceKernelGetSystemTimeWide() - lSoundsStart;
+#endif
 	}
 
 	//-----------------------------------------------------------------------
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	void cWorld::GetVitaLastUpdateDiagnostics(
+		unsigned long long& alPhysicsMicroseconds,
+		unsigned long long& alEntitiesMicroseconds,
+		unsigned long long& alParticlesMicroseconds,
+		unsigned long long& alLightsMicroseconds,
+		unsigned long long& alSoundsMicroseconds,
+		cVitaPhysicsUpdateDiagnostics& aPhysicsDiagnostics)
+	{
+		alPhysicsMicroseconds = mlVitaLastPhysicsMicroseconds;
+		alEntitiesMicroseconds = mlVitaLastEntitiesMicroseconds;
+		alParticlesMicroseconds = mlVitaLastParticlesMicroseconds;
+		alLightsMicroseconds = mlVitaLastLightsMicroseconds;
+		alSoundsMicroseconds = mlVitaLastSoundsMicroseconds;
+		aPhysicsDiagnostics.Reset();
+		if(mpPhysicsWorld != NULL)
+			mpPhysicsWorld->ConsumeVitaUpdateDiagnostics(aPhysicsDiagnostics);
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cWorld::GetVitaDiagnosticCounts(unsigned int& alDynamicMeshes,
+		unsigned int& alParticleSystems, unsigned int& alLights,
+		unsigned int& alSoundEntities) const
+	{
+		alDynamicMeshes = static_cast<unsigned int>(mlstDynamicMeshEntities.size());
+		alParticleSystems = static_cast<unsigned int>(mlstParticleSystems.size());
+		alLights = static_cast<unsigned int>(mlstLights.size());
+		alSoundEntities = static_cast<unsigned int>(mlstSoundEntities.size());
+	}
+
+	//-----------------------------------------------------------------------
+#endif
 
 	void cWorld::PreUpdate(float afTotalTime, float afTimeStep)
 	{
@@ -249,7 +324,11 @@ namespace hpl {
 
 		while(afTotalTime>0)
 		{
-			if(mpPhysicsWorld) mpPhysicsWorld->Update(afTimeStep);
+			if(mpPhysicsWorld
+#if defined(HPL2_VITA)
+				&& mbPhysicsUpdateActive
+#endif
+				) mpPhysicsWorld->Update(afTimeStep);
 			UpdateParticles(afTimeStep);
 
 			afTotalTime -= afTimeStep;

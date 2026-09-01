@@ -152,6 +152,7 @@ namespace hpl {
 		  mpVitaGraphics(apLowLevelGraphics),
 		  mpContext(apLowLevelGraphics != NULL ?
 			&apLowLevelGraphics->GetGxmContextForPreview() : NULL),
+		  mRequestedMemoryDomain(eVitaGxmMemoryDomain_MainArena),
 		  mbCreated(false), mbWarnedTrilinearNoMipMaps(false),
 		  mbWarnedLegacyHandle(false)
 	{
@@ -359,7 +360,7 @@ namespace hpl {
 		(void)gpuPitch;
 
 		if(!mpContext->CreateTexture2D(mNativeTexture, alWidth, alHeight,
-			aSourceFormat, apPixels, alSourcePitch))
+			aSourceFormat, apPixels, alSourcePitch, mRequestedMemoryDomain))
 			return ReportContextFailure("CreateTexture2D");
 		if(!ApplySamplerState())
 		{
@@ -1347,6 +1348,25 @@ namespace hpl {
 		cVitaGxmTexture2D* pTexture = GetCurrentNativeTexture();
 		return pTexture != NULL && pTexture->IsValid() ? pTexture : NULL;
 	}
+
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	bool cTextureVitaGxm::RequestDedicatedCdramForDiagnostics()
+	{
+		if(msName != "VitaForwardSceneColor" || mbCreated ||
+			mNativeTexture.NeedsRetirement() ||
+			mUsage != eTextureUsage_RenderTarget ||
+			(mType != eTextureType_2D && mType != eTextureType_Rect))
+		{
+			Error("[vita-gxm-cdram] Texture '%s' rejected a dedicated CDRAM "
+				"request; only the uncreated VitaForwardSceneColor 2D render "
+				"target is eligible.\n",
+				msName.c_str());
+			return false;
+		}
+		mRequestedMemoryDomain = eVitaGxmMemoryDomain_DedicatedCdram;
+		return true;
+	}
+#endif
 }
 
 #endif // HPL2_VITA

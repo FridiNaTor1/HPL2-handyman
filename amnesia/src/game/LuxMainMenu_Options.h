@@ -23,6 +23,10 @@
 //----------------------------------------------
 
 #include "LuxMainMenu.h"
+#if defined(HPL2_VITA)
+#include "LuxVitaDataOptimizationUiPolicy.h"
+#include "LuxVitaInstallCompactor.h"
+#endif
 
 //----------------------------------------------
 
@@ -68,6 +72,12 @@ private:
 #if defined(HPL2_VITA)
 	void SetVitaFixedGraphicsWidgets();
 	void UpdateVitaGammaPreview(float afGamma);
+	void UpdateVitaDataOptimizationStatus();
+	void UpdateVitaInstallCompactionStatus();
+	void PollVitaInstallCompactionAnalysis();
+	void ShowVitaInstallCompactionPreviewPage();
+	void ShowVitaInstallCompactionFirstConfirmation();
+	void RestoreVitaOptionsFocus();
 #endif
 
 	void SetInputValues(cResourceVarsObject& pObj);
@@ -148,6 +158,7 @@ private:
 	cWidgetCheckBox *mpChBShowEffectSubtitles;
 	cWidgetComboBox *mpCBLanguage;
 	cWidgetCheckBox *mpChBShowHints;
+	cWidgetComboBox *mpCBHintTextSize;
 	cWidgetCheckBox *mpChBShowDeathHints;
 	cWidgetCheckBox *mpChBShowCrosshair;
 	cWidgetComboBox *mpCBFocusIconStyle;
@@ -195,6 +206,17 @@ private:
 #if defined(HPL2_VITA)
 	cWidgetImage *mpIVitaGammaPreviewLeft;
 	cWidgetImage *mpIVitaGammaPreviewRight;
+	cWidgetButton *mpBVitaDataOptimization;
+	cWidgetLabel *mpLVitaDataOptimizationStatus;
+	bool mbVitaDataOptimizationCompletionKnown;
+	bool mbVitaDataOptimizationCompleted;
+	cWidgetButton *mpBVitaInstallCompaction;
+	cWidgetLabel *mpLVitaInstallCompactionStatus;
+	cLuxVitaCompactionTask *mpVitaInstallCompactionTask;
+	cLuxVitaCompactionPlan mVitaInstallCompactionPlan;
+	cLuxVitaCompactionPreviewCursor mVitaInstallCompactionPreviewCursor;
+	eLuxVitaCompactionConfirmationStage mVitaCompactionConfirmationStage;
+	bool mbVitaInstallCompactionAnalysisAwaiting;
 #endif
 
 	iWidget* mpLastFocusedWidget;
@@ -282,6 +304,23 @@ private:
 	bool GraphicsPreset_OnChange(iWidget* apWidget,
 		const cGuiMessageData& aData);
 	kGuiCallbackDeclarationEnd(GraphicsPreset_OnChange);
+#endif
+#if defined(HPL2_VITA)
+	bool VitaDataOptimization_OnPress(iWidget* apWidget,
+		const cGuiMessageData& aData);
+	kGuiCallbackDeclarationEnd(VitaDataOptimization_OnPress);
+	bool VitaInstallCompaction_OnPress(iWidget* apWidget,
+		const cGuiMessageData& aData);
+	kGuiCallbackDeclarationEnd(VitaInstallCompaction_OnPress);
+	bool VitaInstallCompaction_PreviewPage(iWidget* apWidget,
+		const cGuiMessageData& aData);
+	kGuiCallbackDeclarationEnd(VitaInstallCompaction_PreviewPage);
+	bool VitaInstallCompaction_FirstConfirmation(iWidget* apWidget,
+		const cGuiMessageData& aData);
+	kGuiCallbackDeclarationEnd(VitaInstallCompaction_FirstConfirmation);
+	bool VitaInstallCompaction_FinalConfirmation(iWidget* apWidget,
+		const cGuiMessageData& aData);
+	kGuiCallbackDeclarationEnd(VitaInstallCompaction_FinalConfirmation);
 #endif
 	bool GammaSlider_OnMove(iWidget* apWidget, const cGuiMessageData& aData);
 	kGuiCallbackDeclarationEnd(GammaSlider_OnMove);

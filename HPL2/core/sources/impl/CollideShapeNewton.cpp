@@ -388,17 +388,98 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	static void NewtonWriteToBinaryBuffer(void* apSerializeHandle, const void* apNewtonBuffer, int alSize)
+	struct cNewtonSerializationCounter
 	{
-		cBinaryBuffer *pBinBuff = (cBinaryBuffer*)apSerializeHandle;
-		pBinBuff->AddInt32Array((int*)apNewtonBuffer, (size_t)(alSize>>2));
+		cNewtonSerializationCounter()
+			: mlBytes(sizeof(float) * 6), mbValid(true) {}
+
+		size_t mlBytes;
+		bool mbValid;
+	};
+
+	static void NewtonCountSerialization(void* apSerializeHandle,
+		const void*, int alSize)
+	{
+		cNewtonSerializationCounter* pCounter =
+			static_cast<cNewtonSerializationCounter*>(apSerializeHandle);
+		if(pCounter == NULL || !pCounter->mbValid || alSize < 0 ||
+			(alSize & 3) != 0 ||
+			static_cast<size_t>(alSize) > ((size_t)-1) - pCounter->mlBytes)
+		{
+			if(pCounter != NULL) pCounter->mbValid = false;
+			return;
+		}
+		pCounter->mlBytes += static_cast<size_t>(alSize);
 	}
 
-	void cCollideShapeNewton::SaveToSerializedData(cBinaryBuffer* apBinBuffer)
+	struct cNewtonSerializationWriter
 	{
+		cBinaryBuffer* mpBuffer;
+		size_t mlRemaining;
+		bool mbValid;
+	};
+
+	static void NewtonWriteToBinaryBuffer(void* apSerializeHandle,
+		const void* apNewtonBuffer, int alSize)
+	{
+		cNewtonSerializationWriter* pWriter =
+			static_cast<cNewtonSerializationWriter*>(apSerializeHandle);
+		if(pWriter == NULL || !pWriter->mbValid || apNewtonBuffer == NULL ||
+			alSize < 0 || (alSize & 3) != 0 ||
+			static_cast<size_t>(alSize) > pWriter->mlRemaining)
+		{
+			if(pWriter != NULL) pWriter->mbValid = false;
+			return;
+		}
+		pWriter->mpBuffer->AddInt32Array(
+			static_cast<const int*>(apNewtonBuffer),
+			static_cast<size_t>(alSize) >> 2);
+		pWriter->mlRemaining -= static_cast<size_t>(alSize);
+	}
+
+	bool cCollideShapeNewton::SaveToSerializedData(
+		cBinaryBuffer* apBinBuffer, size_t alMaxAppendBytes)
+	{
+		if(apBinBuffer == NULL || mpNewtonWorld == NULL ||
+			mpNewtonCollision == NULL)
+			return false;
+
+		cNewtonSerializationCounter counter;
+		NewtonCollisionSerialize(mpNewtonWorld, mpNewtonCollision,
+			NewtonCountSerialization, &counter);
+		if(!counter.mbValid || counter.mlBytes <= sizeof(float) * 6 ||
+			counter.mlBytes > alMaxAppendBytes ||
+			counter.mlBytes > ((size_t)-1) - apBinBuffer->GetPos())
+			return false;
+
+		const size_t requiredSize = apBinBuffer->GetPos() + counter.mlBytes;
+		if(apBinBuffer->GetDataPointer() == NULL ||
+			apBinBuffer->GetReservedSize() < requiredSize)
+		{
+			size_t reserveSize = requiredSize;
+			if(apBinBuffer->GetDataPointer() == NULL &&
+				reserveSize <= apBinBuffer->GetReservedSize())
+			{
+				if(apBinBuffer->GetReservedSize() == (size_t)-1) return false;
+				reserveSize = apBinBuffer->GetReservedSize() + 1;
+			}
+			if(!apBinBuffer->Reserve(reserveSize) ||
+				apBinBuffer->GetDataPointer() == NULL ||
+				apBinBuffer->GetReservedSize() < requiredSize)
+				return false;
+		}
+
+		const size_t startPos = apBinBuffer->GetPos();
 		apBinBuffer->AddVector3f(mBoundingVolume.GetLocalMin());
 		apBinBuffer->AddVector3f(mBoundingVolume.GetLocalMax());
-		NewtonCollisionSerialize(mpNewtonWorld, mpNewtonCollision, NewtonWriteToBinaryBuffer, (void*)apBinBuffer);
+		cNewtonSerializationWriter writer;
+		writer.mpBuffer = apBinBuffer;
+		writer.mlRemaining = counter.mlBytes - sizeof(float) * 6;
+		writer.mbValid = true;
+		NewtonCollisionSerialize(mpNewtonWorld, mpNewtonCollision,
+			NewtonWriteToBinaryBuffer, &writer);
+		return writer.mbValid && writer.mlRemaining == 0 &&
+			apBinBuffer->GetPos() - startPos == counter.mlBytes;
 	}
 
 	//-----------------------------------------------------------------------

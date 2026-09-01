@@ -1,6 +1,6 @@
 # Building and relinking the PS Vita port
 
-This document covers Vita 1.0 / Release `01.00` (`AMNE00001`), optional
+This document covers Vita 1.5 / Release `01.50` (`AMNE00001`), optional
 diagnostic builds, reproducible source packaging, and relinking the statically
 linked LGPL components.
 
@@ -53,10 +53,10 @@ developer diagnostics disabled, selects the native GXM renderer, validates the
 complete bundled shader catalog, and produces:
 
 ```text
-build/vita/amnesia/game/Amnesia-Vita-01.00.vpk
+build/vita/amnesia/game/Amnesia-Vita-01.50.vpk
 ```
 
-The release configuration fails if any of the 26 required GXP stages is
+The release configuration fails if any of the 38 required GXP stages is
 missing, extra, stale, corrupt, or does not match its current source identity.
 The validated catalog is a direct prerequisite of the VPK target.
 
@@ -67,16 +67,22 @@ configure.
 
 ## Developer build variants
 
-Use a separate directory for the Debug Preview:
+Use a separate directory for the cache-only Debug Preview used for hardware
+logs and profiling:
 
 ```sh
-HPL2_VITA_BUILD_VARIANT=preview \
+HPL2_VITA_BUILD_VARIANT=diagnostics \
 VITA_BUILD_DIR="$PWD/build/vita-preview" \
   amnesia/src/BuildScripts/build-vita.sh
 ```
 
 This produces `Amnesia-Vita-Debug-Preview.vpk` with `RelWithDebInfo` and the
-FPS/input diagnostics. Do not publish it as the normal Release package.
+FPS/input/loading diagnostics. It embeds the same validated GXM programs as
+Release and has no runtime shader-module requirement. Do not publish it as the
+normal Release package.
+
+For physical-hardware telemetry, one-shot screenshots, and guarded local
+updates, see [Vita DevLink diagnostics](DEVLINK.md).
 
 The standalone GXM smoke package tests display/depth surfaces,
 synchronization, shader patching, owned textures, static and dynamic meshes,
@@ -97,15 +103,21 @@ testing the Release on physical hardware.
 
 ## Renderer and validation status
 
-Release uses the fixed physical-hardware policy: a 360x204 3D scene resolved to
-960x544, one stable local light per object, reduced-size textures, and the
-diffuse/emissive material path. Spotlight shadows, projected gobos, cubemap
-reflections, normal/specular sampling, and bloom are disabled. Lighting-aware
-alpha decals, authored light falloff, persistent image trails, gameplay
-distortion, five-tap radial blur, sepia, and final gamma remain available.
-Map-load and save-path fixes plus lower resource churn and peak memory use
-improve large maps and demanding Custom Stories. Unsupported desktop paths
-retain conservative Vita fallbacks.
+Release uses the fixed physical-hardware policy: the highest stock clock set
+(444 MHz ARM CPU, 222 MHz bus, 222 MHz GPU, and 166 MHz GPU XBAR), a
+hardware-tested 480x272 3D scene with 960x544 UI and final output, one stable
+local light per object, reduced-size textures, and the diffuse/emissive material
+path. Spotlight shadows, projected gobos, cubemap reflections, normal/specular
+sampling, and bloom are disabled. Lighting-aware alpha decals, authored light
+falloff, persistent image trails, gameplay distortion, five-tap radial blur,
+sepia, and final gamma remain available. Supported gameplay effects use a
+bounded internal-resolution resolve before the native-resolution composite.
+
+Map-load and save-path fixes, selected-mip DDS reads, derived texture and map
+caches, lower resource churn, targeted authored-sound warmup, nonblocking audio
+source setup, and selective compressed-sound streaming reduce loading pauses
+and visible stutter in large maps and demanding Custom Stories. Unsupported
+desktop paths retain conservative Vita fallbacks.
 
 Automated map-load and save probes pass all 33 campaign maps and all 18 tested
 map-entry targets in the demanding Simulacrum 1.1 Custom Story. This is not
@@ -153,7 +165,7 @@ python3 amnesia/src/BuildScripts/package-vita-source.py \
   --sdk-source-root /path/to/exact-sdk-library-sources \
   --sdk-recipes-root /path/to/vitasdk-packages-at-recorded-commit \
   --source-artifacts-dir /path/to/verified-upstream-archives \
-  --vpk /path/to/Amnesia-Vita-01.00.vpk \
+  --vpk /path/to/Amnesia-Vita-01.50.vpk \
   --elf /path/to/unstripped/Amnesia \
   --output-dir /path/to/empty-release-directory
 ```
@@ -171,7 +183,7 @@ entry is checked against its program, stage, source, profile, size, hash, GXP
 signature, and GXM program contract.
 
 Normal Release play uses only these packaged programs and needs no external
-compiler or graphics module. The complete 26-stage set passes the strict host
+compiler or graphics module. The complete 38-stage set passes the strict host
 validator; failure of both cache locations stops with a package-integrity
 error. Retail Amnesia data is excluded from every build and source package and
 may be copied directly from the Steam directory without a staging tool.

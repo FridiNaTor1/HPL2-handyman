@@ -22,6 +22,7 @@
 
 #include <psp2/display.h>
 #include <psp2/kernel/sysmem.h>
+#include <psp2/kernel/threadmgr/thread.h>
 
 #include <stdint.h>
 #include <stddef.h>
@@ -43,6 +44,9 @@ namespace hpl {
 		cVitaGxmTextureArenaPage* mpPage;
 		unsigned int mlOffset;
 		unsigned int mlAllocationSize;
+		eVitaGxmMemoryDomain mMemoryDomain;
+		SceUID mDedicatedUid;
+		void* mpDedicatedAddress;
 		cVitaGxmDeferredTexture* mpNext;
 	};
 
@@ -353,6 +357,9 @@ namespace hpl {
 		aTexture.mlStorageByteSize = 0;
 		aTexture.mbCompressed = false;
 		aTexture.mbCube = false;
+		aTexture.mRequestedMemoryDomain = eVitaGxmMemoryDomain_MainArena;
+		aTexture.mActualMemoryDomain = eVitaGxmMemoryDomain_MainArena;
+		aTexture.mbMemoryDomainFallback = false;
 		aTexture.mpOwner = NULL;
 		aTexture.mpRetirementRecord = NULL;
 		memset(&aTexture.mTexture, 0, sizeof(aTexture.mTexture));
@@ -434,6 +441,10 @@ namespace hpl {
 				pTextureRecord->mpPage = pPage;
 				pTextureRecord->mlOffset = pSpan->mlOffset;
 				pTextureRecord->mlAllocationSize = allocationSize;
+				pTextureRecord->mMemoryDomain =
+					eVitaGxmMemoryDomain_MainArena;
+				pTextureRecord->mDedicatedUid = -1;
+				pTextureRecord->mpDedicatedAddress = NULL;
 				pTextureRecord->mpNext = NULL;
 				pSpan->mlOffset += allocationSize;
 				pSpan->mlAllocationSize -= allocationSize;
@@ -487,12 +498,18 @@ namespace hpl {
 		pTextureRecord->mpPage = pPage;
 		pTextureRecord->mlOffset = 0;
 		pTextureRecord->mlAllocationSize = allocationSize;
+		pTextureRecord->mMemoryDomain = eVitaGxmMemoryDomain_MainArena;
+		pTextureRecord->mDedicatedUid = -1;
+		pTextureRecord->mpDedicatedAddress = NULL;
 		pTextureRecord->mpNext = NULL;
 		if(pRemainder != NULL)
 		{
 			pRemainder->mpPage = pPage;
 			pRemainder->mlOffset = allocationSize;
 			pRemainder->mlAllocationSize = block.mlSize - allocationSize;
+			pRemainder->mMemoryDomain = eVitaGxmMemoryDomain_MainArena;
+			pRemainder->mDedicatedUid = -1;
+			pRemainder->mpDedicatedAddress = NULL;
 			pRemainder->mpNext = NULL;
 		}
 		mpTextureArenaPages = pPage;
@@ -507,7 +524,10 @@ namespace hpl {
 	bool cVitaGxmContext::ReturnTextureArenaSlice(
 		cVitaGxmDeferredTexture* apRecord)
 	{
-		if(apRecord == NULL || apRecord->mpPage == NULL ||
+		if(apRecord == NULL ||
+			apRecord->mMemoryDomain != eVitaGxmMemoryDomain_MainArena ||
+			apRecord->mDedicatedUid >= 0 ||
+			apRecord->mpDedicatedAddress != NULL || apRecord->mpPage == NULL ||
 			apRecord->mlAllocationSize == 0 ||
 			(apRecord->mlOffset &
 				(kVitaGxmTextureArenaSliceAlignment - 1u)) != 0 ||
@@ -577,6 +597,112 @@ namespace hpl {
 		return true;
 	}
 
+	bool cVitaGxmContext::AllocateDedicatedTextureStorage(
+		unsigned int alByteSize, cVitaGxmDeferredTexture*& apRecord,
+		SceUID& aUid, void*& apPixels, unsigned int& alAllocationSize)
+	{
+		apRecord = NULL;
+		aUid = -1;
+		apPixels = NULL;
+		alAllocationSize = 0;
+		unsigned int allocationSize = 0;
+		if(!VitaGxmTryDedicatedAllocationSize(alByteSize,
+			eVitaGxmMemoryDomain_DedicatedCdram, allocationSize))
+		{
+			mlLastErrorCode = -1;
+			return false;
+		}
+
+		cVitaGxmDeferredTexture* pRecord =
+			static_cast<cVitaGxmDeferredTexture*>(
+				malloc(sizeof(cVitaGxmDeferredTexture)));
+		if(pRecord == NULL)
+		{
+			mlLastErrorCode = -1;
+			return false;
+		}
+		cMemoryBlock block;
+		ResetMemoryBlock(block);
+		if(!AllocateMappedMemory("hpl2_gxm_scene_color_cdram",
+			SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, allocationSize,
+			SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, block))
+		{
+			free(pRecord);
+			return false;
+		}
+
+		pRecord->mpPage = NULL;
+		pRecord->mlOffset = 0;
+		pRecord->mlAllocationSize = block.mlSize;
+		pRecord->mMemoryDomain = eVitaGxmMemoryDomain_DedicatedCdram;
+		pRecord->mDedicatedUid = block.mUid;
+		pRecord->mpDedicatedAddress = block.mpAddress;
+		pRecord->mpNext = NULL;
+		apRecord = pRecord;
+		aUid = block.mUid;
+		apPixels = block.mpAddress;
+		alAllocationSize = block.mlSize;
+		ResetMemoryBlock(block);
+		return true;
+	}
+
+	bool cVitaGxmContext::ReleaseTextureStorage(
+		cVitaGxmDeferredTexture* apRecord)
+	{
+		if(apRecord == NULL) return false;
+		if(apRecord->mMemoryDomain == eVitaGxmMemoryDomain_MainArena)
+			return ReturnTextureArenaSlice(apRecord);
+		if(apRecord->mMemoryDomain !=
+			eVitaGxmMemoryDomain_DedicatedCdram || apRecord->mpPage != NULL ||
+			apRecord->mlOffset != 0 || apRecord->mlAllocationSize == 0)
+			return false;
+
+		if(apRecord->mpDedicatedAddress != NULL)
+		{
+			const int result = sceGxmUnmapMemory(
+				apRecord->mpDedicatedAddress);
+			if(result < 0)
+				return ReportError("dedicated texture unmap", result);
+			apRecord->mpDedicatedAddress = NULL;
+		}
+		if(apRecord->mDedicatedUid >= 0)
+		{
+			const int result = sceKernelFreeMemBlock(apRecord->mDedicatedUid);
+			if(result < 0)
+				return ReportError("dedicated texture free", result);
+			apRecord->mDedicatedUid = -1;
+		}
+		free(apRecord);
+		return true;
+	}
+
+	bool cVitaGxmContext::TextureStorageMatches(
+		const cVitaGxmTexture2D& aTexture,
+		const cVitaGxmDeferredTexture* apRecord) const
+	{
+		if(apRecord == NULL ||
+			aTexture.mlAllocationSize != apRecord->mlAllocationSize ||
+			aTexture.mActualMemoryDomain != apRecord->mMemoryDomain)
+			return false;
+		if(apRecord->mMemoryDomain == eVitaGxmMemoryDomain_DedicatedCdram)
+			return apRecord->mpPage == NULL && apRecord->mlOffset == 0 &&
+				apRecord->mDedicatedUid >= 0 &&
+				aTexture.mUid == apRecord->mDedicatedUid &&
+				(apRecord->mpDedicatedAddress == NULL ||
+					aTexture.mpPixels == apRecord->mpDedicatedAddress);
+		if(apRecord->mMemoryDomain != eVitaGxmMemoryDomain_MainArena ||
+			apRecord->mDedicatedUid >= 0 ||
+			apRecord->mpDedicatedAddress != NULL)
+			return false;
+		cVitaGxmTextureArenaPage* pPage = apRecord->mpPage;
+		return pPage != NULL && pPage->mUid >= 0 && pPage->mpAddress != NULL &&
+			apRecord->mlOffset <= pPage->mlSize &&
+			apRecord->mlAllocationSize <= pPage->mlSize - apRecord->mlOffset &&
+			aTexture.mUid == pPage->mUid &&
+			aTexture.mpPixels == static_cast<unsigned char*>(pPage->mpAddress) +
+				apRecord->mlOffset;
+	}
+
 	bool cVitaGxmContext::ReleaseTextureArenaPages()
 	{
 		if(mlLiveTextureCount != 0 || mlDeferredTextureCount != 0 ||
@@ -590,7 +716,11 @@ namespace hpl {
 			for(cVitaGxmDeferredTexture* pSpan = pPage->mpFreeSpans;
 				pSpan != NULL; pSpan = pSpan->mpNext)
 			{
-				if(pSpan->mpPage != pPage || pSpan->mlOffset != coveredSize ||
+				if(pSpan->mMemoryDomain !=
+					eVitaGxmMemoryDomain_MainArena ||
+					pSpan->mDedicatedUid >= 0 ||
+					pSpan->mpDedicatedAddress != NULL ||
+					pSpan->mpPage != pPage || pSpan->mlOffset != coveredSize ||
 					pSpan->mlAllocationSize == 0 || coveredSize > pPage->mlSize ||
 					pSpan->mlAllocationSize > pPage->mlSize - coveredSize)
 					return ReportError("texture arena free-span coverage", -1);
@@ -638,8 +768,8 @@ namespace hpl {
 			cVitaGxmDeferredTexture* pRecord =
 				mpDeferredTextureRetirements;
 			cVitaGxmDeferredTexture* pNext = pRecord->mpNext;
-			if(!ReturnTextureArenaSlice(pRecord))
-				return ReportError("deferred texture arena return", -1);
+			if(!ReleaseTextureStorage(pRecord))
+				return ReportError("deferred texture storage release", -1);
 			mpDeferredTextureRetirements = pNext;
 			--mlDeferredTextureCount;
 			--mlLiveTextureCount;
@@ -742,6 +872,16 @@ namespace hpl {
 		return true;
 	}
 
+	void cVitaGxmContext::PrepareImmediateRetirement()
+	{
+		if(mRetirementBatchPolicy.CanRetireWithoutIdleWait()) return;
+		if(mpContext != NULL) sceGxmFinish(mpContext);
+		// MarkIdle is deliberately a no-op outside a scope. Standalone
+		// destruction therefore retains its historical one-finish-per-call
+		// behavior, while the remainder of an active batch can share this proof.
+		mRetirementBatchPolicy.MarkIdle();
+	}
+
 	bool cVitaGxmContext::RegisterFrameBufferResource()
 	{
 		if(!mbInitialized || !IsNativeContextAlive() ||
@@ -781,7 +921,10 @@ namespace hpl {
 	cVitaGxmTexture2D::cVitaGxmTexture2D()
 		: mUid(-1), mpPixels(NULL), mlAllocationSize(0), mlWidth(0),
 		  mlHeight(0), mlPitch(0), mlMipCount(0), mlStorageByteSize(0),
-		  mbCompressed(false), mbCube(false), mpOwner(NULL),
+		  mbCompressed(false), mbCube(false),
+		  mRequestedMemoryDomain(eVitaGxmMemoryDomain_MainArena),
+		  mActualMemoryDomain(eVitaGxmMemoryDomain_MainArena),
+		  mbMemoryDomainFallback(false), mpOwner(NULL),
 		  mpRetirementRecord(NULL)
 	{
 		memset(&mTexture, 0, sizeof(mTexture));
@@ -810,6 +953,9 @@ namespace hpl {
 		  mbActiveSceneIsDisplay(false), mbDisplayPresented(false),
 		  mbVsync(true), mlActiveSceneWidth(0), mlActiveSceneHeight(0),
 		  mlSceneCount(0), mlDisplaySceneCount(0), mlOffscreenSceneCount(0),
+		  mlLastDynamicVertexWaitUs(0), mlLastDisplayQueueWaitUs(0),
+		  mlLastSceneCount(0), mlLastDisplaySceneCount(0),
+		  mlLastOffscreenSceneCount(0),
 		  mlLastErrorCode(0),
 		  mpContext(NULL), mpContextHostMemory(NULL), mpRenderTarget(NULL),
 		  mpActiveRenderTarget(NULL), mpActiveFragmentSyncObject(NULL),
@@ -852,6 +998,7 @@ namespace hpl {
 		ResetMemoryBlock(mClearVertices);
 		ResetMemoryBlock(mClearIndices);
 		ResetMemoryBlock(mGuiQuadIndices);
+		ResetMemoryBlock(mVisibilityBuffer);
 		memset(mvColorFragmentPrograms, 0,
 			sizeof(mvColorFragmentPrograms));
 		memset(mvTextureFragmentPrograms, 0,
@@ -862,6 +1009,8 @@ namespace hpl {
 		memset(&mDisplayCallbackData, 0, sizeof(mDisplayCallbackData));
 		memset(mvDynamicVertexNotifications, 0,
 			sizeof(mvDynamicVertexNotifications));
+		memset(&mVisibilityNotification, 0,
+			sizeof(mVisibilityNotification));
 		for(unsigned int i = 0; i < kDisplayBufferCount; ++i)
 		{
 			ResetMemoryBlock(mvDisplayBuffers[i]);
@@ -1076,6 +1225,10 @@ namespace hpl {
 			*mvDynamicVertexNotifications[i].address = 0;
 			mvDynamicVertexNotificationPending[i] = false;
 		}
+		mVisibilityNotification.address = pNotificationRegion +
+			kDisplayBufferCount;
+		mVisibilityNotification.value = 0;
+		*mVisibilityNotification.address = 0;
 
 		if(!AllocateMappedMemory("hpl2_gxm_vdm",
 			SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
@@ -1118,6 +1271,17 @@ namespace hpl {
 		contextParams.fragmentUsseRingBufferOffset = fragmentUsseRingOffset;
 		result = sceGxmCreateContext(&contextParams, &mpContext);
 		if(result < 0) return Fail("sceGxmCreateContext", result);
+		if(!AllocateMappedMemory("hpl2_gxm_visibility",
+			SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+			kVitaGxmVisibilityBufferBytes,
+			SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
+			mVisibilityBuffer))
+			return Fail("visibility buffer allocation", mlLastErrorCode);
+		memset(mVisibilityBuffer.mpAddress, 0,
+			kVitaGxmVisibilityBufferBytes);
+		result = sceGxmSetVisibilityBuffer(mpContext,
+			mVisibilityBuffer.mpAddress, kVitaGxmVisibilityStrideBytes);
+		if(result < 0) return Fail("sceGxmSetVisibilityBuffer", result);
 
 		SceGxmRenderTargetParams renderTargetParams;
 		memset(&renderTargetParams, 0, sizeof(renderTargetParams));
@@ -1602,6 +1766,10 @@ namespace hpl {
 	void cVitaGxmContext::ResetActiveSceneDefaults(unsigned int alWidth,
 		unsigned int alHeight)
 	{
+		DisableNativeVisibilityTest();
+		sceGxmSetFrontVisibilityTestIndex(mpContext, 0);
+		sceGxmSetFrontVisibilityTestOp(mpContext,
+			SCE_GXM_VISIBILITY_TEST_OP_SET);
 		sceGxmSetViewport(mpContext,
 			static_cast<float>(alWidth) * 0.5f,
 			static_cast<float>(alWidth) * 0.5f,
@@ -1658,8 +1826,28 @@ namespace hpl {
 		const SceGxmNotification* apVertexNotification)
 	{
 		if(!mbSceneActive || mpContext == NULL) return -1;
+		cVitaGxmVisibilityBatchHandle submittedHandle;
+		uint32_t completionToken = 0;
+		const eVitaGxmVisibilitySceneEndResult visibilityResult =
+			mVisibilityBatchPolicy.EndScene(submittedHandle, completionToken);
+		const SceGxmNotification* pFragmentNotification = NULL;
+		if(visibilityResult == eVitaGxmVisibilitySceneEnd_Submitted)
+		{
+			DisableNativeVisibilityTest();
+			mVisibilityNotification.value = completionToken;
+			pFragmentNotification = &mVisibilityNotification;
+		}
+		else if(visibilityResult == eVitaGxmVisibilitySceneEnd_Aborted)
+		{
+			// An unterminated query is discarded. The scene itself remains valid and
+			// callers conservatively keep the corresponding objects visible.
+			DisableNativeVisibilityTest();
+			ReportError("visibility query active at scene end", -1);
+		}
 		const int result = sceGxmEndScene(mpContext,
-			apVertexNotification, NULL);
+			apVertexNotification, pFragmentNotification);
+		if(result < 0 && submittedHandle.IsValid())
+			(void)mVisibilityBatchPolicy.Release(submittedHandle);
 		ResetActiveSceneTracking();
 		return result;
 	}
@@ -1708,13 +1896,124 @@ namespace hpl {
 		return 0;
 	}
 
+	void cVitaGxmContext::DisableNativeVisibilityTest()
+	{
+		if(mpContext == NULL) return;
+		// The explicit query API never enables the back-face test. Keeping this
+		// reset front-only also avoids Vita3K's currently unsupported back-test
+		// entry points without weakening real-hardware state restoration.
+		sceGxmSetFrontVisibilityTestEnable(mpContext,
+			SCE_GXM_VISIBILITY_TEST_DISABLED);
+	}
+
+	bool cVitaGxmContext::AbortActiveVisibilityBatch(
+		const char* apOperation)
+	{
+		DisableNativeVisibilityTest();
+		mVisibilityBatchPolicy.AbortActive();
+		return ReportError(apOperation, -1);
+	}
+
+	bool cVitaGxmContext::BeginVisibilityBatch(
+		cVitaGxmVisibilityBatchHandle& aHandle)
+	{
+		aHandle.Invalidate();
+		if(!mbInitialized || !mbFrameActive || !mbSceneActive ||
+			mpContext == NULL || mVisibilityBuffer.mpAddress == NULL)
+			return AbortActiveVisibilityBatch(
+				"BeginVisibilityBatch outside an active scene");
+		const eVitaGxmVisibilityBatchBeginResult result =
+			mVisibilityBatchPolicy.BeginBatch(aHandle);
+		if(result == eVitaGxmVisibilityBatchBegin_Success) return true;
+		if(result == eVitaGxmVisibilityBatchBegin_Busy) return false;
+		return AbortActiveVisibilityBatch(
+			"nested native visibility batch");
+	}
+
+	bool cVitaGxmContext::BeginVisibilityQuery(
+		const cVitaGxmVisibilityBatchHandle& aHandle,
+		unsigned int& alQueryIndex)
+	{
+		alQueryIndex = 0;
+		unsigned int bankIndex = 0;
+		const eVitaGxmVisibilityQueryBeginResult result =
+			mVisibilityBatchPolicy.BeginQuery(aHandle, alQueryIndex,
+				bankIndex);
+		if(result == eVitaGxmVisibilityQueryBegin_Full) return false;
+		if(result != eVitaGxmVisibilityQueryBegin_Success)
+			return AbortActiveVisibilityBatch(
+				"invalid native visibility query begin");
+		if(mVisibilityBuffer.mpAddress == NULL ||
+			bankIndex >= kVitaGxmVisibilityEntriesPerCore)
+			return AbortActiveVisibilityBatch(
+				"native visibility query storage");
+
+		volatile uint32_t* pVisibility =
+			static_cast<volatile uint32_t*>(mVisibilityBuffer.mpAddress);
+		for(unsigned int core = 0; core < kVitaGxmVisibilityCoreCount;
+			++core)
+			pVisibility[core * kVitaGxmVisibilityEntriesPerCore +
+				bankIndex] = 0;
+
+		// Visibility proxies deliberately use only their front-facing triangles.
+		// SET keeps every lane bounded to zero/one and makes the four-lane sum an
+		// inexpensive any-samples signal rather than a sample-count accumulator.
+		sceGxmSetFrontVisibilityTestIndex(mpContext, bankIndex);
+		sceGxmSetFrontVisibilityTestOp(mpContext,
+			SCE_GXM_VISIBILITY_TEST_OP_SET);
+		sceGxmSetFrontVisibilityTestEnable(mpContext,
+			SCE_GXM_VISIBILITY_TEST_ENABLED);
+		return true;
+	}
+
+	bool cVitaGxmContext::EndVisibilityQuery(
+		const cVitaGxmVisibilityBatchHandle& aHandle)
+	{
+		DisableNativeVisibilityTest();
+		if(mVisibilityBatchPolicy.EndQuery(aHandle)) return true;
+		return AbortActiveVisibilityBatch(
+			"invalid native visibility query end");
+	}
+
+	eVitaGxmVisibilityPollResult cVitaGxmContext::PollVisibilityBatch(
+		const cVitaGxmVisibilityBatchHandle& aHandle,
+		cVitaGxmVisibilityBatchResults& aResults)
+	{
+		aResults.mlQueryCount = 0;
+		if(mVisibilityNotification.address == NULL)
+			return eVitaGxmVisibilityPoll_Invalid;
+		unsigned int queryCount = 0;
+		const eVitaGxmVisibilityPollResult result =
+			mVisibilityBatchPolicy.Poll(aHandle,
+				*mVisibilityNotification.address, queryCount);
+		if(result != eVitaGxmVisibilityPoll_Ready) return result;
+		if(mVisibilityBuffer.mpAddress == NULL ||
+			queryCount > kVitaGxmVisibilityQueriesPerSlot)
+			return eVitaGxmVisibilityPoll_Invalid;
+
+		const volatile uint32_t* pVisibility =
+			static_cast<const volatile uint32_t*>(
+				mVisibilityBuffer.mpAddress);
+		for(unsigned int query = 0; query < queryCount; ++query)
+			aResults.mvSamples[query] = VitaGxmVisibilitySumLanes(
+				pVisibility, aHandle.mlSlot, query);
+		aResults.mlQueryCount = queryCount;
+		if(!mVisibilityBatchPolicy.Release(aHandle))
+		{
+			aResults.mlQueryCount = 0;
+			return eVitaGxmVisibilityPoll_Invalid;
+		}
+		return eVitaGxmVisibilityPoll_Ready;
+	}
+
 	//-----------------------------------------------------------------------
 
-	bool cVitaGxmContext::BeginFrame()
+	bool cVitaGxmContext::PrepareLogicalFrame()
 	{
-		if(!mbInitialized) return ReportError("BeginFrame before Init", -1);
+		if(!mbInitialized)
+			return ReportError("PrepareLogicalFrame before Init", -1);
 		if(mbFrameActive || mbSceneActive)
-			return ReportError("nested BeginFrame", -1);
+			return ReportError("nested logical frame", -1);
 		if(mpDeferredTextureRetirements != NULL ||
 			mpDeferredForwardMeshRetirements != NULL)
 		{
@@ -1730,27 +2029,68 @@ namespace hpl {
 				return false;
 		}
 		ResetLogicalFrameTracking();
+		const SceUInt64 waitStart = sceKernelGetSystemTimeWide();
 		int result = WaitForDynamicVertexArena(mlBackBufferIndex);
+		const SceUInt64 waited = sceKernelGetSystemTimeWide() - waitStart;
+		mlLastDynamicVertexWaitUs = waited > UINT32_MAX ? UINT32_MAX :
+			static_cast<unsigned int>(waited);
 		if(result < 0)
 			return ReportError(
 				"sceGxmNotificationWait for transient arena", result);
 		// The notification proves all vertex reads from this display slot have
 		// completed. Only now may its fixed arena be rewound for the new frame.
 		mvDynamicVertexOffsets[mlBackBufferIndex] = 0;
+		return true;
+	}
+
+	bool cVitaGxmContext::BeginFrame()
+	{
+		if(!PrepareLogicalFrame()) return false;
 		sceGxmDepthStencilSurfaceSetBackgroundDepth(&mDepthSurface, 1.0f);
 		sceGxmDepthStencilSurfaceSetBackgroundStencil(&mDepthSurface, 0);
 		sceGxmDepthStencilSurfaceSetForceLoadMode(&mDepthSurface,
 			SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED);
 		sceGxmDepthStencilSurfaceSetForceStoreMode(&mDepthSurface,
-			SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
-		result = BeginNativeScene(mpRenderTarget,
+			SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
+		// Display depth/stencil is transient unless a later operation explicitly
+		// ends and resumes this scene. Normal presentation must not spill the full
+		// 960x544 S8D24 plus stencil surfaces after the final composite and GUI.
+		const int result = BeginNativeScene(mpRenderTarget,
 			mvDisplaySync[mlBackBufferIndex],
 			&mvDisplaySurfaces[mlBackBufferIndex], &mDepthSurface,
 			kScreenWidth, kScreenHeight, true);
 		if(result < 0) return ReportError("sceGxmBeginScene", result);
+		// A successful scene can reference any live texture or mesh, so an idle
+		// proof established by a surrounding teardown scope no longer applies.
+		mRetirementBatchPolicy.InvalidateIdle();
 		mbFrameActive = true;
 		mlSceneCount = 1;
 		mlDisplaySceneCount = 1;
+		return true;
+	}
+
+	bool cVitaGxmContext::BeginFrameOffscreen(
+		const SceGxmRenderTarget* apRenderTarget,
+		const SceGxmColorSurface* apColorSurface,
+		const SceGxmDepthStencilSurface* apDepthStencilSurface,
+		unsigned int alWidth, unsigned int alHeight)
+	{
+		if(apRenderTarget == NULL || apRenderTarget == mpRenderTarget ||
+			apColorSurface == NULL || apDepthStencilSurface == NULL ||
+			!OffscreenDepthSurvivesSceneBoundary(apDepthStencilSurface) ||
+			alWidth == 0 || alHeight == 0 ||
+			alWidth > kVitaGxmMaximumLinearTextureDimension ||
+			alHeight > kVitaGxmMaximumLinearTextureDimension)
+			return ReportError("BeginFrameOffscreen target", -1);
+		if(!PrepareLogicalFrame()) return false;
+		const int result = BeginNativeScene(apRenderTarget, NULL,
+			apColorSurface, apDepthStencilSurface, alWidth, alHeight, false);
+		if(result < 0)
+			return ReportError("sceGxmBeginScene offscreen frame", result);
+		mRetirementBatchPolicy.InvalidateIdle();
+		mbFrameActive = true;
+		mlSceneCount = 1;
+		mlOffscreenSceneCount = 1;
 		return true;
 	}
 
@@ -1792,6 +2132,13 @@ namespace hpl {
 		const unsigned int previousWidth = mlActiveSceneWidth;
 		const unsigned int previousHeight = mlActiveSceneHeight;
 
+		if(wasDisplayScene)
+		{
+			// This generic transition can return to the display scene. Opt into the
+			// otherwise-disabled native depth/stencil store only for that boundary.
+			sceGxmDepthStencilSurfaceSetForceStoreMode(&mDepthSurface,
+				SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
+		}
 		int result = EndNativeScene();
 		if(result < 0)
 		{
@@ -1812,8 +2159,12 @@ namespace hpl {
 		// the previous target consumes one additional bounded scene.
 		const int offscreenResult = result;
 		if(wasDisplayScene)
+		{
 			sceGxmDepthStencilSurfaceSetForceLoadMode(&mDepthSurface,
 				SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
+			sceGxmDepthStencilSurfaceSetForceStoreMode(&mDepthSurface,
+				SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
+		}
 		result = BeginNativeScene(pPreviousRenderTarget,
 			pPreviousFragmentSyncObject, pPreviousColorSurface,
 			pPreviousDepthStencilSurface, previousWidth, previousHeight,
@@ -1855,8 +2206,18 @@ namespace hpl {
 			return ReportError(
 				"sceGxmEndScene before display restore", result);
 		}
+		// A frame that started offscreen has no display depth to preserve. Avoid
+		// loading stale native-resolution depth before the final full-screen
+		// composite; later display restores inside the same frame retain it. Depth
+		// stays tile-local unless one of the explicit resume paths opts into a store.
+		sceGxmDepthStencilSurfaceSetBackgroundDepth(&mDepthSurface, 1.0f);
+		sceGxmDepthStencilSurfaceSetBackgroundStencil(&mDepthSurface, 0);
 		sceGxmDepthStencilSurfaceSetForceLoadMode(&mDepthSurface,
-			SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
+			mlDisplaySceneCount == 0
+				? SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED
+				: SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
+		sceGxmDepthStencilSurfaceSetForceStoreMode(&mDepthSurface,
+			SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
 		result = BeginNativeScene(mpRenderTarget,
 			mvDisplaySync[mlBackBufferIndex],
 			&mvDisplaySurfaces[mlBackBufferIndex], &mDepthSurface,
@@ -1986,6 +2347,9 @@ namespace hpl {
 		const unsigned int sceneWidth = mlActiveSceneWidth;
 		const unsigned int sceneHeight = mlActiveSceneHeight;
 
+		if(wasDisplayScene)
+			sceGxmDepthStencilSurfaceSetForceStoreMode(&mDepthSurface,
+				SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
 		int result = EndNativeScene();
 		if(result < 0)
 		{
@@ -2010,8 +2374,12 @@ namespace hpl {
 			? copyResult : sceGxmTransferFinish();
 
 		if(wasDisplayScene)
+		{
 			sceGxmDepthStencilSurfaceSetForceLoadMode(&mDepthSurface,
 				SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
+			sceGxmDepthStencilSurfaceSetForceStoreMode(&mDepthSurface,
+				SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
+		}
 		result = BeginNativeScene(pRenderTarget, pFragmentSyncObject,
 			pColorSurface, pDepthStencilSurface, sceneWidth, sceneHeight,
 			wasDisplayScene);
@@ -2151,6 +2519,120 @@ namespace hpl {
 		return true;
 	}
 
+	bool cVitaGxmContext::CopyPresentedColorSurfaceToRgba8(
+		unsigned char* apDestination, unsigned int alDestinationPitch,
+		unsigned int alSourceX, unsigned int alSourceY,
+		unsigned int alWidth, unsigned int alHeight)
+	{
+		if(!mbInitialized)
+			return ReportError(
+				"CopyPresentedColorSurfaceToRgba8 before Init", -1);
+		if(mbFrameActive || mbSceneActive)
+			return ReportError(
+				"CopyPresentedColorSurfaceToRgba8 during an active frame", -1);
+		if(!mbDisplayPresented || mlFrontBufferIndex >= kDisplayBufferCount ||
+			mpContext == NULL)
+			return ReportError(
+				"CopyPresentedColorSurfaceToRgba8 without a submitted display", -1);
+		if(apDestination == NULL || alWidth == 0 || alHeight == 0 ||
+			alWidth > UINT32_MAX / 4u ||
+			alDestinationPitch < alWidth * 4u ||
+			alSourceX > kScreenWidth || alWidth > kScreenWidth - alSourceX ||
+			alSourceY > kScreenHeight || alHeight > kScreenHeight - alSourceY)
+			return ReportError(
+				"CopyPresentedColorSurfaceToRgba8 rectangle", -1);
+
+		const SceGxmColorSurface* pColorSurface =
+			&mvDisplaySurfaces[mlFrontBufferIndex];
+		if(!sceGxmColorSurfaceIsEnabled(pColorSurface) ||
+			sceGxmColorSurfaceGetFormat(pColorSurface) !=
+				SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR ||
+			sceGxmColorSurfaceGetType(pColorSurface) !=
+				SCE_GXM_COLOR_SURFACE_LINEAR)
+			return ReportError(
+				"CopyPresentedColorSurfaceToRgba8 source surface", -1);
+		const unsigned char* pSource = static_cast<const unsigned char*>(
+			sceGxmColorSurfaceGetData(pColorSurface));
+		const unsigned int sourceStridePixels =
+			sceGxmColorSurfaceGetStrideInPixels(pColorSurface);
+		if(pSource == NULL || sourceStridePixels < kScreenWidth ||
+			sourceStridePixels > UINT32_MAX / 4u)
+			return ReportError(
+				"CopyPresentedColorSurfaceToRgba8 source pitch", -1);
+
+		// The display surface is A8B8G8R8 register order. On the Vita's
+		// little-endian CPU its mapped bytes are R, G, B, A, matching HPL's
+		// ePixelFormat_RGBA bitmap layout.
+		sceGxmFinish(mpContext);
+		const unsigned int sourcePitch = sourceStridePixels * 4u;
+		const unsigned int rowBytes = alWidth * 4u;
+		pSource += alSourceY * sourcePitch + alSourceX * 4u;
+		for(unsigned int y = 0; y < alHeight; ++y)
+		{
+			memcpy(apDestination + y * alDestinationPitch,
+				pSource + y * sourcePitch, rowBytes);
+		}
+		return true;
+	}
+
+	bool cVitaGxmContext::CopyPresentedColorSurfaceToHalfRgb8(
+		unsigned char* apDestination, unsigned int alDestinationPitch)
+	{
+		static const unsigned int kCaptureWidth = kScreenWidth / 2u;
+		static const unsigned int kCaptureHeight = kScreenHeight / 2u;
+		if(!mbInitialized)
+			return ReportError(
+				"CopyPresentedColorSurfaceToHalfRgb8 before Init", -1);
+		if(mbFrameActive || mbSceneActive)
+			return ReportError(
+				"CopyPresentedColorSurfaceToHalfRgb8 during an active frame", -1);
+		if(!mbDisplayPresented || mlFrontBufferIndex >= kDisplayBufferCount ||
+			mpContext == NULL)
+			return ReportError(
+				"CopyPresentedColorSurfaceToHalfRgb8 without a submitted display", -1);
+		if(apDestination == NULL ||
+			alDestinationPitch < kCaptureWidth * 3u)
+			return ReportError(
+				"CopyPresentedColorSurfaceToHalfRgb8 destination", -1);
+
+		const SceGxmColorSurface* pColorSurface =
+			&mvDisplaySurfaces[mlFrontBufferIndex];
+		if(!sceGxmColorSurfaceIsEnabled(pColorSurface) ||
+			sceGxmColorSurfaceGetFormat(pColorSurface) !=
+				SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR ||
+			sceGxmColorSurfaceGetType(pColorSurface) !=
+				SCE_GXM_COLOR_SURFACE_LINEAR)
+			return ReportError(
+				"CopyPresentedColorSurfaceToHalfRgb8 source surface", -1);
+		const unsigned char* pSource = static_cast<const unsigned char*>(
+			sceGxmColorSurfaceGetData(pColorSurface));
+		const unsigned int sourceStridePixels =
+			sceGxmColorSurfaceGetStrideInPixels(pColorSurface);
+		if(pSource == NULL || sourceStridePixels < kScreenWidth ||
+			sourceStridePixels > UINT32_MAX / 4u)
+			return ReportError(
+				"CopyPresentedColorSurfaceToHalfRgb8 source pitch", -1);
+
+		// A8B8G8R8 register order maps to R,G,B,A bytes on the little-endian
+		// CPU. Sample every second source pixel and row, omitting alpha.
+		sceGxmFinish(mpContext);
+		const unsigned int sourcePitch = sourceStridePixels * 4u;
+		for(unsigned int y = 0; y < kCaptureHeight; ++y)
+		{
+			const unsigned char* pSourceRow = pSource + y * 2u * sourcePitch;
+			unsigned char* pDestinationRow =
+				apDestination + y * alDestinationPitch;
+			for(unsigned int x = 0; x < kCaptureWidth; ++x)
+			{
+				const unsigned char* pPixel = pSourceRow + x * 8u;
+				pDestinationRow[x * 3u + 0u] = pPixel[0];
+				pDestinationRow[x * 3u + 1u] = pPixel[1];
+				pDestinationRow[x * 3u + 2u] = pPixel[2];
+			}
+		}
+		return true;
+	}
+
 	bool cVitaGxmContext::SynchronizeActiveScene()
 	{
 		if(!mbInitialized)
@@ -2170,6 +2652,9 @@ namespace hpl {
 		const unsigned int sceneWidth = mlActiveSceneWidth;
 		const unsigned int sceneHeight = mlActiveSceneHeight;
 
+		if(wasDisplayScene)
+			sceGxmDepthStencilSurfaceSetForceStoreMode(&mDepthSurface,
+				SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
 		int result = EndNativeScene();
 		if(result < 0)
 		{
@@ -2179,8 +2664,12 @@ namespace hpl {
 		}
 		sceGxmFinish(mpContext);
 		if(wasDisplayScene)
+		{
 			sceGxmDepthStencilSurfaceSetForceLoadMode(&mDepthSurface,
 				SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
+			sceGxmDepthStencilSurfaceSetForceStoreMode(&mDepthSurface,
+				SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
+		}
 		result = BeginNativeScene(pRenderTarget, pFragmentSyncObject,
 			pColorSurface, pDepthStencilSurface, sceneWidth, sceneHeight,
 			wasDisplayScene);
@@ -2341,7 +2830,8 @@ namespace hpl {
 	bool cVitaGxmContext::CreateTexture2D(cVitaGxmTexture2D& aTexture,
 		unsigned int alWidth, unsigned int alHeight,
 		eVitaGxmTextureSourceFormat aSourceFormat, const void* apPixels,
-		unsigned int alSourcePitch)
+		unsigned int alSourcePitch,
+		eVitaGxmMemoryDomain aRequestedMemoryDomain)
 	{
 		if(!mbInitialized)
 			return ReportError("CreateTexture2D before Init", -1);
@@ -2351,6 +2841,8 @@ namespace hpl {
 			return ReportError("CreateTexture2D on a live texture", -1);
 		if(mlLiveTextureCount == UINT32_MAX)
 			return ReportError("CreateTexture2D live texture count", -1);
+		if(!VitaGxmMemoryDomainIsValid(aRequestedMemoryDomain))
+			return ReportError("CreateTexture2D invalid memory domain", -1);
 		unsigned int sourceRowSize = 0;
 		unsigned int pitch = 0;
 		unsigned int byteSize = 0;
@@ -2363,10 +2855,36 @@ namespace hpl {
 		SceUID textureUid = -1;
 		void* pTexturePixels = NULL;
 		unsigned int allocationSize = 0;
-		if(!AllocateTextureArenaSlice(byteSize, pRetirementRecord,
-			textureUid, pTexturePixels, allocationSize))
-			return ReportError("RGBA8 texture arena allocation",
+		eVitaGxmMemoryDomain actualMemoryDomain =
+			eVitaGxmMemoryDomain_MainArena;
+		bool memoryDomainFallback = false;
+		int cdramFailure = 0;
+		if(aRequestedMemoryDomain == eVitaGxmMemoryDomain_DedicatedCdram)
+		{
+			if(AllocateDedicatedTextureStorage(byteSize, pRetirementRecord,
+				textureUid, pTexturePixels, allocationSize))
+				actualMemoryDomain = eVitaGxmMemoryDomain_DedicatedCdram;
+			else
+			{
+				cdramFailure = mlLastErrorCode;
+				memoryDomainFallback = true;
+			}
+		}
+		if(pRetirementRecord == NULL &&
+			!AllocateTextureArenaSlice(byteSize, pRetirementRecord,
+				textureUid, pTexturePixels, allocationSize))
+			return ReportError("RGBA8 texture storage allocation",
 				mlLastErrorCode);
+		if(aRequestedMemoryDomain == eVitaGxmMemoryDomain_DedicatedCdram)
+		{
+			fprintf(stderr, "[vita-gxm-cdram] texture requested=%s actual=%s "
+				"fallback=%u bytes=%u allocation=%u reason=0x%08X\n",
+				VitaGxmMemoryDomainName(aRequestedMemoryDomain),
+				VitaGxmMemoryDomainName(actualMemoryDomain),
+				memoryDomainFallback ? 1u : 0u, byteSize, allocationSize,
+				static_cast<unsigned int>(cdramFailure));
+			fflush(stderr);
+		}
 		memset(pTexturePixels, 0, allocationSize);
 		if(apPixels != NULL)
 		{
@@ -2387,7 +2905,7 @@ namespace hpl {
 				if(!VitaGxmConvertTextureRowToRgba8(aSourceFormat,
 					pSourceRow, alWidth, pDestinationRow))
 				{
-					if(!ReturnTextureArenaSlice(pRetirementRecord))
+					if(!ReleaseTextureStorage(pRetirementRecord))
 						return ReportError(
 							"CreateTexture2D conversion rollback", -1);
 					return ReportError("CreateTexture2D conversion", -1);
@@ -2415,7 +2933,7 @@ namespace hpl {
 		if(result >= 0) result = sceGxmTextureValidate(&nativeTexture);
 		if(result < 0)
 		{
-			if(!ReturnTextureArenaSlice(pRetirementRecord))
+			if(!ReleaseTextureStorage(pRetirementRecord))
 				return ReportError("RGBA8 texture initialization rollback", -1);
 			return ReportError("RGBA8 texture initialization", result);
 		}
@@ -2430,10 +2948,15 @@ namespace hpl {
 		aTexture.mlStorageByteSize = byteSize;
 		aTexture.mbCompressed = false;
 		aTexture.mbCube = false;
+		aTexture.mRequestedMemoryDomain = aRequestedMemoryDomain;
+		aTexture.mActualMemoryDomain = actualMemoryDomain;
+		aTexture.mbMemoryDomainFallback = memoryDomainFallback;
 		aTexture.mTexture = nativeTexture;
 		aTexture.mpOwner = this;
 		aTexture.mpRetirementRecord = pRetirementRecord;
 		++mlLiveTextureCount;
+		mlLastErrorCode = 0;
+		msLastError[0] = '\0';
 		return true;
 	}
 
@@ -2761,20 +3284,12 @@ namespace hpl {
 			mlLiveTextureCount <= mlDeferredTextureCount)
 			return ReportError("DestroyTexture2D live texture count", -1);
 		cVitaGxmDeferredTexture* pRecord = aTexture.mpRetirementRecord;
-		cVitaGxmTextureArenaPage* pPage = pRecord->mpPage;
-		if(pPage == NULL || pPage->mUid < 0 || pPage->mpAddress == NULL ||
-			pRecord->mlOffset > pPage->mlSize ||
-			pRecord->mlAllocationSize > pPage->mlSize - pRecord->mlOffset ||
-			aTexture.mUid != pPage->mUid ||
-			aTexture.mpPixels !=
-				static_cast<unsigned char*>(pPage->mpAddress) +
-				pRecord->mlOffset ||
-			aTexture.mlAllocationSize != pRecord->mlAllocationSize)
-			return ReportError("DestroyTexture2D arena slice mismatch", -1);
+		if(!TextureStorageMatches(aTexture, pRecord))
+			return ReportError("DestroyTexture2D storage mismatch", -1);
 
-		if(mpContext != NULL) sceGxmFinish(mpContext);
-		if(!ReturnTextureArenaSlice(pRecord))
-			return ReportError("DestroyTexture2D arena return", -1);
+		PrepareImmediateRetirement();
+		if(!ReleaseTextureStorage(pRecord))
+			return ReportError("DestroyTexture2D storage release", -1);
 		ResetTextureHandle(aTexture);
 		--mlLiveTextureCount;
 		return true;
@@ -2799,16 +3314,8 @@ namespace hpl {
 			return ReportError("RetireTexture2D texture count", -1);
 
 		cVitaGxmDeferredTexture* pRecord = aTexture.mpRetirementRecord;
-		cVitaGxmTextureArenaPage* pPage = pRecord->mpPage;
-		if(pPage == NULL || pPage->mUid < 0 || pPage->mpAddress == NULL ||
-			pRecord->mlOffset > pPage->mlSize ||
-			pRecord->mlAllocationSize > pPage->mlSize - pRecord->mlOffset ||
-			aTexture.mUid != pPage->mUid ||
-			aTexture.mpPixels !=
-				static_cast<unsigned char*>(pPage->mpAddress) +
-				pRecord->mlOffset ||
-			aTexture.mlAllocationSize != pRecord->mlAllocationSize)
-			return ReportError("RetireTexture2D arena slice mismatch", -1);
+		if(!TextureStorageMatches(aTexture, pRecord))
+			return ReportError("RetireTexture2D storage mismatch", -1);
 		pRecord->mpNext = mpDeferredTextureRetirements;
 		mpDeferredTextureRetirements = pRecord;
 		++mlDeferredTextureCount;
@@ -2838,6 +3345,9 @@ namespace hpl {
 		swap(aFirst.mlStorageByteSize, aSecond.mlStorageByteSize);
 		swap(aFirst.mbCompressed, aSecond.mbCompressed);
 		swap(aFirst.mbCube, aSecond.mbCube);
+		swap(aFirst.mRequestedMemoryDomain, aSecond.mRequestedMemoryDomain);
+		swap(aFirst.mActualMemoryDomain, aSecond.mActualMemoryDomain);
+		swap(aFirst.mbMemoryDomainFallback, aSecond.mbMemoryDomainFallback);
 		swap(aFirst.mTexture, aSecond.mTexture);
 		swap(aFirst.mpOwner, aSecond.mpOwner);
 		swap(aFirst.mpRetirementRecord, aSecond.mpRetirementRecord);
@@ -3137,7 +3647,7 @@ namespace hpl {
 			mlDeferredForwardMeshCount >= mlLiveMeshCount)
 			return ReportError("DestroyForwardMesh live mesh count", -1);
 
-		if(mpContext != NULL) sceGxmFinish(mpContext);
+		PrepareImmediateRetirement();
 		cVitaGxmDeferredForwardMesh* pRecord = aMesh.mpRetirementRecord;
 		pRecord->mVertexUid = aMesh.mVertexUid;
 		pRecord->mIndexUid = aMesh.mIndexUid;
@@ -3548,6 +4058,9 @@ namespace hpl {
 			AbandonLogicalFrame();
 			return ReportError("EndFrame transient arena notification", -1);
 		}
+		const unsigned int completedSceneCount = mlSceneCount;
+		const unsigned int completedDisplaySceneCount = mlDisplaySceneCount;
+		const unsigned int completedOffscreenSceneCount = mlOffscreenSceneCount;
 		int result = EndNativeScene(&vertexNotification);
 		if(result < 0)
 		{
@@ -3556,13 +4069,20 @@ namespace hpl {
 		}
 		mvDynamicVertexNotificationPending[mlBackBufferIndex] = true;
 		ResetLogicalFrameTracking();
+		mlLastSceneCount = completedSceneCount;
+		mlLastDisplaySceneCount = completedDisplaySceneCount;
+		mlLastOffscreenSceneCount = completedOffscreenSceneCount;
 
 		mDisplayCallbackData.mpAddress =
 			mvDisplayBuffers[mlBackBufferIndex].mpAddress;
 		mDisplayCallbackData.mbWaitVblank = mbVsync ? 1 : 0;
+		const SceUInt64 queueStart = sceKernelGetSystemTimeWide();
 		result = sceGxmDisplayQueueAddEntry(
 			mvDisplaySync[mlFrontBufferIndex],
 			mvDisplaySync[mlBackBufferIndex], &mDisplayCallbackData);
+		const SceUInt64 queueWaited = sceKernelGetSystemTimeWide() - queueStart;
+		mlLastDisplayQueueWaitUs = queueWaited > UINT32_MAX ? UINT32_MAX :
+			static_cast<unsigned int>(queueWaited);
 		if(result < 0)
 			return ReportError("sceGxmDisplayQueueAddEntry", result);
 		mbDisplayPresented = true;
@@ -3587,6 +4107,7 @@ namespace hpl {
 		ResetActiveSceneTracking();
 		ResetLogicalFrameTracking();
 		if(mpContext != NULL) sceGxmFinish(mpContext);
+		mRetirementBatchPolicy.MarkIdle();
 		if(mbLibraryInitialized)
 		{
 			const int result = sceGxmDisplayQueueFinish();
@@ -3602,6 +4123,39 @@ namespace hpl {
 			(void)RetryDeferredTextureRetirements();
 		if(mpDeferredForwardMeshRetirements != NULL)
 			(void)RetryDeferredForwardMeshRetirements();
+	}
+
+	bool cVitaGxmContext::BeginRetirementBatch()
+	{
+		if(!mbInitialized || !IsNativeContextAlive())
+			return ReportError("retirement batch before Init", -1);
+		if(mbFrameActive || mbSceneActive)
+			return ReportError(
+				"retirement batch during an active frame", -1);
+
+		bool needsInitialIdle = false;
+		if(!mRetirementBatchPolicy.BeginScope(needsInitialIdle))
+			return ReportError("retirement batch nesting overflow", -1);
+		if(!needsInitialIdle) return true;
+
+		// This matches the immediate retirement contract without waiting for the
+		// display queue: map-owned sampled textures and meshes only need all
+		// submitted uses on this context to complete. Deferred records are then
+		// reclaimable before the destination map reaches its memory high-water mark.
+		if(mpContext != NULL) sceGxmFinish(mpContext);
+		mRetirementBatchPolicy.MarkIdle();
+		if(mpDeferredTextureRetirements != NULL)
+			(void)RetryDeferredTextureRetirements();
+		if(mpDeferredForwardMeshRetirements != NULL)
+			(void)RetryDeferredForwardMeshRetirements();
+		return true;
+	}
+
+	bool cVitaGxmContext::EndRetirementBatch()
+	{
+		if(!mRetirementBatchPolicy.EndScope())
+			return ReportError("retirement batch scope underflow", -1);
+		return true;
 	}
 
 	//-----------------------------------------------------------------------
@@ -3808,6 +4362,9 @@ namespace hpl {
 			sceGxmDestroyContext(mpContext);
 			mpContext = NULL;
 		}
+		// The visibility mapping is retained until its owning context is gone.
+		// Shutdown's finish above guarantees no fragment lane can still write it.
+		FreeMappedMemory(mVisibilityBuffer);
 		if(mpContextHostMemory != NULL)
 		{
 			free(mpContextHostMemory);
@@ -3828,6 +4385,9 @@ namespace hpl {
 			mvDynamicVertexNotifications[i].value = 0;
 			mvDynamicVertexNotificationPending[i] = false;
 		}
+		mVisibilityNotification.address = NULL;
+		mVisibilityNotification.value = 0;
+		mVisibilityBatchPolicy.Reset();
 		mlFrontBufferIndex = 0;
 		mlBackBufferIndex = 0;
 		mlLiveTextureCount = 0;

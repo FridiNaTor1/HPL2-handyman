@@ -30,8 +30,6 @@ namespace hpl {
 		"cDepthStencilBufferVitaGxm must implement the complete attachment API");
 
 	namespace {
-		const unsigned int kKernelAllocationAlignment = 4 * 1024;
-
 		unsigned int AlignUp(unsigned int alValue,
 			unsigned int alAlignment)
 		{
@@ -43,11 +41,15 @@ namespace hpl {
 
 	cDepthStencilBufferVitaGxm::cDepthStencilBufferVitaGxm(
 		const cVector2l& avSize, int alDepthBits, int alStencilBits,
-		cVitaGxmContext* apContext)
+		cVitaGxmContext* apContext,
+		eVitaGxmMemoryDomain aRequestedMemoryDomain)
 		: iDepthStencilBuffer(avSize, alDepthBits, alStencilBits),
 		  mpContext(apContext),
 		  mFormat(SCE_GXM_DEPTH_STENCIL_FORMAT_D16),
 		  mlStrideInSamples(0), mbRegisteredWithContext(false),
+		  mRequestedMemoryDomain(aRequestedMemoryDomain),
+		  mActualMemoryDomain(eVitaGxmMemoryDomain_MainArena),
+		  mbMemoryDomainFallback(false),
 		  mlLastErrorCode(0)
 	{
 		memset(&mSurface, 0, sizeof(mSurface));
@@ -88,6 +90,8 @@ namespace hpl {
 			return Fail("initialization without an active GXM owner", -1);
 		if(mpContext->IsFrameActive())
 			return Fail("initialization during an active GXM scene", -1);
+		if(!VitaGxmMemoryDomainIsValid(mRequestedMemoryDomain))
+			return Fail("invalid depth/stencil memory domain", -1);
 		if(mvSize.x <= 0 || mvSize.y <= 0 ||
 			static_cast<unsigned int>(mvSize.x) >
 				kVitaGxmMaximumLinearTextureDimension ||
@@ -121,21 +125,60 @@ namespace hpl {
 		mbRegisteredWithContext = true;
 		mlStrideInSamples = alignedWidth;
 
-		if(!AllocateMappedMemory("hpl2_gxm_offscreen_depth", planeByteSize,
-			mDepthMemory))
+		int cdramFailure = 0;
+		if(mRequestedMemoryDomain ==
+			eVitaGxmMemoryDomain_DedicatedCdram)
 		{
+			if(mFormat == SCE_GXM_DEPTH_STENCIL_FORMAT_D16 && mlStencilBits == 0 &&
+				TryAllocateMappedMemory("hpl2_gxm_scene_depth_cdram",
+					planeByteSize, eVitaGxmMemoryDomain_DedicatedCdram,
+					mDepthMemory, cdramFailure))
+				mActualMemoryDomain = eVitaGxmMemoryDomain_DedicatedCdram;
+			else
+			{
+				mbMemoryDomainFallback = true;
+				if(cdramFailure == 0) cdramFailure = -1;
+				if(mDepthMemory.mUid >= 0 ||
+					mDepthMemory.mpAddress != NULL || mDepthMemory.mbMapped)
+				{
+					(void)Fail("CDRAM allocation cleanup", cdramFailure);
+					(void)ReleaseNativeResources();
+					return false;
+				}
+			}
+		}
+		int mainMemoryFailure = 0;
+		if(mDepthMemory.mUid < 0 &&
+			!TryAllocateMappedMemory("hpl2_gxm_offscreen_depth", planeByteSize,
+				eVitaGxmMemoryDomain_MainArena, mDepthMemory,
+				mainMemoryFailure))
+		{
+			(void)Fail("depth mapped-memory allocation", mainMemoryFailure);
 			(void)ReleaseNativeResources();
 			return false;
 		}
+		if(mRequestedMemoryDomain ==
+			eVitaGxmMemoryDomain_DedicatedCdram)
+			Log("[vita-gxm-cdram] depth requested=%s actual=%s fallback=%u "
+				"bytes=%u allocation=%u reason=0x%08X\n",
+				VitaGxmMemoryDomainName(mRequestedMemoryDomain),
+				VitaGxmMemoryDomainName(mActualMemoryDomain),
+				mbMemoryDomainFallback ? 1u : 0u, planeByteSize,
+				mDepthMemory.mlAllocationSize,
+				static_cast<unsigned int>(mbMemoryDomainFallback
+					? cdramFailure : 0));
 		memset(mDepthMemory.mpAddress, 0xFF,
 			mDepthMemory.mlAllocationSize);
 
 		void* pStencilData = NULL;
 		if(mFormat == SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24)
 		{
-			if(!AllocateMappedMemory("hpl2_gxm_offscreen_stencil",
-				planeByteSize, mStencilMemory))
+			int stencilFailure = 0;
+			if(!TryAllocateMappedMemory("hpl2_gxm_offscreen_stencil",
+				planeByteSize, eVitaGxmMemoryDomain_MainArena,
+				mStencilMemory, stencilFailure))
 			{
+				(void)Fail("stencil mapped-memory allocation", stencilFailure);
 				(void)ReleaseNativeResources();
 				return false;
 			}
@@ -165,23 +208,36 @@ namespace hpl {
 		return true;
 	}
 
-	bool cDepthStencilBufferVitaGxm::AllocateMappedMemory(
-		const char* apName, unsigned int alByteSize, cMappedMemory& aMemory)
+	bool cDepthStencilBufferVitaGxm::TryAllocateMappedMemory(
+		const char* apName, unsigned int alByteSize,
+		eVitaGxmMemoryDomain aMemoryDomain, cMappedMemory& aMemory,
+		int& alFailureCode)
 	{
+		alFailureCode = 0;
+		const unsigned int alignment =
+			VitaGxmMemoryDomainAlignment(aMemoryDomain);
 		if(aMemory.mUid >= 0 || aMemory.mpAddress != NULL ||
 			aMemory.mbMapped || alByteSize == 0 ||
-			alByteSize > UINT32_MAX - (kKernelAllocationAlignment - 1u))
-			return Fail("invalid mapped-memory allocation request", -1);
+			!VitaGxmMemoryDomainIsValid(aMemoryDomain) ||
+			alByteSize > UINT32_MAX - (alignment - 1u))
+		{
+			alFailureCode = -1;
+			return false;
+		}
 
 		const unsigned int allocationSize = AlignUp(alByteSize,
-			kKernelAllocationAlignment);
+			alignment);
+		const int memoryType = aMemoryDomain ==
+			eVitaGxmMemoryDomain_DedicatedCdram
+			? SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW
+			: SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
 		aMemory.mUid = sceKernelAllocMemBlock(apName,
-			SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, allocationSize, NULL);
+			memoryType, allocationSize, NULL);
 		if(aMemory.mUid < 0)
 		{
-			const int result = aMemory.mUid;
+			alFailureCode = aMemory.mUid;
 			aMemory.mUid = -1;
-			return Fail("sceKernelAllocMemBlock", result);
+			return false;
 		}
 		aMemory.mlAllocationSize = allocationSize;
 
@@ -189,6 +245,7 @@ namespace hpl {
 			&aMemory.mpAddress);
 		if(result < 0)
 		{
+			alFailureCode = result;
 			const int freeResult = sceKernelFreeMemBlock(aMemory.mUid);
 			if(freeResult >= 0)
 			{
@@ -197,8 +254,8 @@ namespace hpl {
 				aMemory.mlAllocationSize = 0;
 			}
 			else
-				(void)Fail("sceKernelFreeMemBlock after base lookup", freeResult);
-			return Fail("sceKernelGetMemBlockBase", result);
+				alFailureCode = freeResult;
+			return false;
 		}
 
 		result = sceGxmMapMemory(aMemory.mpAddress, allocationSize,
@@ -206,6 +263,7 @@ namespace hpl {
 				SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE));
 		if(result < 0)
 		{
+			alFailureCode = result;
 			const int freeResult = sceKernelFreeMemBlock(aMemory.mUid);
 			if(freeResult >= 0)
 			{
@@ -214,8 +272,8 @@ namespace hpl {
 				aMemory.mlAllocationSize = 0;
 			}
 			else
-				(void)Fail("sceKernelFreeMemBlock after map failure", freeResult);
-			return Fail("sceGxmMapMemory", result);
+				alFailureCode = freeResult;
+			return false;
 		}
 
 		aMemory.mbMapped = true;

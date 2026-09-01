@@ -34,6 +34,7 @@
 
 cLuxMainMenu_Profile::cLuxMainMenu_Profile(cGuiSet *apGuiSet, cGuiSkin *apGuiSkin) : iLuxMainMenuWindow(apGuiSet, apGuiSkin)
 {
+	mpTextEnterName = NULL;
 	mlLastPickedProfile = -1;
 	msDefaultProfileName = kTranslate("MainMenu","New Player");
 
@@ -86,6 +87,8 @@ void cLuxMainMenu_Profile::ExitPressed()
 
 void cLuxMainMenu_Profile::OnSetActive(bool abX)
 {
+	if(!abX && mpTextEnterName)
+		mpTextEnterName->CloseNativeScreenKeyboard();
 	if(abX)
 	{
 		mpGuiSet->SetDefaultFocusNavWidget(mpListProfiles);
@@ -226,6 +229,9 @@ void cLuxMainMenu_Profile::CreateEnterNameGui()
 	mpTextEnterName->SetForceCallBackOnEnter(true);
 	mpTextEnterName->SetCallbackOnLostFocus(false);
 	mpTextEnterName->SetIllegalChars(sIllegalChars);
+#if defined(HPL2_VITA)
+	mpTextEnterName->SetUseNativeScreenKeyboard(true);
+#endif
 	mpTextEnterName->AddCallback(eGuiMessage_TextBoxEnter, this, kGuiCallback(PressEnterNameCreate));
 	
 
@@ -555,6 +561,8 @@ static tString DecryptCryptoStringCode(const tString &asEncStr, cBinaryBuffer &a
 
 bool cLuxMainMenu_Profile::PressEnterNameCreate(iWidget* apWidget, const cGuiMessageData& aData)
 {
+	mpTextEnterName->CloseNativeScreenKeyboard();
+
 	/////////////////////////
 	// Check if the name already exists
 	tWString sProfileName = mpTextEnterName->GetText();
@@ -600,6 +608,7 @@ kGuiCallbackDeclaredFuncEnd(cLuxMainMenu_Profile, PressEnterNameCreate);
 
 bool cLuxMainMenu_Profile::PressEnterNameCancel(iWidget* apWidget, const cGuiMessageData& aData)
 {
+	mpTextEnterName->CloseNativeScreenKeyboard();
 	mpWindowEnterName->SetVisible(false);
 	mpWindowEnterName->SetEnabled(false);
 
@@ -617,6 +626,7 @@ bool cLuxMainMenu_Profile::UIPressEnterNameCancel(iWidget* apWidget, const cGuiM
 {
 	if(aData.mlVal == eUIButton_Secondary)
 	{
+		mpTextEnterName->CloseNativeScreenKeyboard();
 		mpWindowEnterName->SetVisible(false);
 		mpWindowEnterName->SetEnabled(false);
 

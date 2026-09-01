@@ -17,6 +17,7 @@
 #include "impl/LowLevelGraphicsVitaGxm.h"
 #include "impl/VitaGxmForwardMeshPolicy.h"
 #include "impl/VitaGxmPrimitivePolicy.h"
+#include "resources/VitaMapCachePolicy.h"
 
 #include "math/Math.h"
 #include "system/LowLevelSystem.h"
@@ -24,6 +25,7 @@
 #include <algorithm>
 #include <limits.h>
 #include <stddef.h>
+#include <stdlib.h>
 
 namespace hpl {
 
@@ -92,6 +94,37 @@ namespace hpl {
 			}
 			return false;
 		}
+
+		class cVitaStaticCacheStaging
+		{
+		public:
+			cVitaStaticCacheStaging(uint32_t alVertexByteSize,
+				uint32_t alIndexByteSize)
+				: mpVertices(static_cast<cVitaGxmForwardVertex*>(
+					malloc(alVertexByteSize))),
+				  mpIndices(static_cast<uint16_t*>(malloc(alIndexByteSize)))
+			{
+			}
+
+			~cVitaStaticCacheStaging()
+			{
+				free(mpIndices);
+				free(mpVertices);
+			}
+
+			bool IsValid() const
+			{
+				return mpVertices != NULL && mpIndices != NULL;
+			}
+
+			cVitaGxmForwardVertex* mpVertices;
+			uint16_t* mpIndices;
+
+		private:
+			cVitaStaticCacheStaging(const cVitaStaticCacheStaging&);
+			cVitaStaticCacheStaging& operator=(
+				const cVitaStaticCacheStaging&);
+		};
 	}
 
 	//-----------------------------------------------------------------------
@@ -681,6 +714,96 @@ namespace hpl {
 			return false;
 		if(!RebuildPackedData(mVertexFlags, true, true)) return false;
 		if(!UploadStaticData()) return false;
+		mbCompiled = true;
+		return true;
+	}
+
+	bool cVertexBufferVitaGxm::CompileStaticCacheData(
+		const unsigned char* apPackedVertices, uint32_t alVertexCount,
+		uint32_t alVertexByteSize, const unsigned char* apPackedIndices,
+		uint32_t alIndexCount, uint32_t alIndexByteSize)
+	{
+		if(mType != eVertexBufferType_Hardware ||
+			mUsageType != eVertexBufferUsageType_Static ||
+			mDrawType != eVertexBufferDrawType_Tri)
+			return ReportCompileFailure(
+				"packed cache import requires a static hardware triangle mesh.");
+		if(mpVitaGraphics == NULL || mpContext == NULL ||
+			!mpContext->IsInitialized())
+			return ReportCompileFailure(
+				"no initialized native GXM owner is available for cache import.");
+		if(mbCompiled || mbRejectedInput || mbHasShadowDouble ||
+			mbUseTransientUpload || mbCpuVertexSourceReleased ||
+			HasNativeAllocation() || mVertexFlags != 0 ||
+			!mvIndexArray.empty() || !mvPackedVertices.empty() ||
+			!mvPackedIndices.empty())
+			return ReportCompileFailure(
+				"packed cache import requires a fresh vertex buffer.");
+		for(int element = 0; element < eVertexBufferElement_LastEnum; ++element)
+		{
+			if(mvElements[element].mbPresent ||
+				!mvElements[element].mvValues.empty())
+				return ReportCompileFailure(
+					"packed cache import found an existing CPU stream.");
+		}
+
+		uint32_t expectedVertexBytes = 0;
+		uint32_t expectedIndexBytes = 0;
+		if(!VitaGxmTryStaticMeshLayout(alVertexCount, alIndexCount,
+			kVitaGxmForwardVertexStride, expectedVertexBytes,
+			expectedIndexBytes) || expectedVertexBytes != alVertexByteSize ||
+			expectedIndexBytes != alIndexByteSize)
+			return ReportCompileFailure("packed cache layout is invalid.");
+
+		// Every allocation and all source validation happen in local staging.
+		// The vertex-buffer object is untouched unless the persistent native copy
+		// succeeds, so a rejected/corrupt cache remains a clean delete-and-fallback.
+		tFloatVec positions(static_cast<size_t>(alVertexCount) * 4u);
+		tUIntVec cpuIndices(static_cast<size_t>(alIndexCount));
+		cVitaStaticCacheStaging staging(alVertexByteSize, alIndexByteSize);
+		if(!staging.IsValid())
+			return ReportCompileFailure("packed cache staging allocation failed.");
+		if(!VitaMapCacheCopyPackedStaticMeshCpuData(apPackedVertices,
+			alVertexByteSize, alVertexCount, kVitaGxmForwardVertexStride,
+			apPackedIndices, alIndexByteSize, alIndexCount, &positions[0],
+			positions.size(), staging.mpIndices, alIndexCount, &cpuIndices[0],
+			cpuIndices.size()))
+			return ReportCompileFailure("packed cache streams are invalid.");
+		memcpy(staging.mpVertices, apPackedVertices, alVertexByteSize);
+
+		if(!mpContext->CreateForwardMesh(mNativeMesh, staging.mpVertices,
+			alVertexCount, staging.mpIndices, alIndexCount))
+		{
+			Error("[vita-gxm-vb] CreateForwardMesh failed for packed cache "
+				"buffer %p: %s (0x%08X); no CPU state was committed.\n",
+				static_cast<void*>(this), mpContext->GetLastError(),
+				static_cast<unsigned int>(mpContext->GetLastErrorCode()));
+			return false;
+		}
+
+		const eVertexBufferElement elements[5] = {
+			eVertexBufferElement_Position,
+			eVertexBufferElement_Normal,
+			eVertexBufferElement_Color0,
+			eVertexBufferElement_Texture0,
+			eVertexBufferElement_Texture1Tangent
+		};
+		const int components[5] = { 4, 3, 4, 3, 4 };
+		for(int element = 0; element < 5; ++element)
+		{
+			cElementArray& array = mvElements[elements[element]];
+			array.mbPresent = true;
+			array.mType = elements[element];
+			array.mFormat = eVertexBufferElementFormat_Float;
+			array.mlElementNum = components[element];
+			array.mlProgramVarIndex = 0;
+			mVertexFlags |= GetVertexElementFlagFromEnum(elements[element]);
+		}
+		mvElements[eVertexBufferElement_Position].mvValues.swap(positions);
+		mvIndexArray.swap(cpuIndices);
+		mbTangents = true;
+		mbUseTransientUpload = false;
+		mlPackedRevision = mlSourceRevision;
 		mbCompiled = true;
 		return true;
 	}

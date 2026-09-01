@@ -122,6 +122,11 @@ namespace hpl {
 	unsigned cPhysicsJointSliderNewton::LimitCallback(const NewtonJoint* pSlider, NewtonHingeSliderUpdateDesc* pDesc)
 	{
 		cPhysicsJointSliderNewton* pSliderJoint = (cPhysicsJointSliderNewton*)NewtonJointGetUserData(pSlider);
+
+#if defined(HPL2_VITA)
+		cVitaNewtonJointCallbackCriticalSection callbackCriticalSection(
+			pSliderJoint->mpNewtonWorld);
+#endif
 		
 		//pSliderJoint->OnPhysicsUpdate();
 		

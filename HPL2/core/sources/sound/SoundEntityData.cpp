@@ -22,7 +22,12 @@
 #include "system/LowLevelSystem.h"
 #include "resources/Resources.h"
 #include "system/String.h"
+#include "system/Platform.h"
 #include "math/Math.h"
+
+#if defined(HPL2_VITA)
+#include "sound/VitaSoundStreamingPolicy.h"
+#endif
 
 #include "sound/Sound.h"
 #include "sound/SoundHandler.h"
@@ -34,6 +39,8 @@
 #include "resources/XmlDocument.h"
 
 #include "impl/tinyXML/tinyxml.h"
+
+#include <climits>
 
 
 namespace hpl {
@@ -66,6 +73,10 @@ namespace hpl {
 		for(int i=0; i<3; i++)
 		{
 			mlPrevious[i] = -1;
+#if defined(HPL2_VITA)
+			mlVitaCompressedGroupBytes[i] = 0;
+			mbVitaCompressedGroupMeasured[i] = false;
+#endif
 		}
 	}
 
@@ -129,11 +140,17 @@ namespace hpl {
 		if((int)mvSoundNameVecs[aType].size() <= alIdx) return;
 
 		mvSoundNameVecs[aType][alIdx] = asName;			
+#if defined(HPL2_VITA)
+		mbVitaCompressedGroupMeasured[aType] = false;
+#endif
 	}
 
 	void cSoundEntityData::AddSoundName(const tString& asName, eSoundEntityType aType)
 	{
 		mvSoundNameVecs[aType].push_back(asName);			
+#if defined(HPL2_VITA)
+		mbVitaCompressedGroupMeasured[aType] = false;
+#endif
 	}
 
 
@@ -144,10 +161,84 @@ namespace hpl {
 		for(size_t i=0; i<mvSoundNameVecs[aType].size(); ++i)
 		{
 			tString& sName = mvSoundNameVecs[aType][i];
+			// Interval entities schedule discrete one-shots even when their .snt
+			// carries Loop=true. Match the actual PlaySound loop argument so preload
+			// and playback cannot choose contradictory residency policies.
+			const bool bLoop = aType == eSoundEntityType_Main && mbLoop &&
+				mfInterval == 0.0f;
+			if(ShouldStreamSound(aType, sName, bLoop)) continue;
 
 			//No need to remove pointer as this is done when creating a channel!
 			mpResources->GetSoundManager()->CreateSoundData(sName, false);
 		}
+	}
+
+#if defined(HPL2_VITA)
+	unsigned long cSoundEntityData::GetVitaCompressedGroupBytes(
+		eSoundEntityType aType)
+	{
+		if(mbVitaCompressedGroupMeasured[aType])
+			return mlVitaCompressedGroupBytes[aType];
+
+		unsigned long lTotal = 0;
+		for(size_t i = 0; i < mvSoundNameVecs[aType].size(); ++i)
+		{
+			const tString& sName = mvSoundNameVecs[aType][i];
+			tWString sPath;
+			tString sResolvedName;
+			if(!mpResources->GetSoundManager()->ResolveSoundPath(
+				sName, sPath, &sResolvedName) ||
+				cString::ToLowerCase(cString::GetFileExt(sResolvedName)) != "ogg")
+				continue;
+			const unsigned long lBytes = cPlatform::GetFileSize(sPath);
+			if(ULONG_MAX - lTotal < lBytes)
+			{
+				lTotal = ULONG_MAX;
+				break;
+			}
+			lTotal += lBytes;
+		}
+
+		mlVitaCompressedGroupBytes[aType] = lTotal;
+		mbVitaCompressedGroupMeasured[aType] = true;
+		return lTotal;
+	}
+#endif
+
+	bool cSoundEntityData::ShouldStreamSound(eSoundEntityType aType,
+		const tString& asSoundName, bool abLoop)
+	{
+		if(mbStream) return true;
+
+#if defined(HPL2_VITA)
+		tWString sPath;
+		tString sResolvedName;
+		const bool bResolved =
+			mpResources->GetSoundManager()->ResolveSoundPath(
+				asSoundName, sPath, &sResolvedName);
+		const bool bOggFile = bResolved &&
+			cString::ToLowerCase(cString::GetFileExt(sResolvedName)) == "ogg";
+		const unsigned long lCompressedBytes = bOggFile
+			? cPlatform::GetFileSize(sPath) : 0;
+		unsigned long lCompressedGroupBytes = lCompressedBytes;
+		if(bOggFile && !abLoop &&
+			lCompressedBytes < kVitaSoundStreamCompressedByteThreshold &&
+			lCompressedBytes >= kVitaSoundStreamVariantFileByteFloor &&
+			mvSoundNameVecs[aType].size() >=
+				kVitaSoundStreamOneShotVariantThreshold)
+		{
+			lCompressedGroupBytes = GetVitaCompressedGroupBytes(aType);
+		}
+
+		return VitaShouldStreamSound(false, bOggFile, abLoop,
+			mvSoundNameVecs[aType].size(), lCompressedBytes,
+			lCompressedGroupBytes);
+#else
+		(void)aType;
+		(void)asSoundName;
+		(void)abLoop;
+		return false;
+#endif
 	}
 
 	void cSoundEntityData::PreloadSounds()

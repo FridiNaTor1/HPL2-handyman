@@ -21,6 +21,7 @@
 #include "LuxAppIcon.h"
 
 #if defined(HPL2_VITA)
+#include "LuxVitaClock.h"
 #include "LuxVitaMemoryPolicy.h"
 
 // Override Vita newlib's 128 MiB default before the runtime initializes.
@@ -45,6 +46,14 @@ cLuxBase* gpBase = NULL;
 
 int hplMain(const tString &asCommandline)
 {
+#if defined(HPL2_VITA)
+	// Apply the fixed hardware policy before resource indexing and renderer
+	// creation. Real-hardware diagnostics showed the title otherwise remained
+	// at 333/222/111/111 MHz, making the forward renderer display-queue bound.
+	const cLuxVitaClockApplyResult vitaClockResult =
+		LuxVitaApplyFixedClocks();
+#endif
+
 	// This must run before cLuxBase constructs SDL's video subsystem so native
 	// Wayland creates the toplevel with the desktop-file application id.
 	LuxConfigureApplicationIcon();
@@ -61,7 +70,14 @@ int hplMain(const tString &asCommandline)
 	gpBase = hplNew( cLuxBase, ());
 
 	//Init and run if all okay
-	if(gpBase->Init(asCommandline))
+	const bool bInitSucceeded = gpBase->Init(asCommandline);
+#if defined(HPL2_VITA)
+	// InitApp has selected ux0:data/Amnesia/debug/hpl.log by this point.
+	// Logging the saved startup result here keeps the clock request early while
+	// making every setter return and immediate readback visible on hardware.
+	LuxVitaLogClockApplyResult("startup", vitaClockResult);
+#endif
+	if(bInitSucceeded)
 	{
 		gpBase->Run();
 		gpBase->Exit();

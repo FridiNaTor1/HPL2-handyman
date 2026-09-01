@@ -8,6 +8,9 @@
 
 #include "graphics/GraphicsTypes.h"
 
+#include <climits>
+#include <cmath>
+
 namespace hpl {
 	enum eVitaForwardDecalBlendBehavior
 	{
@@ -81,7 +84,74 @@ namespace hpl {
 		eVitaForwardDecalBlendBehavior aBlendBehavior)
 	{
 		return aBlendBehavior == eVitaForwardDecalBlendBehavior_Multiply ||
-			aBlendBehavior == eVitaForwardDecalBlendBehavior_MultiplyX2;
+			 aBlendBehavior == eVitaForwardDecalBlendBehavior_MultiplyX2;
+	}
+
+	/*
+	 * Explicitly lit decals normally need independent bounds because the Vita
+	 * forward path selects local lights per renderable. Authored decals within a
+	 * small spatial cell may share one conservative batch: the combined mesh still
+	 * derives its actual AABB from every transformed source vertex, while the cell
+	 * cap prevents a material run from acquiring room-sized lighting bounds.
+	 */
+	static const float kVitaForwardLitDecalBatchCellSize = 0.5f;
+
+	struct cVitaForwardDecalBatchCell
+	{
+		cVitaForwardDecalBatchCell() : mlX(0), mlY(0), mlZ(0) {}
+		cVitaForwardDecalBatchCell(int alX, int alY, int alZ)
+			: mlX(alX), mlY(alY), mlZ(alZ) {}
+
+		int mlX;
+		int mlY;
+		int mlZ;
+	};
+
+	inline bool VitaForwardDecalQuantizeBatchCoordinate(float afCoordinate,
+		int& alCell)
+	{
+		const double scaled = static_cast<double>(afCoordinate) /
+			static_cast<double>(kVitaForwardLitDecalBatchCellSize);
+		// The ordered comparisons reject NaN as well as infinities and values that
+		// cannot be represented by the portable integer cell key.
+		if(!(scaled >= static_cast<double>(INT_MIN) &&
+			scaled <= static_cast<double>(INT_MAX)))
+			return false;
+		alCell = static_cast<int>(std::floor(scaled));
+		return true;
+	}
+
+	inline bool VitaForwardDecalBuildBatchCell(float afX, float afY,
+		float afZ, cVitaForwardDecalBatchCell& aCell)
+	{
+		return VitaForwardDecalQuantizeBatchCoordinate(afX, aCell.mlX) &&
+			VitaForwardDecalQuantizeBatchCoordinate(afY, aCell.mlY) &&
+			VitaForwardDecalQuantizeBatchCoordinate(afZ, aCell.mlZ);
+	}
+
+	inline bool VitaForwardDecalBatchCellsMatch(
+		const cVitaForwardDecalBatchCell& aA,
+		const cVitaForwardDecalBatchCell& aB)
+	{
+		return aA.mlX == aB.mlX && aA.mlY == aB.mlY && aA.mlZ == aB.mlZ;
+	}
+
+	inline bool VitaForwardDecalBatchCellLess(
+		const cVitaForwardDecalBatchCell& aA,
+		const cVitaForwardDecalBatchCell& aB)
+	{
+		if(aA.mlX != aB.mlX) return aA.mlX < aB.mlX;
+		if(aA.mlY != aB.mlY) return aA.mlY < aB.mlY;
+		return aA.mlZ < aB.mlZ;
+	}
+
+	inline bool VitaForwardDecalCanShareSpatialLightingBatch(
+		eVitaForwardDecalBlendBehavior aBlendBehavior)
+	{
+		// Start with authored alpha decals only. Replacement, additive, and
+		// premultiplied blends have stronger ordering/overlap hazards and are not
+		// required for the measured Old Archives bottleneck.
+		return aBlendBehavior == eVitaForwardDecalBlendBehavior_Alpha;
 	}
 
 	/*

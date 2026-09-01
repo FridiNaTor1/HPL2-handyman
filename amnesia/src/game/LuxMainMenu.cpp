@@ -1487,6 +1487,17 @@ void cLuxMainMenu::CreateBackground()
 		
 		if(sBGWorldFile != "")	mpBgWorld = mpScene->LoadWorld(sBGWorldFile, 0);
 		else					mpBgWorld = NULL;
+#if defined(HPL2_VITA)
+		// The shipped animated menu scene uses static collision only. Keep entity,
+		// particle, light, and sound updates active while avoiding a full Newton
+		// step on every 60 Hz logic tick. PTest and custom menu scenes may contain
+		// dynamic bodies, so leave their default-on physics path untouched.
+		if(mpBgWorld && gpBase->mbPTestActivated == false &&
+			cString::ToLowerCase(sBGWorldFile) == "menu_bg.map")
+		{
+			mpBgWorld->SetPhysicsUpdateActive(false);
+		}
+#endif
 
 		mpBgCamera = mpScene->CreateCamera(eCameraMoveMode_Fly);	
 		mpBgCamera->SetRotateMode(eCameraRotateMode_Matrix);

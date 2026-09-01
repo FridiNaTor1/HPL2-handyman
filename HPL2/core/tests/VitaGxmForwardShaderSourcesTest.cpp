@@ -29,18 +29,18 @@ namespace
 
 	const cExpectedIdentity gvExpected
 		[hpl::eVitaGxmForwardProgram_Count][2] = {
-		{ { 9408u, UINT64_C(0x5a1254b86658551c) },
-		  { 13959u, UINT64_C(0xe81abacb10a4bc1d) } },
+		{ { 9151u, UINT64_C(0xa6101d7ef247a1c1) },
+		  { 12108u, UINT64_C(0x506ab9a2752d6f8a) } },
 		{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-		  { 15892u, UINT64_C(0xa487eb9673c9d093) } },
+		  { 16128u, UINT64_C(0x0189d7acc864d24a) } },
 		{ { 8798u, UINT64_C(0x533657a0f4aadf1f) },
 		  { 9098u, UINT64_C(0xf21244a9f276da4c) } },
 		{ { 9408u, UINT64_C(0x5a1254b86658551c) },
-		  { 14683u, UINT64_C(0xa747d7df19f1ac48) } },
+		  { 14919u, UINT64_C(0x90caa813b40e3a8d) } },
 		{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-		  { 15971u, UINT64_C(0xdcfc346f13faae0a) } },
+		  { 16207u, UINT64_C(0x75201d240340355b) } },
 		{ { 8950u, UINT64_C(0x8a141fc03593ffe8) },
-		  { 9893u, UINT64_C(0x774fed4fe63874f0) } },
+		  { 10129u, UINT64_C(0xd06b81036da55395) } },
 		{ { 280u, UINT64_C(0x42eb10507178fca0) },
 		  { 368u, UINT64_C(0x535512771fea8c99) } },
 		{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
@@ -48,13 +48,25 @@ namespace
 		{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
 		  { 441u, UINT64_C(0x704c30eed36980b0) } },
 		{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-		  { 307u, UINT64_C(0x23154877718dbd8d) } },
+		  { 1004u, UINT64_C(0x53a2936876620a54) } },
 		{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
-		  { 16142u, UINT64_C(0x3c17f9925346ee16) } },
+		  { 16378u, UINT64_C(0xaa9012b598e1fc2d) } },
 		{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-		  { 2578u, UINT64_C(0xd350036d8056c985) } },
+		  { 3176u, UINT64_C(0x81d06619dc065403) } },
 		{ { 273u, UINT64_C(0x02e45c8f700c7e56) },
-		  { 1156u, UINT64_C(0x2fa60e0aa3e34ddb) } }
+		  { 1156u, UINT64_C(0x2fa60e0aa3e34ddb) } },
+		{ { 9151u, UINT64_C(0xa6101d7ef247a1c1) },
+		  { 12141u, UINT64_C(0x1a55f903ef5ff365) } },
+		{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
+		  { 16161u, UINT64_C(0xe8d4b2b3cb11c075) } },
+		{ { 9529u, UINT64_C(0xf2a140f1bddcc767) },
+		  { 16411u, UINT64_C(0xf701a28396fe21f8) } },
+		{ { 9151u, UINT64_C(0xa6101d7ef247a1c1) },
+		  { 11760u, UINT64_C(0x17465628e35555df) } },
+		{ { 8950u, UINT64_C(0x8a141fc03593ffe8) },
+		  { 9809u, UINT64_C(0xe2cba49a074ef2a6) } },
+		{ { 9151u, UINT64_C(0xa6101d7ef247a1c1) },
+		  { 12200u, UINT64_C(0xfe87ef940a3a3f0a) } }
 	};
 
 	bool StartsWith(const hpl::cVitaGxmForwardShaderSourceView& aView,
@@ -107,7 +119,7 @@ namespace
 					: eVitaGxmForwardStage_Fragment;
 				cVitaGxmForwardShaderSourceView view;
 				Check(VitaGxmGetForwardShaderSource(program, stage, view),
-					"all twenty-six program stages reconstruct successfully");
+					"all program stages reconstruct successfully");
 				if(view.mpSource == NULL) continue;
 
 				const cExpectedIdentity& expected =
@@ -117,13 +129,17 @@ namespace
 				const bool identityMatches = pIdentity != NULL &&
 					pIdentity->mlSourceSize == expected.mlSize &&
 					pIdentity->mlFnv1a64 == expected.mlFnv;
-				if(!identityMatches)
+				const uint64_t actualFnv =
+					VitaGxmForwardShaderSourceFnv1a64(view.mpSource,
+						view.mlSourceSize);
+				if(!identityMatches || view.mlSourceSize != expected.mlSize ||
+					actualFnv != expected.mlFnv)
 				{
 					std::cerr << "identity mismatch program=" << programIndex
 						<< " stage=" << stageIndex << " actual_size="
-						<< (pIdentity ? pIdentity->mlSourceSize : 0)
+						<< view.mlSourceSize
 						<< " actual_fnv=0x" << std::hex
-						<< (pIdentity ? pIdentity->mlFnv1a64 : 0) << std::dec
+						<< actualFnv << std::dec
 						<< "\n";
 				}
 				Check(identityMatches,
@@ -161,7 +177,8 @@ namespace
 				{
 					const char *pLeader = stageIndex == 0
 						? "#define VGL_IS_VERTEX_SHADER\n#define GL_ES 1\n"
-						: (program == eVitaGxmForwardProgram_SolidShadowGobo
+						: (program == eVitaGxmForwardProgram_SolidShadowGobo ||
+							program == eVitaGxmForwardProgram_LitDecalShadowGobo
 							? "varying in float4 gl_FragCoord : WPOS;\n"
 							  "#define HPL_VITA_FORWARD_STATIC_GOBO 1\n"
 							  "#define GL_ES 1\n"
@@ -181,16 +198,30 @@ namespace
 	{
 		using namespace hpl;
 		cVitaGxmForwardShaderSourceView solidVertex;
+		cVitaGxmForwardShaderSourceView fastLightMathVertex;
+		cVitaGxmForwardShaderSourceView sharedDiffuseAlphaVertex;
+		cVitaGxmForwardShaderSourceView decalVertex;
 		cVitaGxmForwardShaderSourceView cubeVertex;
 		cVitaGxmForwardShaderSourceView shadowVertex;
 		cVitaGxmForwardShaderSourceView shadowCubeVertex;
 		cVitaGxmForwardShaderSourceView shadowGoboVertex;
 		Check(VitaGxmGetForwardShaderSource(eVitaGxmForwardProgram_Solid,
 			eVitaGxmForwardStage_Vertex, solidVertex) &&
+			VitaGxmGetForwardShaderSource(
+				eVitaGxmForwardProgram_SolidFastLightMath,
+				eVitaGxmForwardStage_Vertex, fastLightMathVertex) &&
+			VitaGxmGetForwardShaderSource(
+				eVitaGxmForwardProgram_SolidSharedDiffuseAlpha,
+				eVitaGxmForwardStage_Vertex, sharedDiffuseAlphaVertex) &&
+			VitaGxmGetForwardShaderSource(eVitaGxmForwardProgram_LitDecal,
+				eVitaGxmForwardStage_Vertex, decalVertex) &&
 			VitaGxmGetForwardShaderSource(eVitaGxmForwardProgram_SolidCube,
 				eVitaGxmForwardStage_Vertex, cubeVertex) &&
-			solidVertex.mpSource == cubeVertex.mpSource,
-			"identical solid and cubemap vertex captures share one source");
+			solidVertex.mpSource == decalVertex.mpSource &&
+			solidVertex.mpSource == fastLightMathVertex.mpSource &&
+			solidVertex.mpSource == sharedDiffuseAlphaVertex.mpSource &&
+			solidVertex.mpSource != cubeVertex.mpSource,
+			"fixed solid, fast-light-math, shared-alpha and decal programs share a lean vertex source distinct from the full cubemap source");
 		Check(VitaGxmGetForwardShaderSource(
 			eVitaGxmForwardProgram_SolidShadow,
 			eVitaGxmForwardStage_Vertex, shadowVertex) &&
@@ -247,6 +278,113 @@ namespace
 			"FNV helper handles invalid and empty inputs deterministically");
 	}
 
+	void TestFixedOneLightSpecialization()
+	{
+		using namespace hpl;
+		const eVitaGxmForwardProgram fixedPrograms[] = {
+			eVitaGxmForwardProgram_Solid,
+			eVitaGxmForwardProgram_LitDecal,
+			eVitaGxmForwardProgram_SolidFastLightMath
+		};
+		for(size_t i = 0; i < sizeof(fixedPrograms) /
+			sizeof(fixedPrograms[0]); ++i)
+		{
+			cVitaGxmForwardShaderSourceView vertex;
+			cVitaGxmForwardShaderSourceView fragment;
+			Check(VitaGxmGetForwardShaderSource(fixedPrograms[i],
+				eVitaGxmForwardStage_Vertex, vertex) &&
+				VitaGxmGetForwardShaderSource(fixedPrograms[i],
+					eVitaGxmForwardStage_Fragment, fragment),
+				"fixed one-light program stages remain available");
+			if(vertex.mpSource == NULL || fragment.mpSource == NULL) continue;
+
+			const std::string vertexSource(vertex.mpSource, vertex.mlSourceSize);
+			const std::string fragmentSource(fragment.mpSource,
+				fragment.mlSourceSize);
+			Check(vertexSource.find("aTangent") == std::string::npos &&
+				vertexSource.find("vViewTangent") == std::string::npos &&
+				vertexSource.find("vViewBinormal") == std::string::npos &&
+				vertexSource.find("VOUT(vec4 vVertexColor,3);") !=
+					std::string::npos,
+				"fixed vertex omits tangent fetch/basis and packs four varyings");
+			Check(fragmentSource.find("uNormalMap") == std::string::npos &&
+				fragmentSource.find("uSpecularMap") == std::string::npos &&
+				fragmentSource.find("uHasNormal") == std::string::npos &&
+				fragmentSource.find("uHasSpecular") == std::string::npos &&
+				fragmentSource.find("eyeDirection") == std::string::npos &&
+				fragmentSource.find("specularAmount") == std::string::npos &&
+				fragmentSource.find("halfDirection") == std::string::npos,
+				"fixed fragment removes disabled map, eye-vector and specular work");
+			Check(CountOccurrences(fragmentSource,
+					"uniform vec4 uLightPositionRadius") == 1 &&
+				CountOccurrences(fragmentSource,
+					"uniform vec4 uLightColor") == 1 &&
+				CountOccurrences(fragmentSource,
+					"uniform vec4 uLightDirectionCone") == 1 &&
+				CountOccurrences(fragmentSource,
+					"if(uActiveLightCount>") == 1 &&
+				fragmentSource.find("uLightPositionRadius1") ==
+					std::string::npos &&
+				fragmentSource.find("litColor+=light0;") != std::string::npos,
+				"fixed fragment compiles exactly one optional direct-light slot");
+			Check(fragmentSource.find(
+					"vec3 lightingNormal=normalize(vViewNormal);") !=
+						std::string::npos &&
+				fragmentSource.find(
+					"uniform sampler2D uAuxMap : TEXUNIT3;") !=
+					std::string::npos &&
+				fragmentSource.find("texture2D(uAuxMap,vUv).a<0.5") !=
+					std::string::npos &&
+				fragmentSource.find("emission=") != std::string::npos &&
+				fragmentSource.find("float fog=FogAmount();") !=
+					std::string::npos &&
+				fragmentSource.find("if(uCoverage<0.999)") !=
+					std::string::npos &&
+				fragmentSource.find("uInverseGamma") != std::string::npos,
+				"fixed fragment retains vertex-normal lighting and all visible material/post behavior");
+		}
+
+		cVitaGxmForwardShaderSourceView baselineFragment;
+		cVitaGxmForwardShaderSourceView fastFragment;
+		Check(VitaGxmGetForwardShaderSource(eVitaGxmForwardProgram_Solid,
+			eVitaGxmForwardStage_Fragment, baselineFragment) &&
+			VitaGxmGetForwardShaderSource(
+				eVitaGxmForwardProgram_SolidFastLightMath,
+				eVitaGxmForwardStage_Fragment, fastFragment),
+			"baseline and fast-light-math fragments remain available for A/B");
+		if(baselineFragment.mpSource != NULL && fastFragment.mpSource != NULL)
+		{
+			const std::string baseline(baselineFragment.mpSource,
+				baselineFragment.mlSourceSize);
+			const std::string fast(fastFragment.mpSource,
+				fastFragment.mlSourceSize);
+			Check(baseline.find("float distanceToLight=length(delta);") !=
+					std::string::npos &&
+				baseline.find("dot(scaledDelta,scaledDelta)") !=
+					std::string::npos &&
+				fast.find("float distanceSquared=dot(delta,delta);") !=
+					std::string::npos &&
+				fast.find("inversesqrt(max(distanceSquared,0.00000001))") !=
+					std::string::npos &&
+				fast.find("dot(scaledDelta,scaledDelta)") == std::string::npos,
+				"fast light math reuses one squared distance without changing other lighting policy");
+		}
+
+		cVitaGxmForwardShaderSourceView fullVertex;
+		cVitaGxmForwardShaderSourceView fullFragment;
+		Check(VitaGxmGetForwardShaderSource(
+			eVitaGxmForwardProgram_SolidShadow,
+			eVitaGxmForwardStage_Vertex, fullVertex) &&
+			VitaGxmGetForwardShaderSource(
+				eVitaGxmForwardProgram_SolidShadow,
+				eVitaGxmForwardStage_Fragment, fullFragment) &&
+			std::string(fullVertex.mpSource, fullVertex.mlSourceSize).find(
+				"aTangent") != std::string::npos &&
+			std::string(fullFragment.mpSource, fullFragment.mlSourceSize).find(
+				"uLightPositionRadius3") != std::string::npos,
+			"dormant full-feature permutations keep their captured tangent and four-light ABI");
+	}
+
 	void TestPinnedSamplerBindings()
 	{
 		using namespace hpl;
@@ -269,7 +407,14 @@ namespace
 					VitaGxmGetForwardSampler(program, i);
 				Check(source.find(pSampler->mpName) != std::string::npos,
 					"every sampler contract is declared in its fragment source");
-				if(pSampler->mlTextureUnit < kVitaForwardShadowTextureUnit)
+				const bool fixedAux =
+					(program == eVitaGxmForwardProgram_Solid ||
+						program == eVitaGxmForwardProgram_LitDecal ||
+						program ==
+							eVitaGxmForwardProgram_SolidFastLightMath) &&
+					pSampler->mlTextureUnit == 3;
+				if(pSampler->mlTextureUnit < kVitaForwardShadowTextureUnit &&
+					!fixedAux)
 					continue;
 				Check(source.find(ExplicitTextureUnitSemantic(*pSampler)) !=
 					std::string::npos,
@@ -278,13 +423,168 @@ namespace
 		}
 	}
 
+	void TestSharedDiffuseAlphaSpecialization()
+	{
+		using namespace hpl;
+		cVitaGxmForwardShaderSourceView fragment;
+		Check(VitaGxmGetForwardShaderSource(
+			eVitaGxmForwardProgram_SolidSharedDiffuseAlpha,
+			eVitaGxmForwardStage_Fragment, fragment),
+			"shared diffuse-alpha fragment remains identity-valid");
+		if(fragment.mpSource == NULL) return;
+
+		const std::string source(fragment.mpSource, fragment.mlSourceSize);
+		Check(CountOccurrences(source, "texture2D(uDiffuseMap,vUv)") == 1 &&
+			CountOccurrences(source, "texture2D(") == 1 &&
+			source.find("uAuxMap") == std::string::npos &&
+			source.find("uAuxMode") == std::string::npos &&
+			source.find("uIlluminationAmount") == std::string::npos &&
+			source.find("uEmissionOnly") == std::string::npos,
+			"shared diffuse-alpha fragment has a statically provable single texture fetch");
+		const std::string::size_type savedAlpha =
+			source.find("float sharedAlpha=diffuseSample.a;");
+		const std::string::size_type vertexModulation =
+			source.find("diffuseSample*=vVertexColor;");
+		const std::string::size_type alphaTest =
+			source.find("if(sharedAlpha<0.5)discard;");
+		Check(savedAlpha != std::string::npos &&
+			vertexModulation != std::string::npos &&
+			alphaTest != std::string::npos &&
+			savedAlpha < vertexModulation && vertexModulation < alphaTest,
+			"shared alpha preserves the raw texture value before vertex-color modulation");
+		Check(source.find("if(uCoverage<0.999)") != std::string::npos &&
+			source.find("float fog=FogAmount();") != std::string::npos &&
+			source.find("litColor=mix(litColor,uFogColor.rgb,fog);") !=
+				std::string::npos &&
+			source.find("uInverseGamma") != std::string::npos,
+			"shared specialization retains coverage, current fog and gamma output");
+	}
+
+	void TestTranslucentAddSpecialization()
+	{
+		using namespace hpl;
+		cVitaGxmForwardShaderSourceView fragment;
+		Check(VitaGxmGetForwardShaderSource(
+			eVitaGxmForwardProgram_TranslucentAdd,
+			eVitaGxmForwardStage_Fragment, fragment),
+			"additive translucent fragment remains identity-valid");
+		if(fragment.mpSource == NULL) return;
+
+		const std::string source(fragment.mpSource, fragment.mlSourceSize);
+		Check(source.find("uBlendMode") == std::string::npos &&
+			source.find("else if(uBlendMode") == std::string::npos &&
+			CountOccurrences(source, "color.rgb*=finalAlpha;") == 1,
+			"additive translucent fragment statically retains only the exact additive path");
+		Check(source.find("texture2D(uDiffuseMap,vUv)") != std::string::npos &&
+			source.find("color*=vVertexColor;") != std::string::npos &&
+			source.find("uInverseGamma") != std::string::npos &&
+			source.find("if(uCoverage<0.999)") != std::string::npos &&
+			source.find("float visibility=1.0;") != std::string::npos &&
+			source.find("float finalAlpha= vglMul(uAlpha,visibility);") !=
+				std::string::npos,
+			"additive specialization retains texture, vertex color, gamma, coverage and fog math");
+	}
+
+	void TestLitDecalAlphaCutoff()
+	{
+		using namespace hpl;
+		const eVitaGxmForwardProgram ordinaryPrograms[] = {
+			eVitaGxmForwardProgram_Solid,
+			eVitaGxmForwardProgram_SolidShadow,
+			eVitaGxmForwardProgram_SolidShadowGobo
+		};
+		for(size_t i = 0; i < sizeof(ordinaryPrograms) /
+			sizeof(ordinaryPrograms[0]); ++i)
+		{
+			cVitaGxmForwardShaderSourceView fragment;
+			Check(VitaGxmGetForwardShaderSource(ordinaryPrograms[i],
+				eVitaGxmForwardStage_Fragment, fragment),
+				"ordinary solid fragment remains available");
+			if(fragment.mpSource == NULL) continue;
+			const std::string source(fragment.mpSource, fragment.mlSourceSize);
+			Check(source.find("if(diffuseSample.a<0.01)discard;") ==
+					std::string::npos &&
+				source.find("uAlphaLimit") == std::string::npos,
+				"ordinary solid permutations remain free of decal alpha policy");
+		}
+
+		const eVitaGxmForwardProgram decalPrograms[] = {
+			eVitaGxmForwardProgram_LitDecal,
+			eVitaGxmForwardProgram_LitDecalShadow,
+			eVitaGxmForwardProgram_LitDecalShadowGobo
+		};
+		for(size_t i = 0; i < sizeof(decalPrograms) /
+			sizeof(decalPrograms[0]); ++i)
+		{
+			cVitaGxmForwardShaderSourceView fragment;
+			Check(VitaGxmGetForwardShaderSource(decalPrograms[i],
+				eVitaGxmForwardStage_Fragment, fragment),
+				"dedicated lit-decal fragment is available");
+			if(fragment.mpSource == NULL) continue;
+			const std::string source(fragment.mpSource, fragment.mlSourceSize);
+			const std::string cutoff =
+				"if(diffuseSample.a<0.01)discard;";
+			const std::string::size_type alpha =
+				source.find("diffuseSample*=vVertexColor;");
+			const std::string::size_type cutoffPosition = source.find(cutoff);
+			const std::string::size_type fog =
+				source.find("float fog=FogAmount();", cutoffPosition);
+			const bool fixedBase = decalPrograms[i] ==
+				eVitaGxmForwardProgram_LitDecal;
+			const std::string::size_type lighting = source.find(fixedBase
+				? "vec3 surfaceDiffuse=diffuseSample.rgb;"
+				: "vec3 normal=normalize(vViewNormal);", cutoffPosition);
+			Check(CountOccurrences(source, cutoff) == 1 &&
+				alpha != std::string::npos &&
+				cutoffPosition != std::string::npos && alpha < cutoffPosition &&
+				fog != std::string::npos && cutoffPosition < fog &&
+				lighting != std::string::npos && cutoffPosition < lighting,
+				"fixed decal cutoff runs once after final alpha and before fog or lighting");
+			Check(source.find("uAlphaLimit") == std::string::npos &&
+				source.find(
+					"vec3 litColor= vglMul(surfaceDiffuse,uBoxAmbient);") !=
+						std::string::npos &&
+				(fixedBase
+					? source.find("litColor+=light0;") != std::string::npos
+					: source.find("light0+light1+light2+light3") !=
+						std::string::npos) &&
+				source.find("litColor=mix(litColor,uFogColor.rgb,fog);") !=
+					std::string::npos &&
+				source.find(
+					"gl_FragColor=vec4(litColor,diffuseSample.a);") !=
+						std::string::npos,
+				"decal specialization retains the complete lighting, fog and alpha output");
+		}
+
+		cVitaGxmForwardShaderSourceView shadow;
+		cVitaGxmForwardShaderSourceView gobo;
+		Check(VitaGxmGetForwardShaderSource(
+			eVitaGxmForwardProgram_LitDecalShadow,
+			eVitaGxmForwardStage_Fragment, shadow) &&
+			VitaGxmGetForwardShaderSource(
+				eVitaGxmForwardProgram_LitDecalShadowGobo,
+				eVitaGxmForwardStage_Fragment, gobo) &&
+			shadow.mpSource != NULL && gobo.mpSource != NULL &&
+			std::string(shadow.mpSource, shadow.mlSourceSize).find(
+				"float ShadowVisibility()") != std::string::npos &&
+			std::string(gobo.mpSource, gobo.mlSourceSize).find(
+				"#define HPL_VITA_FORWARD_STATIC_GOBO 1") !=
+					std::string::npos &&
+			std::string(gobo.mpSource, gobo.mlSourceSize).find(
+				"selectedLightModulation*=GoboProjectionColor();") !=
+					std::string::npos,
+			"decal shadow and gobo permutations retain their projection paths");
+	}
+
 	void TestShadowFiltering()
 	{
 		using namespace hpl;
 		const eVitaGxmForwardProgram programs[] = {
 			eVitaGxmForwardProgram_SolidShadow,
 			eVitaGxmForwardProgram_SolidShadowCube,
-			eVitaGxmForwardProgram_SolidShadowGobo
+			eVitaGxmForwardProgram_SolidShadowGobo,
+			eVitaGxmForwardProgram_LitDecalShadow,
+			eVitaGxmForwardProgram_LitDecalShadowGobo
 		};
 		for(size_t i = 0; i < sizeof(programs) / sizeof(programs[0]); ++i)
 		{
@@ -327,6 +627,8 @@ namespace
 				"solid fragment source is available for falloff checks");
 			if(fragment.mpSource == NULL) continue;
 			const std::string source(fragment.mpSource, fragment.mlSourceSize);
+			const bool fixedOneLight = programs[i] ==
+				eVitaGxmForwardProgram_Solid;
 			Check(CountOccurrences(source,
 				"uniform vec4 uLightFalloffModes;") == 1 &&
 				CountOccurrences(source,
@@ -346,8 +648,23 @@ namespace
 				"radial and cone coordinates match the desktop deferred shader");
 			Check(source.find("floor(packedFalloffMode/3.0)") !=
 					std::string::npos &&
-				CountOccurrences(source, "uLightFalloffModes.") == 4,
-				"each of four light slots decodes its exact packed radial/spot modes");
+				CountOccurrences(source, "uLightFalloffModes.") ==
+					(fixedOneLight ? 1u : 4u),
+				"each compiled light slot decodes its exact packed radial/spot mode");
+			Check(CountOccurrences(source,
+					"if(uActiveLightCount>") == (fixedOneLight ? 1u : 4u) &&
+				source.find("if(uActiveLightCount>0.5)light0=") !=
+					std::string::npos &&
+				(fixedOneLight
+					? source.find("if(uActiveLightCount>1.5)") ==
+						std::string::npos
+					: source.find("if(uActiveLightCount>1.5)light1=") !=
+							std::string::npos &&
+						source.find("if(uActiveLightCount>2.5)light2=") !=
+							std::string::npos &&
+						source.find("if(uActiveLightCount>3.5)light3=") !=
+							std::string::npos),
+				"every solid permutation gates exactly its compiled uniform slots");
 			Check(source.find("sampler1D") == std::string::npos &&
 				source.find("texture1D") == std::string::npos,
 				"authored falloff preservation adds no 1D sampler overhead");
@@ -466,6 +783,50 @@ namespace
 		}
 	}
 
+	void TestFogCurveFastPath()
+	{
+		using namespace hpl;
+		const eVitaGxmForwardProgram fogPrograms[] = {
+			eVitaGxmForwardProgram_Solid,
+			eVitaGxmForwardProgram_SolidShadow,
+			eVitaGxmForwardProgram_SolidCube,
+			eVitaGxmForwardProgram_SolidShadowCube,
+			eVitaGxmForwardProgram_Translucent,
+			eVitaGxmForwardProgram_SolidShadowGobo,
+			eVitaGxmForwardProgram_LitDecal,
+			eVitaGxmForwardProgram_LitDecalShadow,
+			eVitaGxmForwardProgram_LitDecalShadowGobo
+		};
+		for(size_t i = 0; i < sizeof(fogPrograms) /
+			sizeof(fogPrograms[0]); ++i)
+		{
+			cVitaGxmForwardShaderSourceView fragment;
+			Check(VitaGxmGetForwardShaderSource(fogPrograms[i],
+				eVitaGxmForwardStage_Fragment, fragment),
+				"fog fragment is available for curve fast-path checks");
+			if(fragment.mpSource == NULL) continue;
+
+			const std::string source(fragment.mpSource, fragment.mlSourceSize);
+			Check(CountOccurrences(source,
+					"float EvaluateFogCurve(float linearFog)") == 1 &&
+				source.find(
+					"if(linearFog<=0.0||linearFog>=1.0)return linearFog;") !=
+						std::string::npos &&
+				source.find(
+					"if(abs(uFogFalloff-1.0)<0.0001)return linearFog;") !=
+						std::string::npos &&
+				source.find(
+					"if(abs(uFogFalloff-0.5)<0.0001)return sqrt(linearFog);") !=
+						std::string::npos &&
+				CountOccurrences(source,
+					"return pow(linearFog,max(uFogFalloff,0.0001));") == 1 &&
+				CountOccurrences(source,
+					"vglMul(EvaluateFogCurve(linearFog),") == 1 &&
+				source.find("vglMul(pow(linearFog") == std::string::npos,
+				"fog skips general exponentiation at endpoints and for authored linear or square-root curves");
+		}
+	}
+
 	void TestRendererOwnedPostSources()
 	{
 		using namespace hpl;
@@ -525,9 +886,19 @@ namespace
 			compositeSource.find("uBloomMap") == std::string::npos &&
 			CountOccurrences(compositeSource, "tex2D(") == 1 &&
 			compositeSource.find("uInverseGamma-1.0") == std::string::npos &&
-			compositeSource.find("pow(linearColor,float3(uInverseGamma))") !=
-				std::string::npos,
-			"performance composite samples scene exactly once and retains the final gamma transfer");
+			compositeSource.find("ApplyFastGamma(linearColor)") !=
+				std::string::npos &&
+			compositeSource.find("sqrt(linearColor)") != std::string::npos &&
+			compositeSource.find("linearColor*linearColor") !=
+				std::string::npos &&
+			compositeSource.find(
+				"clamp(uInverseGamma,0.5f,4.0f)") != std::string::npos &&
+			compositeSource.find(
+				"abs(exponent-1.0f)<=0.0001f") != std::string::npos &&
+			compositeSource.find("if(exponent<=3.0f)") !=
+				std::string::npos &&
+			compositeSource.find("pow(") == std::string::npos,
+			"performance composite samples scene exactly once and uses the bounded cheap final gamma transfer");
 		Check(effectsSource.find("uAmpMap0 : TEXUNIT1") !=
 				std::string::npos &&
 			effectsSource.find("uAmpMap1 : TEXUNIT2") !=
@@ -536,28 +907,38 @@ namespace
 				std::string::npos &&
 			effectsSource.find("uSepiaMap : TEXUNIT4") !=
 				std::string::npos &&
-			CountOccurrences(effectsSource, "SampleScene(") == 7 &&
+			CountOccurrences(effectsSource, "SampleScene(") == 5 &&
 			effectsSource.find("uDistortionAlpha") != std::string::npos &&
 			effectsSource.find("if(uDistortionAlpha.x>0.0001f||") !=
 				std::string::npos &&
 			effectsSource.find("uRadialBlur") != std::string::npos &&
 			effectsSource.find("if(uRadialBlur.x>0.0001f)") !=
 				std::string::npos &&
-			CountOccurrences(effectsSource, "ResolveSceneUv(") == 7 &&
+			CountOccurrences(effectsSource, "ResolveSceneUv(") == 2 &&
 			effectsSource.find(
-				"ResolveSceneUv(vTexCoord-blurStep,") !=
+				"float2 centerUv=ResolveSceneUv(vTexCoord,safeMin,safeMax)") !=
 					std::string::npos &&
-			effectsSource.find(
-				"ResolveSceneUv(vTexCoord,safeMin,safeMax)") !=
-					std::string::npos &&
+			effectsSource.find("pairedStep=blurStep*0.6666666667f") !=
+				std::string::npos &&
+			CountOccurrences(effectsSource, "0.2727272727f") == 2 &&
+			CountOccurrences(effectsSource, "0.4545454545f") == 1 &&
 			effectsSource.find("uSepiaAmount") != std::string::npos &&
 			effectsSource.find("if(uSepiaAmount>0.0001f)") !=
 				std::string::npos &&
 			CountOccurrences(effectsSource, "tex2D(uSepiaMap") == 3 &&
 			effectsSource.find("uBloomMap") == std::string::npos &&
 			effectsSource.find("uInverseGamma-1.0") == std::string::npos &&
-			effectsSource.find("float3(uInverseGamma)") != std::string::npos,
-			"fused composite evaluates authored distortion independently at every radial tap, retains sepia/gamma and omits disabled bloom work");
+			effectsSource.find("ApplyFastGamma(max(linearColor") !=
+				std::string::npos &&
+			effectsSource.find("sqrt(linearColor)") != std::string::npos &&
+			effectsSource.find(
+				"clamp(uInverseGamma,0.5f,4.0f)") != std::string::npos &&
+			effectsSource.find(
+				"abs(exponent-1.0f)<=0.0001f") != std::string::npos &&
+			effectsSource.find("if(exponent<=3.0f)") !=
+				std::string::npos &&
+			effectsSource.find("pow(") == std::string::npos,
+			"fused composite resolves authored distortion once, approximates the normalized radial kernel with three bilinear scene taps, retains sepia/gamma, and omits disabled bloom work");
 		Check(imageTrailSource.find("uSceneMap : TEXUNIT0") !=
 				std::string::npos &&
 			imageTrailSource.find("uBloomMap") == std::string::npos &&
@@ -582,10 +963,15 @@ int main()
 	TestCatalog();
 	TestDeduplicationAndInvalidInputs();
 	TestPinnedSamplerBindings();
+	TestFixedOneLightSpecialization();
+	TestSharedDiffuseAlphaSpecialization();
+	TestTranslucentAddSpecialization();
+	TestLitDecalAlphaCutoff();
 	TestShadowFiltering();
 	TestAuthoredFalloffCurves();
 	TestStaticSpotGobo();
 	TestSceneGammaFastPath();
+	TestFogCurveFastPath();
 	TestRendererOwnedPostSources();
 	if(gFailures != 0)
 	{

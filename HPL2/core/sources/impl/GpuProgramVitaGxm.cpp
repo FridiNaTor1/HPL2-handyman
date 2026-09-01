@@ -31,6 +31,16 @@ namespace hpl
 		static const size_t kMaximumFragmentVariants = 64;
 		static const int kMaximumRequestedVariableId = 1024;
 
+		uint64_t NextNativeProgramGeneration()
+		{
+			static uint64_t nextGeneration = 1;
+			const uint64_t generation = nextGeneration++;
+			// Zero is reserved for an invalid cache identity. A 64-bit wrap would
+			// require more successful links than the process can practically make.
+			if(nextGeneration == 0) nextGeneration = 1;
+			return generation;
+		}
+
 		bool IsOutputFormatValid(SceGxmOutputRegisterFormat aFormat)
 		{
 			switch(aFormat)
@@ -247,7 +257,10 @@ namespace hpl
 		  mpFragmentRaw(NULL), mVertexProgramId(NULL),
 		  mFragmentProgramId(NULL), mbVertexRegistered(false),
 		  mbFragmentRegistered(false), mpVertexProgram(NULL), mbLinked(false),
-		  mForwardProgram(eVitaGxmForwardProgram_Count)
+		  mlNativeGeneration(NextNativeProgramGeneration()),
+		  mForwardProgram(eVitaGxmForwardProgram_Count),
+		  mlBuiltInModelViewProjectionUniform(-1),
+		  mlBuiltInModelViewUniform(-1), mlBuiltInNormalMatrixUniform(-1)
 	{
 	}
 
@@ -271,6 +284,9 @@ namespace hpl
 		mpVertexProgram = NULL;
 		mbLinked = false;
 		mForwardProgram = eVitaGxmForwardProgram_Count;
+		mlBuiltInModelViewProjectionUniform = -1;
+		mlBuiltInModelViewUniform = -1;
+		mlBuiltInNormalMatrixUniform = -1;
 		mvUniforms.clear();
 		mvParameters.clear();
 		mvSamplerBindings.clear();
@@ -281,6 +297,9 @@ namespace hpl
 
 	bool cGpuProgramVitaGxm::DestroyNativeObjects()
 	{
+		// Even a partially failed teardown can release a cached fragment variant.
+		// Advance before touching native ownership so no later draw can reuse it.
+		mlNativeGeneration = NextNativeProgramGeneration();
 		if(mpCurrentProgram == this) mpCurrentProgram = NULL;
 		if(mpPatcher == NULL)
 		{
@@ -539,6 +558,12 @@ namespace hpl
 				sceGxmProgramParameterIsSamplerCube(pParameter) != 0;
 			mvSamplerBindings.push_back(binding);
 		}
+		mlBuiltInModelViewProjectionUniform =
+			FindUniform("gl_ModelViewProjectionMatrix");
+		mlBuiltInModelViewUniform = FindUniform("gl_ModelViewMatrix");
+		mlBuiltInNormalMatrixUniform = FindUniform("gl_NormalMatrix");
+		if(mlBuiltInModelViewProjectionUniform < 0)
+			return false;
 		return true;
 	}
 
@@ -682,6 +707,7 @@ namespace hpl
 		}
 
 		mbLinked = true;
+		mlNativeGeneration = NextNativeProgramGeneration();
 		return true;
 	}
 
@@ -874,6 +900,24 @@ namespace hpl
 		const cMatrixf& aMatrix)
 	{
 		return WriteMatrix(FindUniform(asName), aMatrix);
+	}
+
+	bool cGpuProgramVitaGxm::SetBuiltInMatrices(
+		const cMatrixf& aModelViewProjection, const cMatrixf& aModelView,
+		const cMatrixf* apNormalMatrix)
+	{
+		if(mlBuiltInModelViewProjectionUniform < 0 ||
+			!WriteMatrix(mlBuiltInModelViewProjectionUniform,
+				aModelViewProjection))
+			return false;
+		if(mlBuiltInModelViewUniform >= 0 &&
+			!WriteMatrix(mlBuiltInModelViewUniform, aModelView))
+			return false;
+		if(mlBuiltInNormalMatrixUniform >= 0 &&
+			(apNormalMatrix == NULL ||
+			 !WriteMatrix(mlBuiltInNormalMatrixUniform, *apNormalMatrix)))
+			return false;
+		return true;
 	}
 
 	bool cGpuProgramVitaGxm::PrepareUniformBuffers(

@@ -11,4 +11,10 @@
     <string name="import_failed">Import failed: %1$s\n\nChoose a complete archive of the retail game folder and try again.</string>
     <string name="import_no_archive">No archive was selected.</string>
     <string name="import_picker_unavailable">This device does not provide a compatible file picker.</string>
+    <string name="update_available_title">Update available</string>
+    <string name="update_available_message">Amnesia Handyman %1$s is available. Open the verified GitHub download for the compatible Android release APK? Android will keep installation under your control; the game will never install an APK silently.</string>
+    <string name="update_available_page_message">Amnesia Handyman %1$s is available. No compatible Android release APK was listed for this device, but you can open the verified GitHub release page.</string>
+    <string name="update_download_button">Download update</string>
+    <string name="update_view_release_button">View release</string>
+    <string name="update_skip_button">Skip this version</string>
 </resources>

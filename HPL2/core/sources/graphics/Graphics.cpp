@@ -56,6 +56,9 @@
 #include "graphics/RendererSimple.h"
 #if defined(HPL2_VITA)
 #include "graphics/RendererVitaForward.h"
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+#include "impl/LowLevelGraphicsVitaGxm.h"
+#endif
 #endif
 
 namespace hpl {
@@ -569,6 +572,34 @@ namespace hpl {
 
 		return pBuffer;
 	}
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	iDepthStencilBuffer*
+	cGraphics::CreateVitaForwardSceneDepthInCdramForDiagnostics(
+		const cVector2l& avSize)
+	{
+		cLowLevelGraphicsVitaGxm* pVitaGraphics =
+			dynamic_cast<cLowLevelGraphicsVitaGxm*>(mpLowLevelGraphics);
+		if(pVitaGraphics == NULL)
+		{
+			Error("Could not request Vita forward-scene CDRAM depth: native "
+				"GXM graphics is unavailable.\n");
+			return NULL;
+		}
+		iDepthStencilBuffer* pBuffer = pVitaGraphics->
+			CreateDepthStencilBufferInMemoryDomainForDiagnostics(avSize, 16, 0,
+				eVitaGxmMemoryDomain_DedicatedCdram);
+		if(pBuffer == NULL)
+		{
+			Error("Could not create Vita forward-scene CDRAM D16 buffer size "
+				"%dx%d.\n", avSize.x, avSize.y);
+			return NULL;
+		}
+		mlstDepthStencilBuffers.push_back(pBuffer);
+		pBuffer->IncUserCount();
+		return pBuffer;
+	}
+#endif
 
 	//-----------------------------------------------------------------------
 

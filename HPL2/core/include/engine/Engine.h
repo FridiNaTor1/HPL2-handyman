@@ -150,6 +150,35 @@ namespace hpl {
 
 		double GetGameTime(){ return mfGameTime;}
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		/** Returns and clears fixed-update work accumulated since the previous
+		 * rendered-frame sample. Kept out of production Vita builds so measuring
+		 * the update loop cannot affect their frame pacing. */
+		void ConsumeVitaLogicUpdateDiagnostics(unsigned int& alTicks,
+			unsigned long long& alMicroseconds,
+			unsigned long long& alPreUpdateMicroseconds,
+			unsigned long long& alUpdateMicroseconds,
+			unsigned long long& alPostUpdateMicroseconds,
+			unsigned long long& alMaximumTickMicroseconds);
+		/** Returns and clears deadline-aware coarse-sleep measurements. */
+		void ConsumeVitaFramePacingDiagnostics(unsigned int& alSleepCalls,
+			unsigned long long& alRequestedMicroseconds,
+			unsigned long long& alActualMicroseconds,
+			unsigned long long& alMaximumOversleepMicroseconds,
+			unsigned int& alIdleSleepCalls,
+			unsigned long long& alIdleRequestedMicroseconds,
+			unsigned long long& alIdleActualMicroseconds,
+			unsigned long long& alIdleMaximumOversleepMicroseconds);
+		/** Returns the completed previous render-start interval's engine phases. */
+		void ConsumeVitaEngineFrameDiagnostics(unsigned int& alSequence,
+			unsigned long long& alOnDrawMicroseconds,
+			unsigned long long& alSceneRenderMicroseconds,
+			unsigned long long& alPostRenderMicroseconds,
+			unsigned long long& alFlushMicroseconds,
+			unsigned long long& alSwapMicroseconds,
+			unsigned long long& alPostSwapMicroseconds);
+#endif
+
 		void SetLimitFPS(bool abX){ mbLimitFPS = abX;}
 		bool GetLimitFPS(){ return mbLimitFPS;}
 
@@ -219,6 +248,36 @@ namespace hpl {
 		bool mbLimitFPS;
 		int mlMaxRenderFPS;
 		cEngineRenderFramePolicy mRenderFramePolicy;
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		unsigned int mlVitaLogicTicksSinceRender;
+		unsigned long long mlVitaLogicUpdateMicrosecondsSinceRender;
+		unsigned long long mlVitaLogicPreUpdateMicrosecondsSinceRender;
+		unsigned long long mlVitaLogicUpdatePhaseMicrosecondsSinceRender;
+		unsigned long long mlVitaLogicPostUpdateMicrosecondsSinceRender;
+		unsigned long long mlVitaLogicMaximumTickMicrosecondsSinceRender;
+		unsigned int mlVitaFramePacingSleepCallsSinceRender;
+		unsigned long long mlVitaFramePacingRequestedMicrosecondsSinceRender;
+		unsigned long long mlVitaFramePacingActualMicrosecondsSinceRender;
+		unsigned long long mlVitaFramePacingMaximumOversleepMicrosecondsSinceRender;
+		unsigned int mlVitaFramePacingIdleSleepCallsSinceRender;
+		unsigned long long mlVitaFramePacingIdleRequestedMicrosecondsSinceRender;
+		unsigned long long mlVitaFramePacingIdleActualMicrosecondsSinceRender;
+		unsigned long long mlVitaFramePacingIdleMaximumOversleepMicrosecondsSinceRender;
+		unsigned int mlVitaEngineFrameDiagnosticsSequence;
+		unsigned long long mlVitaEngineOnDrawMicrosecondsAccumulator;
+		unsigned long long mlVitaEngineSceneRenderMicrosecondsAccumulator;
+		unsigned long long mlVitaEnginePostRenderMicrosecondsAccumulator;
+		unsigned long long mlVitaEngineFlushMicrosecondsAccumulator;
+		unsigned long long mlVitaEngineSwapMicrosecondsAccumulator;
+		unsigned long long mlVitaEnginePostSwapMicrosecondsAccumulator;
+		unsigned long long mlVitaEngineOnDrawMicrosecondsCompleted;
+		unsigned long long mlVitaEngineSceneRenderMicrosecondsCompleted;
+		unsigned long long mlVitaEnginePostRenderMicrosecondsCompleted;
+		unsigned long long mlVitaEngineFlushMicrosecondsCompleted;
+		unsigned long long mlVitaEngineSwapMicrosecondsCompleted;
+		unsigned long long mlVitaEnginePostSwapMicrosecondsCompleted;
+#endif
 
 		tScriptVarMap m_mapLocalVars;
 		tScriptVarMap m_mapGlobalVars;

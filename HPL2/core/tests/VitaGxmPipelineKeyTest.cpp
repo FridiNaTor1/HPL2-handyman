@@ -118,18 +118,70 @@ int main()
 	int vertexProgramB = 0;
 	int fragmentProgramA = 0;
 	int fragmentProgramB = 0;
+	int textureA = 0;
+	int textureB = 0;
 	Check(drawCache.NeedsRasterStateApply(rasterA) &&
 		drawCache.NeedsVertexProgramBind(&vertexProgramA) &&
-		drawCache.NeedsFragmentProgramBind(&fragmentProgramA),
+		drawCache.NeedsFragmentProgramBind(&fragmentProgramA) &&
+		drawCache.NeedsFragmentTextureBind(0, &textureA),
 		"a fresh scene cache requires all native forward state");
 	drawCache.CommitRasterState(rasterA);
 	Check(drawCache.CommitVertexProgram(&vertexProgramA) &&
 		drawCache.CommitFragmentProgram(&fragmentProgramA),
 		"non-null native program identities can be committed");
-	Check(!drawCache.NeedsRasterStateApply(rasterA) &&
+	Check(drawCache.CanReuseRasterStateWithoutKey() &&
+		!drawCache.NeedsRasterStateApply(rasterA) &&
 		!drawCache.NeedsVertexProgramBind(&vertexProgramA) &&
-		!drawCache.NeedsFragmentProgramBind(&fragmentProgramA),
+		!drawCache.NeedsFragmentProgramBind(&fragmentProgramA) &&
+		drawCache.CommitFragmentTexture(0, &textureA) &&
+		!drawCache.NeedsFragmentTextureBind(0, &textureA),
 		"an unchanged consecutive draw emits no redundant state binds");
+	drawCache.MarkRasterStateChanged();
+	Check(!drawCache.CanReuseRasterStateWithoutKey() &&
+		!drawCache.NeedsRasterStateApply(rasterA),
+		"a raster revision forces one full-key probe without mutating its cache");
+	drawCache.CommitRasterState(rasterA);
+	Check(drawCache.CanReuseRasterStateWithoutKey(),
+		"committing a canonical-equivalent raster revision restores the fast path");
+
+	const uint64_t initialFragmentRevision =
+		drawCache.GetFragmentStateRevision();
+	const void* resolvedFragment = NULL;
+	Check(initialFragmentRevision != 0 &&
+		drawCache.CommitResolvedFragmentProgram(
+			&vertexProgramA, 17, &fragmentProgramA) &&
+		drawCache.TryGetResolvedFragmentProgram(
+			&vertexProgramA, 17, resolvedFragment) &&
+		resolvedFragment == &fragmentProgramA,
+		"matching owner, generation and fragment revision reuse one variant");
+	drawCache.MarkFragmentStateChanged();
+	Check(drawCache.GetFragmentStateRevision() != initialFragmentRevision &&
+		!drawCache.TryGetResolvedFragmentProgram(
+			&vertexProgramA, 17, resolvedFragment),
+		"a baked fragment-state change rejects the prior resolved variant");
+	Check(drawCache.CommitResolvedFragmentProgram(
+			&vertexProgramA, 17, &fragmentProgramB) &&
+		!drawCache.TryGetResolvedFragmentProgram(
+			&vertexProgramA, 18, resolvedFragment) &&
+		!drawCache.TryGetResolvedFragmentProgram(
+			&vertexProgramB, 17, resolvedFragment),
+		"program relinks and program switches reject pointer-cache reuse");
+	drawCache.InvalidateResolvedFragmentProgram();
+	Check(!drawCache.TryGetResolvedFragmentProgram(
+			&vertexProgramA, 17, resolvedFragment) &&
+		!drawCache.CommitResolvedFragmentProgram(
+			&vertexProgramA, 0, &fragmentProgramA),
+		"native boundaries and invalid generations cannot retain a variant");
+	Check(drawCache.NeedsFragmentTextureBind(0, &textureB) &&
+		!drawCache.NeedsFragmentTextureBind(0, &textureA),
+		"texture cache probes are transactional until a successful bind commits");
+	Check(!drawCache.CommitFragmentTexture(
+		cVitaGxmForwardDrawStateCache::kTrackedFragmentTextureUnits,
+		&textureA) &&
+		drawCache.NeedsFragmentTextureBind(
+			cVitaGxmForwardDrawStateCache::kTrackedFragmentTextureUnits,
+			&textureA),
+		"out-of-range texture resources are never cached");
 
 	Check(drawCache.NeedsRasterStateApply(rasterB) &&
 		drawCache.NeedsVertexProgramBind(&vertexProgramB) &&
@@ -139,17 +191,26 @@ int main()
 		!drawCache.NeedsVertexProgramBind(&vertexProgramA) &&
 		!drawCache.NeedsFragmentProgramBind(&fragmentProgramA),
 		"cache probes are transactional and do not commit failed draws");
+	Check(drawCache.CommitResolvedFragmentProgram(
+			&vertexProgramA, 23, &fragmentProgramA),
+		"a valid resolved fragment identity can be restored before boundaries");
 
 	drawCache.InvalidateRasterState();
 	Check(drawCache.NeedsRasterStateApply(rasterA) &&
 		!drawCache.NeedsVertexProgramBind(&vertexProgramA) &&
-		!drawCache.NeedsFragmentProgramBind(&fragmentProgramA),
-		"a partial raster invalidation preserves known program bindings");
+		!drawCache.NeedsFragmentProgramBind(&fragmentProgramA) &&
+		!drawCache.NeedsFragmentTextureBind(0, &textureA) &&
+		drawCache.TryGetResolvedFragmentProgram(
+			&vertexProgramA, 23, resolvedFragment),
+		"a partial raster invalidation preserves fragment and texture bindings");
 	drawCache.Invalidate();
 	Check(drawCache.NeedsRasterStateApply(rasterA) &&
 		drawCache.NeedsVertexProgramBind(&vertexProgramA) &&
-		drawCache.NeedsFragmentProgramBind(&fragmentProgramA),
-		"a scene boundary invalidates raster and both program stages");
+		drawCache.NeedsFragmentProgramBind(&fragmentProgramA) &&
+		drawCache.NeedsFragmentTextureBind(0, &textureA) &&
+		!drawCache.TryGetResolvedFragmentProgram(
+			&vertexProgramA, 23, resolvedFragment),
+		"a scene boundary invalidates raster, programs, variants and textures");
 	Check(!drawCache.CommitVertexProgram(NULL) &&
 		!drawCache.CommitFragmentProgram(NULL) &&
 		drawCache.NeedsVertexProgramBind(NULL) &&

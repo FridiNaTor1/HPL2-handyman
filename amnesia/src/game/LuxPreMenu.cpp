@@ -27,6 +27,8 @@
 #include "LuxLoadScreenHandler.h"
 #if defined(HPL2_VITA)
 #include "LuxVitaGraphicsPolicy.h"
+#include "LuxVitaDataOptimizer.h"
+#include "LuxVitaDataOptimizationUiPolicy.h"
 #endif
 
 //-----------------------------------------------------------------------
@@ -217,6 +219,14 @@ cLuxPreMenu::cLuxPreMenu() : iLuxUpdateable("LuxPreMenu")
 #if defined(HPL2_VITA)
 	mpIVitaGammaPreviewLeft = NULL;
 	mpIVitaGammaPreviewRight = NULL;
+	mpVitaDataOptimizer = hplNew(cLuxVitaDataOptimizer,
+		(cPlatform::GetDataDir()));
+	mpFVitaDataOptimizer = NULL;
+	mpLVitaDataOptimizerStatus = NULL;
+	mpLVitaDataOptimizerProgress = NULL;
+	mpBVitaDataOptimizerPrimary = NULL;
+	mpBVitaDataOptimizerSecondary = NULL;
+	mbVitaDataOptimizerOverlayActive = false;
 #endif
 
 	///////////////////////////////////////
@@ -324,6 +334,10 @@ cLuxPreMenu::cLuxPreMenu() : iLuxUpdateable("LuxPreMenu")
 		mpGGamma->SetPosition(vPos);
 	}
 
+#if defined(HPL2_VITA)
+	CreateVitaDataOptimizerOverlay();
+#endif
+
 	mpGuiSet->SetDefaultFocusNavWidget(mpBContinue);
 	mpGuiSet->SetFocusedWidget(mpBContinue);
 }
@@ -332,6 +346,9 @@ cLuxPreMenu::cLuxPreMenu() : iLuxUpdateable("LuxPreMenu")
 
 cLuxPreMenu::~cLuxPreMenu()
 {
+#if defined(HPL2_VITA)
+	hplDelete(mpVitaDataOptimizer);
+#endif
 	//Destroy data
 	STLDeleteAll(mvSections);
 }
@@ -377,6 +394,33 @@ void cLuxPreMenu::OnEnterContainer(const tString& asOldContainer)
 	mpCurrentSection = NULL;
 
 	mCurrentState = eLuxPreMenuState_Initial;
+#if defined(HPL2_VITA)
+	bool bAutoResumeOptimizer = false;
+#if defined(HPL2_VITA_DEVLINK)
+	// Diagnostics builds are used for unattended physical-hardware sessions.
+	// Ignore a persistent "Play now" deferral while the cache is incomplete,
+	// and resume from the individually validated entries already on disk. Keep
+	// this on the pre-menu/main thread; only the bounded scan/write work runs in
+	// cLuxVitaDataOptimizer's worker.
+	if(mpVitaDataOptimizer != NULL)
+	{
+		bAutoResumeOptimizer = LuxVitaOptimizationShouldAutoResume(
+			mpVitaDataOptimizer->HasCompleted(),
+			mpVitaDataOptimizer->IsRunning(), true);
+	}
+#endif
+	const bool bShowOptimizer = mpVitaDataOptimizer != NULL &&
+		(bAutoResumeOptimizer || mpVitaDataOptimizer->ShouldPrompt());
+	SetVitaDataOptimizerOverlayVisible(bShowOptimizer);
+	if(bShowOptimizer)
+	{
+		mCurrentState = eLuxPreMenuState_VitaOptimization;
+		mfAlphaFade = 0;
+		if(bAutoResumeOptimizer)
+			(void)mpVitaDataOptimizer->Start();
+		UpdateVitaDataOptimizerOverlay();
+	}
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -473,6 +517,226 @@ void cLuxPreMenu::UpdateVitaGammaPreview(float afGamma)
 			cColor(fRight, fRight, fRight, 1.0f));
 	}
 }
+
+//-----------------------------------------------------------------------
+
+void cLuxPreMenu::CreateVitaDataOptimizerOverlay()
+{
+	mpFVitaDataOptimizer = mpGuiSet->CreateWidgetFrame(
+		cVector3f(100, 115, 5), cVector2f(600, 370), true);
+	mpFVitaDataOptimizer->SetDrawBackground(true);
+	mpFVitaDataOptimizer->SetBackGroundColor(cColor(0.025f, 0.96f));
+
+	cWidgetLabel* pTitle = mpGuiSet->CreateWidgetLabel(
+		cVector3f(25, 24, 0.2f), cVector2f(550, 34),
+		_W("Optimize Vita game data?"), mpFVitaDataOptimizer);
+	pTitle->SetTextAlign(eFontAlign_Center);
+	pTitle->SetDefaultFontSize(cVector2f(24));
+
+	cWidgetLabel* pDescription = mpGuiSet->CreateWidgetLabel(
+		cVector3f(30, 72, 0.2f), cVector2f(540, 64),
+		_W("Create a smaller derived cache for supported material textures. "
+			"It may improve loading depending on your storage. This is optional "
+			"and resumable; your original Steam files are kept."),
+		mpFVitaDataOptimizer);
+	pDescription->SetTextAlign(eFontAlign_Center);
+	pDescription->SetWordWrap(true);
+	pDescription->SetDefaultFontSize(cVector2f(16));
+
+	mpLVitaDataOptimizerStatus = mpGuiSet->CreateWidgetLabel(
+		cVector3f(30, 151, 0.2f), cVector2f(540, 62), _W(""),
+		mpFVitaDataOptimizer);
+	mpLVitaDataOptimizerStatus->SetTextAlign(eFontAlign_Center);
+	mpLVitaDataOptimizerStatus->SetWordWrap(true);
+	mpLVitaDataOptimizerStatus->SetDefaultFontSize(cVector2f(17));
+
+	mpLVitaDataOptimizerProgress = mpGuiSet->CreateWidgetLabel(
+		cVector3f(30, 220, 0.2f), cVector2f(540, 55), _W(""),
+		mpFVitaDataOptimizer);
+	mpLVitaDataOptimizerProgress->SetTextAlign(eFontAlign_Center);
+	mpLVitaDataOptimizerProgress->SetWordWrap(true);
+	mpLVitaDataOptimizerProgress->SetDefaultFontSize(cVector2f(15));
+	mpLVitaDataOptimizerProgress->SetDefaultFontColor(cColor(0.8f, 1));
+
+	mpBVitaDataOptimizerPrimary = mpGuiSet->CreateWidgetButton(
+		cVector3f(55, 298, 0.2f), cVector2f(225, 38),
+		_W("Optimize now"), mpFVitaDataOptimizer);
+	mpBVitaDataOptimizerPrimary->AddCallback(eGuiMessage_ButtonPressed, this,
+		kGuiCallback(VitaDataOptimizer_PrimaryPressed));
+
+	mpBVitaDataOptimizerSecondary = mpGuiSet->CreateWidgetButton(
+		cVector3f(320, 298, 0.2f), cVector2f(225, 38),
+		_W("Play now"), mpFVitaDataOptimizer);
+	mpBVitaDataOptimizerSecondary->AddCallback(eGuiMessage_ButtonPressed, this,
+		kGuiCallback(VitaDataOptimizer_SecondaryPressed));
+
+	mpBVitaDataOptimizerPrimary->SetFocusNavigation(eUIArrow_Right,
+		mpBVitaDataOptimizerSecondary);
+	mpBVitaDataOptimizerSecondary->SetFocusNavigation(eUIArrow_Left,
+		mpBVitaDataOptimizerPrimary);
+	mpBVitaDataOptimizerPrimary->SetFocusNavigation(eUIArrow_Down,
+		mpBVitaDataOptimizerSecondary);
+	mpBVitaDataOptimizerSecondary->SetFocusNavigation(eUIArrow_Up,
+		mpBVitaDataOptimizerPrimary);
+
+	SetVitaDataOptimizerOverlayVisible(false);
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxPreMenu::SetVitaDataOptimizerOverlayVisible(bool abVisible)
+{
+	mbVitaDataOptimizerOverlayActive = abVisible;
+	if(mpFVitaDataOptimizer == NULL) return;
+	mpFVitaDataOptimizer->SetVisible(abVisible);
+	mpFVitaDataOptimizer->SetEnabled(abVisible);
+
+	if(abVisible)
+	{
+		mpBContinue->SetVisible(false);
+		mpBContinue->SetEnabled(false);
+		mpGGamma->SetVisible(false);
+		mpGGamma->SetEnabled(false);
+		mpGuiSet->SetDrawMouse(true);
+		mpGuiSet->SetDrawFocus(
+			gpBase->mpInputHandler->IsGamepadPresent());
+		mpGuiSet->SetDefaultFocusNavWidget(mpBVitaDataOptimizerPrimary);
+		mpGuiSet->SetFocusedWidget(mpBVitaDataOptimizerPrimary);
+	}
+	else
+	{
+		// Section setup controls the individual gamma children. Restore the
+		// parent now so a later first-start Gamma section can make them visible.
+		mpGGamma->SetVisible(true);
+		mpGGamma->SetEnabled(true);
+		mpGuiSet->SetDrawMouse(false);
+		mpGuiSet->SetDrawFocus(false);
+		mpGuiSet->SetDefaultFocusNavWidget(mpBContinue);
+		mpGuiSet->SetFocusedWidget(mpBContinue);
+	}
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxPreMenu::UpdateVitaDataOptimizerOverlay()
+{
+	if(!mbVitaDataOptimizerOverlayActive || mpVitaDataOptimizer == NULL)
+		return;
+
+	const cLuxVitaDataOptimizationSnapshot snapshot =
+		mpVitaDataOptimizer->GetSnapshot();
+	const bool bRunning = mpVitaDataOptimizer->IsRunning();
+	const cLuxVitaOptimizationUiActions actions =
+		LuxVitaOptimizationUiActions(snapshot.mPhase, bRunning);
+
+	tWString status = snapshot.msMessage.empty() ?
+		_W("Optimization is ready to begin.") :
+		cString::To16Char(snapshot.msMessage);
+	mpLVitaDataOptimizerStatus->SetText(status);
+	if(snapshot.mPhase == eLuxVitaOptimizationPhase_Failed)
+		mpLVitaDataOptimizerStatus->SetDefaultFontColor(
+			cColor(1.0f, 0.45f, 0.35f, 1.0f));
+	else if(snapshot.mPhase == eLuxVitaOptimizationPhase_Complete)
+		mpLVitaDataOptimizerStatus->SetDefaultFontColor(
+			cColor(0.45f, 1.0f, 0.5f, 1.0f));
+	else
+		mpLVitaDataOptimizerStatus->SetDefaultFontColor(cColor(1));
+
+	tWString progress;
+	if(snapshot.mlFilesTotal > 0)
+	{
+		const unsigned int percent = LuxVitaOptimizationProgressPercent(
+			snapshot.mlFilesDone, snapshot.mlFilesTotal);
+		progress = _W("Textures: ") +
+			cString::ToStringW(static_cast<unsigned long>(
+				snapshot.mlFilesDone)) + _W(" / ") +
+			cString::ToStringW(static_cast<unsigned long>(
+				snapshot.mlFilesTotal)) + _W("  (") +
+			cString::ToStringW(static_cast<unsigned long>(percent)) +
+			_W("%)");
+	}
+	else if(snapshot.mPhase == eLuxVitaOptimizationPhase_Scanning)
+	{
+		progress = _W("Finding supported textures...");
+	}
+	if(!snapshot.msCurrentFile.empty())
+	{
+		if(!progress.empty()) progress += _W("\n");
+		progress += _W("Current: ") +
+			cString::To16Char(snapshot.msCurrentFile);
+	}
+	mpLVitaDataOptimizerProgress->SetText(progress);
+
+	if(actions.mPrimary == eLuxVitaOptimizationUiAction_Start)
+	{
+		mpBVitaDataOptimizerPrimary->SetText(
+			snapshot.mPhase == eLuxVitaOptimizationPhase_Failed ?
+			_W("Retry optimization") :
+			(snapshot.msMessage.find("cancelled") != std::string::npos ?
+				_W("Resume optimization") : _W("Optimize now")));
+		mpBVitaDataOptimizerPrimary->SetVisible(true);
+		mpBVitaDataOptimizerPrimary->SetEnabled(true);
+	}
+	else if(actions.mPrimary == eLuxVitaOptimizationUiAction_Continue)
+	{
+		mpBVitaDataOptimizerPrimary->SetText(_W("Continue"));
+		mpBVitaDataOptimizerPrimary->SetVisible(true);
+		mpBVitaDataOptimizerPrimary->SetEnabled(true);
+	}
+	else
+	{
+		mpBVitaDataOptimizerPrimary->SetText(
+			snapshot.mPhase == eLuxVitaOptimizationPhase_Scanning ?
+			_W("Scanning...") : _W("Optimizing..."));
+		mpBVitaDataOptimizerPrimary->SetVisible(bRunning);
+		mpBVitaDataOptimizerPrimary->SetEnabled(false);
+	}
+
+	if(actions.mSecondary == eLuxVitaOptimizationUiAction_Cancel)
+	{
+		mpBVitaDataOptimizerSecondary->SetText(_W("Cancel"));
+		mpBVitaDataOptimizerSecondary->SetVisible(true);
+		mpBVitaDataOptimizerSecondary->SetEnabled(true);
+	}
+	else if(actions.mSecondary == eLuxVitaOptimizationUiAction_Continue)
+	{
+		mpBVitaDataOptimizerSecondary->SetText(_W("Play now"));
+		mpBVitaDataOptimizerSecondary->SetVisible(true);
+		mpBVitaDataOptimizerSecondary->SetEnabled(true);
+	}
+	else if(bRunning &&
+		snapshot.mPhase == eLuxVitaOptimizationPhase_Cancelling)
+	{
+		mpBVitaDataOptimizerSecondary->SetText(_W("Stopping safely..."));
+		mpBVitaDataOptimizerSecondary->SetVisible(true);
+		mpBVitaDataOptimizerSecondary->SetEnabled(false);
+	}
+	else
+	{
+		mpBVitaDataOptimizerSecondary->SetVisible(false);
+		mpBVitaDataOptimizerSecondary->SetEnabled(false);
+	}
+	if(mpBVitaDataOptimizerPrimary->IsEnabled() &&
+		mpGuiSet->GetFocusedWidget() == mpBVitaDataOptimizerSecondary &&
+		(!mpBVitaDataOptimizerSecondary->IsVisible() ||
+		 !mpBVitaDataOptimizerSecondary->IsEnabled()))
+	{
+		mpGuiSet->SetFocusedWidget(mpBVitaDataOptimizerPrimary);
+	}
+}
+
+//-----------------------------------------------------------------------
+
+void cLuxPreMenu::ContinueFromVitaDataOptimizerOverlay()
+{
+	if(mpVitaDataOptimizer == NULL || mpVitaDataOptimizer->IsRunning())
+		return;
+	if(!mpVitaDataOptimizer->HasCompleted())
+		mpVitaDataOptimizer->DismissPrompt();
+	SetVitaDataOptimizerOverlayVisible(false);
+	mfAlphaFade = 0;
+	mCurrentState = eLuxPreMenuState_Initial;
+}
 #endif
 
 //-----------------------------------------------------------------------
@@ -534,10 +798,59 @@ bool cLuxPreMenu::Gamma_UIArrowPressed(iWidget* apWidget, const cGuiMessageData&
 }
 kGuiCallbackDeclaredFuncEnd(cLuxPreMenu, Gamma_UIArrowPressed);
 
+//-----------------------------------------------------------------------------
+
+#if defined(HPL2_VITA)
+bool cLuxPreMenu::VitaDataOptimizer_PrimaryPressed(iWidget* apWidget,
+	const cGuiMessageData& aData)
+{
+	if(mpVitaDataOptimizer == NULL) return true;
+	const cLuxVitaDataOptimizationSnapshot snapshot =
+		mpVitaDataOptimizer->GetSnapshot();
+	const cLuxVitaOptimizationUiActions actions =
+		LuxVitaOptimizationUiActions(snapshot.mPhase,
+			mpVitaDataOptimizer->IsRunning());
+	if(actions.mPrimary == eLuxVitaOptimizationUiAction_Start)
+		(void)mpVitaDataOptimizer->Start();
+	else if(actions.mPrimary == eLuxVitaOptimizationUiAction_Continue)
+		ContinueFromVitaDataOptimizerOverlay();
+	UpdateVitaDataOptimizerOverlay();
+	return true;
+}
+kGuiCallbackDeclaredFuncEnd(cLuxPreMenu,
+	VitaDataOptimizer_PrimaryPressed);
+
+//-----------------------------------------------------------------------------
+
+bool cLuxPreMenu::VitaDataOptimizer_SecondaryPressed(iWidget* apWidget,
+	const cGuiMessageData& aData)
+{
+	if(mpVitaDataOptimizer == NULL) return true;
+	const cLuxVitaDataOptimizationSnapshot snapshot =
+		mpVitaDataOptimizer->GetSnapshot();
+	const cLuxVitaOptimizationUiActions actions =
+		LuxVitaOptimizationUiActions(snapshot.mPhase,
+			mpVitaDataOptimizer->IsRunning());
+	if(actions.mSecondary == eLuxVitaOptimizationUiAction_Cancel)
+		mpVitaDataOptimizer->RequestCancel();
+	else if(actions.mSecondary == eLuxVitaOptimizationUiAction_Continue)
+		ContinueFromVitaDataOptimizerOverlay();
+	UpdateVitaDataOptimizerOverlay();
+	return true;
+}
+kGuiCallbackDeclaredFuncEnd(cLuxPreMenu,
+	VitaDataOptimizer_SecondaryPressed);
+#endif
+
 //-----------------------------------------------------------------------
 
 void cLuxPreMenu::ButtonPressed()
 {
+#if defined(HPL2_VITA)
+	// Primary/secondary UI events are handled by the focused overlay buttons.
+	// Do not let the pre-menu's global skip shortcut bypass the explicit choice.
+	if(mbVitaDataOptimizerOverlayActive) return;
+#endif
 	if(mpCurrentSection && mpCurrentSection->mbAllowSkipping==false) return;
 	
 	mCurrentState = eLuxPreMenuState_FastFadeOut;
@@ -630,6 +943,11 @@ void cLuxPreMenu::UpdateActions(float afTimeStep)
 	// Update stuff according to state
 	switch(mCurrentState)
 	{
+#if defined(HPL2_VITA)
+	case eLuxPreMenuState_VitaOptimization:
+		UpdateVitaDataOptimizerOverlay();
+		break;
+#endif
 	case eLuxPreMenuState_Initial:
 		// Set initial fade value
 		mfAlphaFade = 0;
@@ -689,6 +1007,11 @@ void cLuxPreMenu::UpdateState()
 	// Set next state according to conditions and current state
 	switch(mCurrentState)
 	{
+#if defined(HPL2_VITA)
+	case eLuxPreMenuState_VitaOptimization:
+		// This state advances only through an explicit overlay action.
+		break;
+#endif
 	// Initial state, just change to next
 	case eLuxPreMenuState_Initial:
 		{
@@ -745,6 +1068,16 @@ void cLuxPreMenu::UpdateState()
 				// All Sections Shown
 				if(mlCurrentSectionIdx==(int)mvSections.size())
 				{
+					// Vita titles are commonly closed from LiveArea, which does not
+					// guarantee that the normal Exit path runs. Commit the selected
+					// gamma and first-start marker at the actual completion point so
+					// this one-time setup cannot return on every boot.
+					if(gpBase->mpConfigHandler->mbFirstStart &&
+						gpBase->SaveConfig() == false)
+					{
+						Warning("Could not persist completed first-start settings; "
+							"the setup may be shown again next boot.\n");
+					}
 					mCurrentState = eLuxPreMenuState_Final;
 					mpCurrentSection = NULL;
 				}

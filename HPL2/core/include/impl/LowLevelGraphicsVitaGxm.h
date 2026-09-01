@@ -86,6 +86,14 @@ namespace hpl {
 		iDepthStencilBuffer* CreateDepthStencilBuffer(
 			const cVector2l& avSize, int alDepthBits,
 			int alStencilBits) override;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		/** Narrow experiment factory: the ordinary engine API always remains in
+		 * main memory, while the forward scene may explicitly request CDRAM. */
+		iDepthStencilBuffer*
+			CreateDepthStencilBufferInMemoryDomainForDiagnostics(
+				const cVector2l& avSize, int alDepthBits, int alStencilBits,
+				eVitaGxmMemoryDomain aRequestedMemoryDomain);
+#endif
 		iOcclusionQuery* CreateOcclusionQuery() override;
 
 		void ClearFrameBuffer(tClearFrameBufferFlag aFlags) override;
@@ -95,6 +103,8 @@ namespace hpl {
 		void FlushRendering() override;
 		void WaitAndFinishRendering() override;
 		void SwapBuffers() override;
+		bool BeginResourceRetirementBatch() override;
+		void EndResourceRetirementBatch() override;
 		void CopyFrameBufferToTexure(iTexture* apTex,
 			const cVector2l& avPos, const cVector2l& avSize,
 			const cVector2l& avTexOffset = 0) override;
@@ -104,6 +114,70 @@ namespace hpl {
 		cBitmap* CopyFrameBufferToBitmap(
 			const cVector2l& avScreenPos = 0,
 			const cVector2l& avScreenSize = -1) override;
+		bool CopyPresentedFrameBufferToHalfRgb8(
+			unsigned char* apDestination, unsigned int alDestinationPitch);
+		unsigned int GetLastDynamicVertexWaitUsForPreview() const
+		{
+			return mGxmContext.GetLastDynamicVertexWaitUsForPreview();
+		}
+		unsigned int GetLastDisplayQueueWaitUsForPreview() const
+		{
+			return mGxmContext.GetLastDisplayQueueWaitUsForPreview();
+		}
+		unsigned int GetLastSceneCountForPreview() const
+		{
+			return mGxmContext.GetLastSceneCountForPreview();
+		}
+		unsigned int GetLastDisplaySceneCountForPreview() const
+		{
+			return mGxmContext.GetLastDisplaySceneCountForPreview();
+		}
+		unsigned int GetLastOffscreenSceneCountForPreview() const
+		{
+			return mGxmContext.GetLastOffscreenSceneCountForPreview();
+		}
+		unsigned int GetLastForwardDrawCountForPreview() const
+		{
+			return mlLastForwardDrawCount;
+		}
+		unsigned int GetLastForwardTriangleCountForPreview() const
+		{
+			return mlLastForwardTriangleCount;
+		}
+		unsigned int GetLastGuiDrawCountForPreview() const
+		{
+			return mlLastGuiDrawCount;
+		}
+		unsigned int GetLastGuiQuadCountForPreview() const
+		{
+			return mlLastGuiQuadCount;
+		}
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		void SetGuiRenderingEnabledForDiagnostics(bool abEnabled)
+		{
+			mbGuiRenderingEnabledForDiagnostics = abEnabled;
+		}
+		bool GetGuiRenderingEnabledForDiagnostics() const
+		{
+			return mbGuiRenderingEnabledForDiagnostics;
+		}
+		unsigned int GetLastSuppressedGuiDrawCountForDiagnostics() const
+		{
+			return mlLastSuppressedGuiDrawCount;
+		}
+		unsigned int GetLastSuppressedGuiQuadCountForDiagnostics() const
+		{
+			return mlLastSuppressedGuiQuadCount;
+		}
+#endif
+		unsigned int GetLiveTextureCountForPreview() const
+		{
+			return mGxmContext.GetLiveTextureCountForPreview();
+		}
+		unsigned int GetLiveMeshCountForPreview() const
+		{
+			return mGxmContext.GetLiveMeshCountForPreview();
+		}
 		void SetCurrentFrameBuffer(iFrameBuffer* apFrameBuffer,
 			const cVector2l& avPos = 0,
 			const cVector2l& avSize = -1) override;
@@ -266,10 +340,16 @@ namespace hpl {
 		void ReportUnsupported(const char* apOperation) const;
 		bool IsValidMatrixType(eMatrix aMtxType) const;
 		void InvalidateNativeForwardState();
+		void ResetFrameCounters();
+		void PublishFrameCounters();
 		void ResetCachedState();
 
 		cVitaGxmContext mGxmContext;
 		cVitaGxmForwardDrawStateCache mNativeForwardStateCache;
+		bool mbForwardMatrixUploadValid;
+		const class cGpuProgramVitaGxm* mpForwardMatrixProgram;
+		cMatrixf mLastForwardProjectionMatrix;
+		cMatrixf mLastForwardModelViewMatrix;
 #if defined(HPL2_VITA_RUNTIME_SHADER_COMPILER)
 		cVitaGxmShaderCompilerSession mShaderCompilerSession;
 #endif
@@ -333,12 +413,28 @@ namespace hpl {
 		std::vector<cVitaGxmClipRect> mvGuiProjectionBoundsStack;
 		std::vector<bool> mvGuiProjectionBoundsKnownStack;
 		iTexture* mvTextures[kMaxTextureUnits];
+		class cTextureVitaGxm* mvNativeTextures[kMaxTextureUnits];
 		unsigned int mlActiveTextureUnit;
 		int mvTextureEnv[kMaxTextureUnits][eTextureParam_LastEnum];
 		float mvTextureConstantColor[4];
 		bool mvBatchTextureUnitActive[kMaxTextureUnits];
 		std::vector<cVitaGxmGuiVertex> mvGuiBatchVertices;
 		std::vector<unsigned int> mvGuiBatchIndices;
+		unsigned int mlCurrentForwardDrawCount;
+		unsigned int mlCurrentForwardTriangleCount;
+		unsigned int mlCurrentGuiDrawCount;
+		unsigned int mlCurrentGuiQuadCount;
+		unsigned int mlLastForwardDrawCount;
+		unsigned int mlLastForwardTriangleCount;
+		unsigned int mlLastGuiDrawCount;
+		unsigned int mlLastGuiQuadCount;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		bool mbGuiRenderingEnabledForDiagnostics;
+		unsigned int mlCurrentSuppressedGuiDrawCount;
+		unsigned int mlCurrentSuppressedGuiQuadCount;
+		unsigned int mlLastSuppressedGuiDrawCount;
+		unsigned int mlLastSuppressedGuiQuadCount;
+#endif
 
 		mutable std::vector<tString> mvReportedUnsupportedOperations;
 		mutable unsigned int mlReportedFailureCount;

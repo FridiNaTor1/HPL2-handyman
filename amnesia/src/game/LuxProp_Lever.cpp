@@ -23,6 +23,9 @@
 #include "LuxPlayerState.h"
 #include "LuxMap.h"
 #include "LuxHintHandler.h"
+#if defined(HPL2_VITA)
+#include "LuxVitaPhysicsWakePolicy.h"
+#endif
 
 //////////////////////////////////////////////////////////////////////////
 // LOADER
@@ -386,6 +389,19 @@ void cLuxProp_Lever::UpdateAutoMove(float afAngle, float afTimeStep)
 	// Calculate the torque
 	cVector3f vRotateDir = mpHingeJoint->GetPinDir();
 	cVector3f vBodyVel = mpLeverBody->GetAngularVelocity();
+
+#if defined(HPL2_VITA)
+	// Do not wake a lever merely to write effectively-zero velocity and
+	// torque every logic tick. Moving and interacted levers retain the exact
+	// original controller path above this very tight settled threshold.
+	if(LuxVitaAngularControlIsSettled(
+		afAngle - fGoalAngle, fWantedSpeed, vBodyVel.SqrLength()))
+	{
+		mRotatePid.Reset();
+		return;
+	}
+#endif
+
 	cVector3f vHingeVel = vRotateDir * cMath::Vector3Dot(vRotateDir, vBodyVel);
 	cVector3f vWantedVel = vRotateDir * fWantedSpeed;
 

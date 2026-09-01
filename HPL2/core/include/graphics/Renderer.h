@@ -348,7 +348,8 @@ namespace hpl {
 		 */
 		void CheckForVisibleAndAddToList(iRenderableContainer *apContainer, tRenderableFlag alNeededFlags); 
 
-		void CheckNodesAndAddToListIterative(iRenderableContainerNode *apNode, tRenderableFlag alNeededFlags);
+		void CheckNodesAndAddToListIterative(iRenderableContainerNode *apNode,
+			tRenderableFlag alNeededFlags, bool abParentInside);
 
 
 		/**

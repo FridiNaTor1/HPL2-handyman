@@ -42,6 +42,23 @@ namespace hpl {
 
 		void Update(float afTimeStep);
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		/** Returns and clears high-level sound-update work accumulated since the
+		 * previous rendered-frame sample.  The max-sample phase values all belong
+		 * to the same cSound::Update call as alMaximumUpdateMicroseconds. */
+		void ConsumeVitaUpdateDiagnostics(unsigned int& alCalls,
+			unsigned long long& alSoundHandlerMicroseconds,
+			unsigned long long& alMusicHandlerMicroseconds,
+			unsigned long long& alLowLevelMicroseconds,
+			unsigned long long& alMaximumSoundHandlerMicroseconds,
+			unsigned long long& alMaximumMusicHandlerMicroseconds,
+			unsigned long long& alMaximumLowLevelMicroseconds,
+			unsigned long long& alMaximumUpdateMicroseconds,
+			unsigned long long& alMaximumUpdateSoundHandlerMicroseconds,
+			unsigned long long& alMaximumUpdateMusicHandlerMicroseconds,
+			unsigned long long& alMaximumUpdateLowLevelMicroseconds);
+#endif
+
 		iLowLevelSound* GetLowLevel(){ return mpLowLevelSound;}
 		cSoundHandler* GetSoundHandler(){ return mpSoundHandler; }
 		cMusicHandler* GetMusicHandler(){ return mpMusicHandler; }
@@ -51,6 +68,19 @@ namespace hpl {
 		cResources* mpResources;
 		cSoundHandler* mpSoundHandler;
 		cMusicHandler* mpMusicHandler;
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		unsigned int mlVitaUpdateCallsSinceRender;
+		unsigned long long mlVitaSoundHandlerMicrosecondsSinceRender;
+		unsigned long long mlVitaMusicHandlerMicrosecondsSinceRender;
+		unsigned long long mlVitaLowLevelMicrosecondsSinceRender;
+		unsigned long long mlVitaMaximumSoundHandlerMicrosecondsSinceRender;
+		unsigned long long mlVitaMaximumMusicHandlerMicrosecondsSinceRender;
+		unsigned long long mlVitaMaximumLowLevelMicrosecondsSinceRender;
+		unsigned long long mlVitaMaximumUpdateMicrosecondsSinceRender;
+		unsigned long long mlVitaMaximumUpdateSoundHandlerMicrosecondsSinceRender;
+		unsigned long long mlVitaMaximumUpdateMusicHandlerMicrosecondsSinceRender;
+		unsigned long long mlVitaMaximumUpdateLowLevelMicrosecondsSinceRender;
+#endif
 	};
 
 };

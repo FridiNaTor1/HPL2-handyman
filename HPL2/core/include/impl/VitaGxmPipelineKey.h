@@ -247,11 +247,44 @@ namespace hpl {
 	class cVitaGxmForwardDrawStateCache
 	{
 	public:
+		enum { kTrackedFragmentTextureUnits = 8 };
+
 		cVitaGxmForwardDrawStateCache()
-			: mbRasterStateValid(false), mbVertexProgramValid(false),
+			: mlRasterStateRevision(1), mlAppliedRasterStateRevision(0),
+			  mlFragmentStateRevision(1),
+			  mbRasterStateValid(false), mbVertexProgramValid(false),
 			  mbFragmentProgramValid(false), mpVertexProgram(NULL),
-			  mpFragmentProgram(NULL)
+			  mpFragmentProgram(NULL),
+			  mbResolvedFragmentProgramValid(false),
+			  mpResolvedFragmentProgramOwner(NULL),
+			  mlResolvedFragmentProgramOwnerGeneration(0),
+			  mlResolvedFragmentStateRevision(0),
+			  mpResolvedFragmentProgram(NULL)
 		{
+			InvalidateFragmentTextures();
+		}
+
+		/** Cheap per-draw probe which avoids constructing the complete raster key
+		 * while no engine-facing raster setter or native-state boundary intervened. */
+		bool CanReuseRasterStateWithoutKey() const
+		{
+			return mbRasterStateValid &&
+				mlAppliedRasterStateRevision == mlRasterStateRevision;
+		}
+
+		void MarkRasterStateChanged()
+		{
+			mlRasterStateRevision = NextRevision(mlRasterStateRevision);
+		}
+
+		void MarkFragmentStateChanged()
+		{
+			mlFragmentStateRevision = NextRevision(mlFragmentStateRevision);
+		}
+
+		uint64_t GetFragmentStateRevision() const
+		{
+			return mlFragmentStateRevision;
 		}
 
 		bool NeedsRasterStateApply(
@@ -265,11 +298,58 @@ namespace hpl {
 		{
 			mRasterState = aState;
 			mbRasterStateValid = true;
+			mlAppliedRasterStateRevision = mlRasterStateRevision;
 		}
 
 		void InvalidateRasterState()
 		{
 			mbRasterStateValid = false;
+			mlAppliedRasterStateRevision = 0;
+		}
+
+		/** Returns a patched fragment program only when both the owning native
+		 * program lifetime and every baked fragment-state input are unchanged. */
+		bool TryGetResolvedFragmentProgram(const void* apProgramOwner,
+			uint64_t alProgramOwnerGeneration, const void*& apProgram) const
+		{
+			apProgram = NULL;
+			if(apProgramOwner == NULL || alProgramOwnerGeneration == 0 ||
+				!mbResolvedFragmentProgramValid ||
+				mpResolvedFragmentProgramOwner != apProgramOwner ||
+				mlResolvedFragmentProgramOwnerGeneration !=
+					alProgramOwnerGeneration ||
+				mlResolvedFragmentStateRevision != mlFragmentStateRevision ||
+				mpResolvedFragmentProgram == NULL)
+				return false;
+			apProgram = mpResolvedFragmentProgram;
+			return true;
+		}
+
+		bool CommitResolvedFragmentProgram(const void* apProgramOwner,
+			uint64_t alProgramOwnerGeneration, const void* apProgram)
+		{
+			if(apProgramOwner == NULL || alProgramOwnerGeneration == 0 ||
+				apProgram == NULL)
+			{
+				InvalidateResolvedFragmentProgram();
+				return false;
+			}
+			mpResolvedFragmentProgramOwner = apProgramOwner;
+			mlResolvedFragmentProgramOwnerGeneration =
+				alProgramOwnerGeneration;
+			mlResolvedFragmentStateRevision = mlFragmentStateRevision;
+			mpResolvedFragmentProgram = apProgram;
+			mbResolvedFragmentProgramValid = true;
+			return true;
+		}
+
+		void InvalidateResolvedFragmentProgram()
+		{
+			mbResolvedFragmentProgramValid = false;
+			mpResolvedFragmentProgramOwner = NULL;
+			mlResolvedFragmentProgramOwnerGeneration = 0;
+			mlResolvedFragmentStateRevision = 0;
+			mpResolvedFragmentProgram = NULL;
 		}
 
 		bool NeedsVertexProgramBind(const void* apProgram) const
@@ -310,22 +390,70 @@ namespace hpl {
 			return true;
 		}
 
+		bool NeedsFragmentTextureBind(unsigned int alResourceIndex,
+			const void* apTexture) const
+		{
+			return apTexture == NULL ||
+				alResourceIndex >= kTrackedFragmentTextureUnits ||
+				!mvFragmentTextureValid[alResourceIndex] ||
+				mvpFragmentTextures[alResourceIndex] != apTexture;
+		}
+
+		bool CommitFragmentTexture(unsigned int alResourceIndex,
+			const void* apTexture)
+		{
+			if(apTexture == NULL ||
+				alResourceIndex >= kTrackedFragmentTextureUnits)
+				return false;
+			mvpFragmentTextures[alResourceIndex] = apTexture;
+			mvFragmentTextureValid[alResourceIndex] = true;
+			return true;
+		}
+
+		void InvalidateFragmentTextures()
+		{
+			for(unsigned int i = 0; i < kTrackedFragmentTextureUnits; ++i)
+			{
+				mvFragmentTextureValid[i] = false;
+				mvpFragmentTextures[i] = NULL;
+			}
+		}
+
 		void Invalidate()
 		{
-			mbRasterStateValid = false;
+			InvalidateRasterState();
 			mbVertexProgramValid = false;
 			mbFragmentProgramValid = false;
 			mpVertexProgram = NULL;
 			mpFragmentProgram = NULL;
+			InvalidateResolvedFragmentProgram();
+			InvalidateFragmentTextures();
 		}
 
 	private:
+		static uint64_t NextRevision(uint64_t alRevision)
+		{
+			++alRevision;
+			// Zero is reserved for invalid/uncommitted cache identities.
+			return alRevision == 0 ? 1 : alRevision;
+		}
+
+		uint64_t mlRasterStateRevision;
+		uint64_t mlAppliedRasterStateRevision;
+		uint64_t mlFragmentStateRevision;
 		bool mbRasterStateValid;
 		bool mbVertexProgramValid;
 		bool mbFragmentProgramValid;
 		cVitaGxmForwardRasterStateKey mRasterState;
 		const void* mpVertexProgram;
 		const void* mpFragmentProgram;
+		bool mbResolvedFragmentProgramValid;
+		const void* mpResolvedFragmentProgramOwner;
+		uint64_t mlResolvedFragmentProgramOwnerGeneration;
+		uint64_t mlResolvedFragmentStateRevision;
+		const void* mpResolvedFragmentProgram;
+		bool mvFragmentTextureValid[kTrackedFragmentTextureUnits];
+		const void* mvpFragmentTextures[kTrackedFragmentTextureUnits];
 	};
 }
 

@@ -11,6 +11,14 @@ file(GLOB serial_source RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
     ../serial_gen/SerialGenAlgo.cpp
 )
 list(REMOVE_ITEM all_sources ${serial_source})
+# The installation compactor intentionally uses Vita/POSIX filesystem APIs and
+# is not part of desktop or Android runtime builds. Its Linux/macOS regression
+# target adds the source explicitly below.
+if(NOT VITA)
+	list(REMOVE_ITEM all_sources
+		LuxVitaInstallCompactor.cpp
+		LuxVitaInstallCompactor.h)
+endif()
 
 if (APPLE)
     set(mac_assets
@@ -68,6 +76,20 @@ if((ANDROID AND HPL2_ANDROID_PREVIEW_PERF_OVERLAY) OR
         (VITA AND HPL2_VITA_DEBUG_DIAGNOSTICS))
     target_compile_definitions(Amnesia PRIVATE
         HPL2_ANDROID_PREVIEW_PERF_OVERLAY=1)
+endif()
+if(VITA AND HPL2_VITA_DEVLINK)
+	target_compile_definitions(Amnesia PRIVATE
+		HPL2_VITA_DEVLINK=1
+		HPL2_VITA_DEVLINK_HOST="${HPL2_VITA_DEVLINK_HOST}"
+		HPL2_VITA_DEVLINK_PORT=${HPL2_VITA_DEVLINK_PORT}
+		HPL2_VITA_DEVLINK_TOKEN="${HPL2_VITA_DEVLINK_TOKEN}")
+	# VitaSDK's std::thread stack is 32 KiB. Reject any single DevLink frame
+	# large enough to consume more than half of it, catching transfer buffers
+	# accidentally placed on the worker stack before they reach hardware.
+	set_source_files_properties(LuxVitaDevLink.cpp PROPERTIES
+		COMPILE_OPTIONS
+		"-Wframe-larger-than=16384;-Werror=frame-larger-than=16384")
+	target_link_libraries(Amnesia SceNet_stub)
 endif()
 if(WIN32)
     set_target_properties(Amnesia PROPERTIES WIN32_EXECUTABLE TRUE)
@@ -181,6 +203,12 @@ target_include_directories(LuxMainMenuMobilePolicyTest PRIVATE
 	${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME LuxMainMenuMobilePolicyTest COMMAND LuxMainMenuMobilePolicyTest)
 
+add_executable(LuxHintTextSizePolicyTest EXCLUDE_FROM_ALL
+	tests/LuxHintTextSizePolicyTest.cpp)
+target_include_directories(LuxHintTextSizePolicyTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME LuxHintTextSizePolicyTest COMMAND LuxHintTextSizePolicyTest)
+
 add_executable(LuxAndroidGraphicsPresetPolicyTest EXCLUDE_FROM_ALL
 	tests/LuxAndroidGraphicsPresetPolicyTest.cpp)
 target_include_directories(LuxAndroidGraphicsPresetPolicyTest PRIVATE
@@ -195,6 +223,20 @@ target_include_directories(LuxPerformanceOverlayPolicyTest PRIVATE
 add_test(NAME LuxPerformanceOverlayPolicyTest
 	COMMAND LuxPerformanceOverlayPolicyTest)
 
+add_executable(LuxVitaDevLinkMapPolicyTest EXCLUDE_FROM_ALL
+	tests/LuxVitaDevLinkMapPolicyTest.cpp)
+target_include_directories(LuxVitaDevLinkMapPolicyTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME LuxVitaDevLinkMapPolicyTest
+	COMMAND LuxVitaDevLinkMapPolicyTest)
+
+add_executable(LuxVitaDevLinkViewPolicyTest EXCLUDE_FROM_ALL
+	tests/LuxVitaDevLinkViewPolicyTest.cpp)
+target_include_directories(LuxVitaDevLinkViewPolicyTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME LuxVitaDevLinkViewPolicyTest
+	COMMAND LuxVitaDevLinkViewPolicyTest)
+
 add_executable(LuxSaveHeaderPolicyTest EXCLUDE_FROM_ALL
 	tests/LuxSaveHeaderPolicyTest.cpp)
 target_include_directories(LuxSaveHeaderPolicyTest PRIVATE
@@ -206,6 +248,8 @@ foreach(vita_policy_test IN ITEMS
 	LuxVitaCrosshairPolicyTest
 	LuxVitaGraphicsPolicyTest
 	LuxVitaLeanModeTest
+	LuxVitaMapWarmupPolicyTest
+	LuxVitaPhysicsWakePolicyTest
 	LuxVitaRearTouchLeanPolicyTest
 	LuxVitaUseRotatePolicyTest)
 	add_executable(${vita_policy_test} EXCLUDE_FROM_ALL
@@ -235,6 +279,34 @@ target_include_directories(LuxCustomStoryArchiveTest PRIVATE
 target_link_libraries(LuxCustomStoryArchiveTest PRIVATE z)
 add_test(NAME LuxCustomStoryArchiveTest COMMAND LuxCustomStoryArchiveTest)
 
+add_executable(LuxVitaDataOptimizationPolicyTest EXCLUDE_FROM_ALL
+	tests/LuxVitaDataOptimizationPolicyTest.cpp)
+target_include_directories(LuxVitaDataOptimizationPolicyTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}
+	${CMAKE_CURRENT_SOURCE_DIR}/../../../HPL2/core/include)
+target_compile_features(LuxVitaDataOptimizationPolicyTest PRIVATE cxx_std_11)
+add_test(NAME LuxVitaDataOptimizationPolicyTest
+	COMMAND LuxVitaDataOptimizationPolicyTest)
+
+add_executable(LuxVitaDataOptimizationUiPolicyTest EXCLUDE_FROM_ALL
+	tests/LuxVitaDataOptimizationUiPolicyTest.cpp)
+target_include_directories(LuxVitaDataOptimizationUiPolicyTest PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(LuxVitaDataOptimizationUiPolicyTest PRIVATE cxx_std_11)
+add_test(NAME LuxVitaDataOptimizationUiPolicyTest
+	COMMAND LuxVitaDataOptimizationUiPolicyTest)
+
+if(UNIX AND NOT VITA AND NOT ANDROID)
+	add_executable(LuxVitaInstallCompactorTest EXCLUDE_FROM_ALL
+		tests/LuxVitaInstallCompactorTest.cpp
+		LuxVitaInstallCompactor.cpp)
+	target_include_directories(LuxVitaInstallCompactorTest PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR})
+	target_compile_features(LuxVitaInstallCompactorTest PRIVATE cxx_std_11)
+	add_test(NAME LuxVitaInstallCompactorTest
+		COMMAND LuxVitaInstallCompactorTest)
+endif()
+
 if(VITA)
 	include("${VITASDK}/share/vita.cmake")
 	set_target_properties(Amnesia PROPERTIES
@@ -254,7 +326,15 @@ if(VITA)
 	# segment; without deterministic headroom, harmless code-size changes can
 	# leave less than one page and make SELF conversion fail at the boundary.
 	target_link_options(Amnesia PRIVATE
-		"-Wl,--defsym,__sce_headroom=0x10000")
+		"-Wl,--defsym,__sce_headroom=0x10000"
+		# VitaSDK libstdc++ uses weak pthread_cancel as its gthread-active
+		# proxy. A normal static pthread link does not pull that object in, so
+		# std::thread throws EPERM before pthread_create and std::mutex silently
+		# behaves as single-threaded. Force only the proxy symbol instead of
+		# whole-archiving libpthread.
+		"-Wl,--undefined=pthread_cancel")
+	target_link_options(AmnesiaDemo PRIVATE
+		"-Wl,--undefined=pthread_cancel")
 
 	# This package contains code and bubble metadata only. Retail game data and
 	# proprietary shader-compiler modules are never redistributed in the VPK.
@@ -267,7 +347,7 @@ if(VITA)
 		set(HPL2_VITA_VPK_NAME "Amnesia-Vita-Debug-Preview.vpk")
 		set(HPL2_VITA_SFO_NAME "Amnesia Vita Debug Preview")
 	elseif(HPL2_VITA_PACKAGE_FLAVOR STREQUAL "release")
-		set(HPL2_VITA_VPK_NAME "Amnesia-Vita-01.00.vpk")
+		set(HPL2_VITA_VPK_NAME "Amnesia-Vita-01.50.vpk")
 		set(HPL2_VITA_SFO_NAME "Amnesia: The Dark Descent")
 	else()
 		message(FATAL_ERROR
@@ -331,9 +411,9 @@ if(VITA)
 		list(FILTER HPL2_VITA_SHADER_CACHE_FILES EXCLUDE REGEX "^$")
 		list(LENGTH HPL2_VITA_SHADER_CACHE_FILES
 			HPL2_VITA_SHADER_CACHE_FILE_COUNT)
-		if(NOT HPL2_VITA_SHADER_CACHE_FILE_COUNT EQUAL 26)
+		if(NOT HPL2_VITA_SHADER_CACHE_FILE_COUNT EQUAL 38)
 			message(FATAL_ERROR
-				"Canonical Vita shader cache must contain exactly 26 entries")
+				"Canonical Vita shader cache must contain exactly 38 entries")
 		endif()
 		set(HPL2_VITA_SHADER_CACHE_INPUTS)
 		foreach(HPL2_VITA_SHADER_CACHE_FILE IN LISTS
@@ -374,7 +454,7 @@ if(VITA)
 		list(APPEND resources "${HPL2_VITA_SHADER_CACHE_VALIDATION_STAMP}")
 	endif()
 	vita_create_vpk(${HPL2_VITA_VPK_NAME} AMNE00001 eboot.bin
-		VERSION 01.00
+		VERSION 01.50
 		NAME "${HPL2_VITA_SFO_NAME}"
 		FILE platform/vita/sce_sys/icon0.png sce_sys/icon0.png
 		FILE platform/vita/SOURCE.txt SOURCE.txt

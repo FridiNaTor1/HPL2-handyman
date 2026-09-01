@@ -55,6 +55,9 @@ public:
 
 	bool BeforeIntersect(iPhysicsBody *apBody);
 	bool OnIntersect(iPhysicsBody *apBody,cPhysicsRayParams *apParams);
+	#if defined(HPL2_VITA)
+	bool AllowsClosestHitRayClipping() const {return true;}
+	#endif
 	
 	float mfClosestDist;
 	iPhysicsBody *mpClosestBody;
@@ -70,6 +73,9 @@ public:
 
 	bool BeforeIntersect(iPhysicsBody *apBody);
 	bool OnIntersect(iPhysicsBody *apBody,cPhysicsRayParams *apParams);
+	#if defined(HPL2_VITA)
+	bool AllowsClosestHitRayClipping() const {return true;}
+	#endif
 
 	float mfClosestDist;
 	cVector3f mvClosestNormal;

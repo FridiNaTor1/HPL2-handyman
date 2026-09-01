@@ -180,9 +180,9 @@ namespace
 	static const unsigned int kRenderTargetSize = 64;
 	static const unsigned int kSecondRenderTargetSize = 32;
 	static const unsigned int kCopyTextureSize = 32;
-	static const unsigned int kExpectedForwardVariantCount = 13;
-	static const unsigned int kExpectedForwardShaderCount = 26;
-	static const unsigned int kExpectedForwardSamplerBindingCount = 44;
+	static const unsigned int kExpectedForwardVariantCount = 19;
+	static const unsigned int kExpectedForwardShaderCount = 38;
+	static const unsigned int kExpectedForwardSamplerBindingCount = 56;
 #if HPL2_RUNTIME_CG_FORWARD_TEXTURE_PROOF
 	static const unsigned int kForwardTextureProofFrameCount =
 		HPL2_RUNTIME_CG_FORWARD_TEXTURE_PROOF_FRAME_COUNT;
@@ -555,16 +555,12 @@ namespace
 	bool ConfigureSolidProgram(hpl::iGpuProgram& aProgram)
 	{
 		if(!aProgram.SetSamplerToUnit("uDiffuseMap", 0) ||
-			!aProgram.SetSamplerToUnit("uNormalMap", 1) ||
-			!aProgram.SetSamplerToUnit("uSpecularMap", 2) ||
 			!aProgram.SetSamplerToUnit("uAuxMap", 3))
 			return false;
 
 		const hpl::cMatrixf identity = hpl::cMatrixf::Identity;
 		return SetMatrix(aProgram, "uUvMatrix", identity) &&
 			SetFloat(aProgram, "uHasDiffuse", 1.0f) &&
-			SetFloat(aProgram, "uHasNormal", 0.0f) &&
-			SetFloat(aProgram, "uHasSpecular", 0.0f) &&
 			SetFloat(aProgram, "uAuxMode", 0.0f) &&
 			SetFloat(aProgram, "uIlluminationAmount", 0.0f) &&
 			SetFloat(aProgram, "uCoverage", 1.0f) &&
@@ -575,23 +571,9 @@ namespace
 			SetVec4(aProgram, "uLightColor0", 0.95f, 0.75f, 0.45f, 0.0f) &&
 			SetVec4(aProgram, "uLightDirectionCone0",
 				0.0f, 0.0f, 1.0f, -2.0f) &&
-			SetVec4(aProgram, "uLightPositionRadius1",
-				0.0f, 0.0f, 0.0f, 1.0f) &&
-			SetVec4(aProgram, "uLightPositionRadius2",
-				0.0f, 0.0f, 0.0f, 1.0f) &&
-			SetVec4(aProgram, "uLightPositionRadius3",
-				0.0f, 0.0f, 0.0f, 1.0f) &&
-			SetVec4(aProgram, "uLightColor1", 0.0f, 0.0f, 0.0f, 0.0f) &&
-			SetVec4(aProgram, "uLightColor2", 0.0f, 0.0f, 0.0f, 0.0f) &&
-			SetVec4(aProgram, "uLightColor3", 0.0f, 0.0f, 0.0f, 0.0f) &&
 			SetVec4(aProgram, "uLightFalloffModes",
 				0.0f, 0.0f, 0.0f, 0.0f) &&
-			SetVec4(aProgram, "uLightDirectionCone1",
-				0.0f, 0.0f, 1.0f, -2.0f) &&
-			SetVec4(aProgram, "uLightDirectionCone2",
-				0.0f, 0.0f, 1.0f, -2.0f) &&
-			SetVec4(aProgram, "uLightDirectionCone3",
-				0.0f, 0.0f, 1.0f, -2.0f) &&
+			SetFloat(aProgram, "uActiveLightCount", 1.0f) &&
 			SetFloat(aProgram, "uFogEnabled", 0.0f) &&
 			SetVec2(aProgram, "uFogStartLength", 0.0f, 1.0f) &&
 			SetVec4(aProgram, "uFogColor", 0.0f, 0.0f, 0.0f, 0.0f) &&
@@ -962,10 +944,7 @@ namespace
 		}
 
 		if(!SetVec3(aProgram, "uBoxAmbient", 1.0f, 1.0f, 1.0f) ||
-			!SetVec4(aProgram, "uLightColor0", 0.0f, 0.0f, 0.0f, 0.0f) ||
-			!SetVec4(aProgram, "uLightColor1", 0.0f, 0.0f, 0.0f, 0.0f) ||
-			!SetVec4(aProgram, "uLightColor2", 0.0f, 0.0f, 0.0f, 0.0f) ||
-			!SetVec4(aProgram, "uLightColor3", 0.0f, 0.0f, 0.0f, 0.0f))
+			!SetVec4(aProgram, "uLightColor0", 0.0f, 0.0f, 0.0f, 0.0f))
 		{
 			return LogFailure("13-forward-texture-proof", "uniform override",
 				eHarnessResult_ProgramParameters);
@@ -989,13 +968,6 @@ namespace
 				eClearFrameBufferFlag_Depth);
 			for(unsigned int panel = 0; panel < 4 && !failed; ++panel)
 			{
-				const float sampleMaterialMaps = panel >= 2 ? 1.0f : 0.0f;
-				if(!SetFloat(aProgram, "uHasNormal", sampleMaterialMaps) ||
-					!SetFloat(aProgram, "uHasSpecular", sampleMaterialMaps))
-				{
-					failed = true;
-					break;
-				}
 				aGraphics.SetTexture(0, textures[panel].get());
 				for(unsigned int unit = 1; unit < 4; ++unit)
 				{

@@ -29,6 +29,7 @@
 
 #if defined(HPL2_VITA)
 #include <map>
+#include "resources/VitaMapCachePolicy.h"
 #endif
 
 namespace hpl {
@@ -41,6 +42,7 @@ namespace hpl {
 	class iPhysicsMaterial;
 	class cResourceVarsObject;
 	class iPhysicsBody;
+	class cBinaryBuffer;
 
 	//----------------------------------------
 
@@ -59,11 +61,28 @@ namespace hpl {
 	class cHplMapStaticUserData
 	{
 	public:
+		cHplMapStaticUserData()
+			: mvScale(1), mbCollides(false), mbCharCollider(false),
+			  mbCombine(false), mbVisible(true)
+#if defined(HPL2_VITA)
+			, mbVitaLightingBatchCellValid(false),
+			  mlVitaLightingBatchCellX(0), mlVitaLightingBatchCellY(0),
+			  mlVitaLightingBatchCellZ(0), mlVitaLightingBatchOrder(0)
+#endif
+		{}
+
 		cVector3f mvScale;
 		bool mbCollides;
 		bool mbCharCollider;
 		bool mbCombine;
 		bool mbVisible;
+#if defined(HPL2_VITA)
+		bool mbVitaLightingBatchCellValid;
+		int mlVitaLightingBatchCellX;
+		int mlVitaLightingBatchCellY;
+		int mlVitaLightingBatchCellZ;
+		unsigned int mlVitaLightingBatchOrder;
+#endif
 	};
 
 	typedef std::list<cHplMapStaticUserData*> tHplMapStaticUserDataList;
@@ -128,6 +147,16 @@ namespace hpl {
 	private:
 		void LoadCacheFile(const tWString& asFile);
 		void SaveCacheFile(const tWString& asFile);
+#if defined(HPL2_VITA)
+		bool LoadVitaCacheFile(const tWString& asFile);
+		void SaveVitaCacheFile(const tWString& asFile);
+		bool LoadVitaMeshBodyCacheChunk(cBinaryBuffer& aBuffer);
+		bool LoadVitaShapeBodyCacheChunk(cBinaryBuffer& aBuffer);
+		bool LoadVitaStaticMeshCacheChunk(cBinaryBuffer& aBuffer,
+			const tWString& asSourceFile);
+		void DiscardVitaCacheLoad();
+		bool PrepareVitaCacheSourceIdentity(const tWString& asFile);
+#endif
 
 		void LoadFileIndicies(cXmlElement* apXmlContents);
 			
@@ -154,7 +183,7 @@ namespace hpl {
 		void LoadEntities(cXmlElement* apXmlContents);
 		void CreateLoadedEntity(cXmlElement* apElement, tEFL_LightBillboardConnectionList *apLightBillboardList);
 		void CreateSubMeshShapeBodies(cSubMeshEntity *apSubEnt, const cMatrixf &a_mtxTransform, const cVector3f& avScale);
-		void CreateShapeBody(cHplMapShapeBody* apShapeBody);
+		iPhysicsBody* CreateShapeBody(cHplMapShapeBody* apShapeBody);
 
 		void LoadEntity(const tString& asName, int alID, bool abActive,const cVector3f& avPos, const cVector3f& avRot, const cVector3f& avScale, cXmlElement* apElement);
 		void LoadArea(const tString& asName, int alID, bool abActive,const cVector3f& avPos, const cVector3f& avRot,const cVector3f& avScale, cXmlElement* apElement);
@@ -184,6 +213,9 @@ namespace hpl {
 #if defined(HPL2_VITA)
 		std::map<cMeshEntity*, unsigned int> mmapVitaTemporaryMeshReferences;
 		std::map<cMeshEntity*, tMeshEntityListIt> mmapVitaTemporaryMeshEntries;
+		std::list<iPhysicsBody*> mlstVitaCacheCreatedBodies;
+		cVitaMapCacheSourceIdentity mVitaCurrentCacheSource;
+		unsigned int mlVitaLightingBatchOrder;
 #endif
 		
 		int mlStaticMeshBodiesCreated;

@@ -72,6 +72,9 @@ public:
 	bool GetShowPlayerInfo(){ return mbShowPlayerInfo;}
 	bool GetShowEntityInfo(){ return mbShowEntityInfo;}
 	bool GetScriptDebugOn(){ return mbScriptDebugOn;}
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEVLINK)
+	void SetVitaDevLinkScriptDebugOn(bool abX){ mbScriptDebugOn = abX; }
+#endif
 	bool GetDisableFlashBacks(){ return mbDisableFlashBacks;}
 	bool GetAllowQuickSave(){ return mbAllowQuickSave;}
 

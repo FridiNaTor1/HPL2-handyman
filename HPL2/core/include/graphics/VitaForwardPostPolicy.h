@@ -19,6 +19,11 @@ namespace hpl
 	/* Scene uses 0, insanity maps 1-3, and the sepia LUT uses 4. */
 	static const int kVitaForwardPostMaximumTextureUnit = 4;
 	static const int kVitaForwardPostMaximumScenesPerFrame = 8;
+	static const int kVitaForwardImageTrailHistoryScaleDivisor = 2;
+	static const int kVitaForwardRadialBlurSampleCount = 3;
+	static const float kVitaForwardRadialBlurCenterWeight = 5.0f / 11.0f;
+	static const float kVitaForwardRadialBlurSideWeight = 3.0f / 11.0f;
+	static const float kVitaForwardRadialBlurSideOffset = 2.0f / 3.0f;
 
 	/* Retail scripts author radial-blur sizes through 1.0. */
 	static const float kVitaForwardMaximumRadialBlurSize = 1.0f;
@@ -98,28 +103,34 @@ namespace hpl
 	}
 
 	/*
-	 * The initial display scene, scene color and final composite cost three.
+	 * Scene color and the final display composite cost two. The first useful
+	 * scene starts directly offscreen, so no empty native display scene is spent.
 	 * The dormant legacy bloom path would add downsample plus two blur scenes.
 	 * Image-trail accumulation adds
-	 * one persistent-history scene. A shadow refresh adds the shadow scene plus
+	 * one persistent-history scene. Visible gameplay effects add one bounded
+	 * internal-resolution resolve before the cheap display upscale. A shadow
+	 * refresh adds the shadow scene plus
 	 * the scene-color restore. When both are requested, the scheduler refreshes
 	 * the shadow and presents the previous trail history without accumulating on
 	 * that one frame, keeping the hard total at 8 without freezing shadows for the
 	 * whole effect interval.
 	 */
 	inline int VitaForwardPostRequiredSceneCount(bool abShadowRefresh,
-		bool abImageTrail = false, bool abNativeBloom = false)
+		bool abImageTrail = false, bool abNativeBloom = false,
+		bool abInternalEffectsResolve = false)
 	{
-		return 3 + (abNativeBloom ? 3 : 0) +
+		return 2 + (abNativeBloom ? 3 : 0) +
 			(abShadowRefresh ? 2 : 0) +
-			(abImageTrail && !abShadowRefresh ? 1 : 0);
+			(abImageTrail && !abShadowRefresh ? 1 : 0) +
+			(abInternalEffectsResolve ? 1 : 0);
 	}
 
 	inline bool VitaForwardPostSceneBudgetFits(bool abShadowRefresh,
-		bool abImageTrail = false, bool abNativeBloom = false)
+		bool abImageTrail = false, bool abNativeBloom = false,
+		bool abInternalEffectsResolve = false)
 	{
 		return VitaForwardPostRequiredSceneCount(abShadowRefresh,
-			abImageTrail, abNativeBloom) <=
+			abImageTrail, abNativeBloom, abInternalEffectsResolve) <=
 			kVitaForwardPostMaximumScenesPerFrame;
 	}
 
@@ -127,6 +138,22 @@ namespace hpl
 		bool abShadowRefresh)
 	{
 		return !abShadowRefresh;
+	}
+
+	inline int VitaForwardImageTrailHistoryDimension(int alSceneDimension)
+	{
+		if(alSceneDimension <= 0) return 0;
+		return (alSceneDimension +
+			kVitaForwardImageTrailHistoryScaleDivisor - 1) /
+			kVitaForwardImageTrailHistoryScaleDivisor;
+	}
+
+	inline int VitaForwardInternalEffectsResolveDimension(
+		int alSceneDimension)
+	{
+		// Effects operate on the already-resolved 3D scene. Keeping the same
+		// extent avoids another quality reduction before the display upscale.
+		return alSceneDimension > 0 ? alSceneDimension : 0;
 	}
 
 	inline bool VitaForwardShadowRefreshWinsTrailFrame(
@@ -151,19 +178,21 @@ namespace hpl
 
 	inline int VitaForwardPostAndPresentedCaptureSceneCount(
 		bool abShadowRefresh, bool abImageTrail = false,
-		bool abNativeBloom = false)
+		bool abNativeBloom = false,
+		bool abInternalEffectsResolve = false)
 	{
 		return VitaForwardPostRequiredSceneCount(abShadowRefresh,
-			abImageTrail, abNativeBloom) +
+			abImageTrail, abNativeBloom, abInternalEffectsResolve) +
 			VitaForwardPresentedCaptureSceneCount();
 	}
 
 	inline bool VitaForwardPostAndPresentedCaptureBudgetFits(
 		bool abShadowRefresh, bool abImageTrail = false,
-		bool abNativeBloom = false)
+		bool abNativeBloom = false,
+		bool abInternalEffectsResolve = false)
 	{
 		return VitaForwardPostAndPresentedCaptureSceneCount(abShadowRefresh,
-			abImageTrail, abNativeBloom) <=
+			abImageTrail, abNativeBloom, abInternalEffectsResolve) <=
 			kVitaForwardPostMaximumScenesPerFrame;
 	}
 
@@ -182,6 +211,25 @@ namespace hpl
 	inline float VitaForwardCompositeInverseGamma(float afGamma)
 	{
 		return 1.0f / VitaForwardSafeGamma(afGamma);
+	}
+
+	inline float VitaForwardInternalEffectsInverseGamma()
+	{
+		// The following cheap display composite owns the sole gamma transfer.
+		return 1.0f;
+	}
+
+	inline float VitaForwardCompositeAbInverseGamma(float afGamma,
+		bool abGammaEnabled)
+	{
+		return abGammaEnabled ? VitaForwardCompositeInverseGamma(afGamma) :
+			1.0f;
+	}
+
+	inline int VitaForwardCompositeProbeAdditionalSceneCount(bool abEnabled)
+	{
+		// One display-scene synchronization before the composite and one after it.
+		return abEnabled ? 2 : 0;
 	}
 
 	/*

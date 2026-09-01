@@ -10,6 +10,13 @@
 
 namespace hpl {
 
+	enum eVulkanDynamicRenderingPath
+	{
+		eVulkanDynamicRenderingPath_Unavailable = 0,
+		eVulkanDynamicRenderingPath_Core13,
+		eVulkanDynamicRenderingPath_KhrExtension
+	};
+
 	/**
 	 * Select core Vulkan device features used by HPL2. Independent blending and
 	 * shader clip distances are renderer requirements. BC compression, precise
@@ -17,6 +24,18 @@ namespace hpl {
 	 */
 	bool SelectVulkanDeviceFeatures(const VkPhysicalDeviceFeatures& aAvailable,
 		VkPhysicalDeviceFeatures& aEnabled);
+
+	/**
+	 * Select the legal dynamic-rendering entry-point family for an instance and
+	 * physical device. Vulkan 1.3 exposes the commands in core. Vulkan 1.1 and
+	 * 1.2 devices may expose the identical API through VK_KHR_dynamic_rendering.
+	 * Vulkan 1.1 also needs that extension's depth/stencil-resolve and
+	 * render-pass-2 dependencies; Vulkan 1.2 promotes both dependencies to core.
+	 */
+	eVulkanDynamicRenderingPath SelectVulkanDynamicRenderingPath(
+		unsigned int alInstanceApiVersion, unsigned int alDeviceApiVersion,
+		bool abHasKhrExtension, bool abHasDepthStencilResolveExtension,
+		bool abHasCreateRenderPass2Extension, bool abDynamicRenderingFeature);
 
 	/**
 	 * Decide whether a usable presentation result requires a swapchain rebuild.

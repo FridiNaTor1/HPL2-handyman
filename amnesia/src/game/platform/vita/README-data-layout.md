@@ -8,7 +8,7 @@ separate directory on the memory card.
 
 - App name: `Amnesia: The Dark Descent`
 - Title ID: `AMNE00001`
-- Package version: `01.00`
+- Package version: `01.50`
 - LiveArea icon source: `sce_sys/icon0.png` (128x128, opaque PNG)
 
 The VPK contains the engine, metadata, license/source notices, and its complete
@@ -16,7 +16,7 @@ validated shader catalog. Retail game data never belongs in the VPK.
 
 ## Shader catalog
 
-Release contains a complete validated 13-program, 26-stage shader catalog. An
+Release contains a complete validated 38-stage shader catalog. An
 optional cache under `ux0:data/Amnesia/gxm-shader-cache-v1` may override a
 matching bundled entry. Invalid or absent overrides use the packaged copy; if
 neither validates, startup reports a package-integrity error. No external
@@ -28,6 +28,10 @@ All paths use Vita device-path spelling: there is no slash after `ux0:`.
 
 ```text
 ux0:data/Amnesia/
+├── cache/                         # Vita data caches and compaction journal
+│   ├── textures-v1/             # selected authored DDS mip cache
+│   ├── maps-v1/                 # static physics and GXM map cache
+│   └── compaction-v1.journal    # synchronized removal audit trail
 ├── gxm-shader-cache-v1/          # optional validated writable override/cache
 ├── game/
 │   ├── resources.cfg
@@ -60,7 +64,7 @@ available as an optional preflight check.
 ## Copying retail data
 
 No staging or conversion step is required. Install
-`Amnesia-Vita-01.00.vpk`, create `ux0:data/Amnesia/game`, and use VitaShell USB
+`Amnesia-Vita-01.50.vpk`, create `ux0:data/Amnesia/game`, and use VitaShell USB
 or FTP to transfer either:
 
 - the contents of the Steam `Amnesia The Dark Descent` directory directly into
@@ -70,7 +74,97 @@ or FTP to transfer either:
 On first launch the selected path is validated, normalized for the engine, and
 written to the log; retail files are not rewritten. Exactly one candidate must
 contain representative complete retail files. This permits a straight Steam
-folder transfer without making a second multi-gigabyte copy on the Vita.
+folder transfer without making a second multi-gigabyte retail copy on the Vita.
+
+## Derived loading caches
+
+The first launch offers an optional **Optimize game data** pass for supported
+retail textures. It is non-destructive, checks available storage, reports its
+progress, and can be cancelled and resumed. **Play now** defers it; the same
+action remains available in Graphics Options.
+
+Steam DDS files are already BC/DXT block-compressed. The optimizer does not
+transcode or recompress them: for compatible retained, non-animated 2D textures
+referenced by material files, it stores only the authored mip selected by the
+Vita texture policy. The cache entry is matched to the source's canonical path,
+byte size, and modification time, and its payload is validated by hash. The
+normal Vita loading path can also read a selected mip directly from any
+supported original DDS without reading discarded levels, including supported
+textures outside the eager set. Disabled normal, specular, and height material
+inputs are skipped before path resolution, while the channels used by the Vita
+renderer remain available. Cubemap inputs are retained when the compiled
+reflection path uses them.
+
+If a source is deliberately replaced while preserving both its byte size and
+modification time, delete `textures-v1/` while the game is closed. Avoiding a
+full source-content read on every cache hit is what keeps the normal hit path
+fast.
+
+Prebuilt retail texture entries are stored in:
+
+```text
+ux0:data/Amnesia/cache/textures-v1/
+```
+
+Custom Stories are deliberately excluded from the first-run scan. A compatible
+story texture is cached on its first use instead, whether the story came with
+the retail data or was installed under `local_resources`; the story's original
+file is never removed.
+
+After a campaign or Custom Story map is loaded from source, the game may write
+a versioned cache of its prepared static physics and GXM mesh data to:
+
+```text
+ux0:data/Amnesia/cache/maps-v1/
+```
+
+On a later matching load, this avoids rebuilding that data. Cache identities
+include the canonical source path, size, modification time, full map-content
+hash, relevant load flags, and the canonical path, size, modification time, and
+full-content fingerprint of every referenced static-object file. Malformed,
+stale, changed, or incompatible entries are rejected and rebuilt from the
+source map.
+
+The game attempts a map-cache write only with at least 256 MiB free on `ux0:`:
+a 128 MiB safety reserve plus the bounded 128 MiB maximum cache file. If that
+gate fails, the map remains loaded from source and only the cache write is
+skipped.
+
+The `textures-v1/` and `maps-v1/` directories are derived. They may be deleted
+while the game is closed and will be rebuilt when needed. Deleting them does
+not remove saves, settings, retail assets, or Custom Stories. Improvements
+depend on the map and memory-card storage and are not guaranteed until there
+is wider physical-hardware testing.
+
+## Optional installation compaction
+
+Graphics Options exposes **Compact installation** as an explicit, destructive
+space-recovery action. It is not part of first-run optimization. Its reviewed
+allowlist contains only:
+
+- files ending in `.exe`, `.dll`, `.pdb`, `.bat`, `.cmd`, `.dylib`, `.so`, or
+  `.so.1`;
+- the exact top-level file `super_secret.rar`;
+- non-DDS regular files under the top-level `redist/`, `directx/`, or
+  `_commonredist/` directories; and
+- retail `.map_cache` and `.map_cache_fastload` files, which target the
+  incompatible PC Newton physics version.
+
+The compactor excludes Custom Story paths, and DDS textures are not removable
+by this policy. Its cancellable review runs in the background. The UI pages
+through every exact absolute target path on-device, reports the exact number of
+files and their total byte size, requires two separate confirmations, and
+rechecks the reviewed plan before beginning. Only printable-ASCII paths are
+eligible; any filename the Vita UI cannot render exactly is kept. Each removal
+is recorded and synchronized in:
+
+```text
+ux0:data/Amnesia/cache/compaction-v1.journal
+```
+
+Cancelling stops later removals but does not undo files already removed. Recopy
+the affected files from the legal Steam installation to restore them. Keep a
+recoverable Steam copy and do not use compaction as a substitute for a backup.
 
 ## Optional desktop validation
 
@@ -100,10 +194,14 @@ runtime buffer are rejected rather than copied.
 
 The Vita uses one hardware-tuned policy, reapplied at every launch so copied
 desktop settings cannot enable incompatible paths. The Graphics tab exposes
-only Gamma. The 3D scene renders at 360x204, while menus, text, touch
-coordinates, and final output remain 960x544. The policy uses one direct light,
-reduced-size textures, the diffuse/emissive material path, V-sync, and a 60 FPS
-ceiling. These are port defaults rather than player presets.
+only Gamma; Game Options offers Small, Medium, and Large hint text, with Medium
+as the Vita default. The hardware-tested production 3D scene renders at
+480x272, while menus, text, touch coordinates, and final output remain
+960x544. At startup, the port requests the highest stock clock set:
+444 MHz ARM CPU, 222 MHz bus, 222 MHz GPU, and 166 MHz GPU XBAR. The policy
+uses one direct light, reduced-size textures, the diffuse/emissive material
+path, V-sync, and a 30 FPS ceiling. These are port defaults rather than player
+presets.
 
 Renderer features, automated coverage, and remaining physical-hardware
 validation are summarized in
@@ -129,6 +227,8 @@ The front touchscreen works in menus and inventory. During play, the only
 front-touch HUD target is the Journal notification at the upper left. The rear
 touchpad leans left or right by default; Input Options can switch leaning to
 motion tilt. Rear touch never generates a menu click.
+
+Creating a profile opens the native Vita system keyboard (IME) for its name.
 
 ### PS TV controls
 

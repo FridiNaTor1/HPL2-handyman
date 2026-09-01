@@ -64,11 +64,13 @@ namespace hpl {
 
 	bool cLogicTimer::WantUpdate()
 	{
-		++mlUpdateCount;
-		if(mlUpdateCount > mlMaxUpdates) return false;
-
 		if(mlLocalTime< (double)cPlatform::GetApplicationTime())
 		{
+			// Count updates that are actually due, rather than every probe of the
+			// timer. Otherwise completing exactly mlMaxUpdates ticks resets the
+			// accumulator in EndUpdateLoop even when no additional tick was due.
+			++mlUpdateCount;
+			if(mlUpdateCount > mlMaxUpdates) return false;
 			Update();
 			return true;
 		}
@@ -105,7 +107,11 @@ namespace hpl {
 
 	int cLogicTimer::GetUpdatesPerSec()
 	{
-		return (int)(1000.0 / ((double)mlLocalTimeAdd));
+		// mlLocalTimeAdd is a reciprocal and can reconstruct 59.999... for a
+		// configured 60 Hz timer. Report the nearest configured cadence instead
+		// of truncating diagnostics and overlays to 59.
+		return static_cast<int>(1000.0 / static_cast<double>(mlLocalTimeAdd) +
+			0.5);
 	}
 	
 	//-----------------------------------------------------------------------

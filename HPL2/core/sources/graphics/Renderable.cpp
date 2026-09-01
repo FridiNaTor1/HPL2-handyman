@@ -25,6 +25,29 @@
 
 namespace hpl {
 
+#if defined(HPL2_VITA)
+	namespace
+	{
+		volatile unsigned int glVitaRenderableLifetimeId = 0;
+
+		unsigned int NextVitaRenderableLifetimeId()
+		{
+			// Renderables are normally main-thread-owned, but resource staging may
+			// evolve independently. Keep construction identity safe across cores at
+			// effectively no cost compared with constructing the scene object.
+			unsigned int lId = __sync_add_and_fetch(
+				&glVitaRenderableLifetimeId, 1u);
+			if(lId == 0)
+			{
+				// Zero is reserved for non-Vita/static-policy test identities. A full
+				// wrap cannot collide with a cache entry retained for only 120 frames.
+				lId = __sync_add_and_fetch(&glVitaRenderableLifetimeId, 1u);
+			}
+			return lId;
+		}
+	}
+#endif
+
 	//////////////////////////////////////////////////////////////////////////
 	// CONSTRUCTORS
 	//////////////////////////////////////////////////////////////////////////
@@ -33,6 +56,10 @@ namespace hpl {
 	
 	iRenderable::iRenderable(const tString &asName) : iEntity3D(asName)
 	{
+#if defined(HPL2_VITA)
+		mlVitaRendererLifetimeId = NextVitaRenderableLifetimeId();
+#endif
+
 		mlLastMatrixCount = -1;
 
 		mbStatic = false;

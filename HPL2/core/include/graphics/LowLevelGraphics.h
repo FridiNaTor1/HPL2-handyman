@@ -143,6 +143,12 @@ namespace hpl {
 		virtual void WaitAndFinishRendering()=0;
 		virtual void SwapBuffers()=0;
 
+		/** Begin/end an optional scope that retires many immutable GPU resources.
+		 * Backends may establish one idle point for the complete scope. Returning
+		 * false leaves ordinary per-resource destruction semantics unchanged. */
+		virtual bool BeginResourceRetirementBatch() { return false; }
+		virtual void EndResourceRetirementBatch() {}
+
 		/**
 		* Copies the current frame buffer to a texture.
 		* \param apTex The texture the context is copied to.
@@ -320,6 +326,37 @@ namespace hpl {
 	
 	protected:
 		static bool mbForceShaderModel3And4Off;
+	};
+
+	/** RAII owner for the optional retirement batching contract above. */
+	class cLowLevelGraphicsResourceRetirementScope
+	{
+	public:
+		explicit cLowLevelGraphicsResourceRetirementScope(
+			iLowLevelGraphics* apLowLevelGraphics)
+			: mpLowLevelGraphics(apLowLevelGraphics), mbActive(false)
+		{
+			if(mpLowLevelGraphics != NULL)
+				mbActive =
+					mpLowLevelGraphics->BeginResourceRetirementBatch();
+		}
+
+		~cLowLevelGraphicsResourceRetirementScope()
+		{
+			if(mbActive)
+				mpLowLevelGraphics->EndResourceRetirementBatch();
+		}
+
+		bool IsActive() const { return mbActive; }
+
+	private:
+		iLowLevelGraphics* mpLowLevelGraphics;
+		bool mbActive;
+
+		cLowLevelGraphicsResourceRetirementScope(
+			const cLowLevelGraphicsResourceRetirementScope&);
+		cLowLevelGraphicsResourceRetirementScope& operator=(
+			const cLowLevelGraphicsResourceRetirementScope&);
 	};
 };
 #endif // HPL_LOWLEVELGRAPHICS_H

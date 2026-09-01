@@ -96,6 +96,13 @@ namespace hpl
 		{
 			return mpVertexProgram;
 		}
+		/** Monotonic identity for this instance's current linked native objects.
+		 * It changes across relinks and teardown attempts so low-level pointer
+		 * caches cannot mistake allocator address reuse for the same program. */
+		uint64_t GetNativeGeneration() const
+		{
+			return mlNativeGeneration;
+		}
 		const SceGxmProgram *GetRawVertexProgram() const
 		{
 			return mpVertexRaw;
@@ -121,6 +128,15 @@ namespace hpl
 		 * shader's 3x3 normal matrix are accepted by reflected shape. */
 		bool SetBuiltInMatrix(const tString& asName,
 			const cMatrixf& aMatrix);
+		/** Writes the reflected compatibility matrices without repeating string
+		 * and contract lookups for every submitted mesh. The normal matrix may be
+		 * omitted only when this linked program does not declare one. */
+		bool SetBuiltInMatrices(const cMatrixf& aModelViewProjection,
+			const cMatrixf& aModelView, const cMatrixf* apNormalMatrix);
+		bool UsesBuiltInNormalMatrix() const
+		{
+			return mlBuiltInNormalMatrixUniform >= 0;
+		}
 
 		/* Explicitly releases patched programs before attached shader storage is
 		 * destroyed. It is retryable if the patcher reports a transient failure. */
@@ -186,7 +202,11 @@ namespace hpl
 		bool mbFragmentRegistered;
 		SceGxmVertexProgram *mpVertexProgram;
 		bool mbLinked;
+		uint64_t mlNativeGeneration;
 		eVitaGxmForwardProgram mForwardProgram;
+		int mlBuiltInModelViewProjectionUniform;
+		int mlBuiltInModelViewUniform;
+		int mlBuiltInNormalMatrixUniform;
 
 		std::vector<cUniformSlot> mvUniforms;
 		std::vector<cParameterSlot> mvParameters;

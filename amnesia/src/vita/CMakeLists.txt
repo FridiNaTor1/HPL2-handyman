@@ -7,6 +7,37 @@ endif()
 
 option(HPL2_VITA_DEBUG_DIAGNOSTICS
     "Enable Vita renderer/compiler diagnostics and the performance overlay" OFF)
+option(HPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT
+    "Allocate only the forward scene color/depth targets in dedicated CDRAM" OFF)
+if(HPL2_VITA_FORWARD_SCENE_CDRAM_EXPERIMENT AND
+   NOT HPL2_VITA_DEBUG_DIAGNOSTICS)
+    message(FATAL_ERROR
+        "The forward-scene CDRAM experiment is restricted to diagnostics builds")
+endif()
+option(HPL2_VITA_DEVLINK
+    "Enable the authenticated, outbound Vita hardware development link" OFF)
+set(HPL2_VITA_DEVLINK_HOST "" CACHE STRING
+    "IPv4 address of the diagnostics PC (devlink builds only)")
+set(HPL2_VITA_DEVLINK_PORT "27312" CACHE STRING
+    "TCP port of the diagnostics PC (devlink builds only)")
+set(HPL2_VITA_DEVLINK_TOKEN "" CACHE STRING
+    "Per-build authentication token (devlink builds only)")
+if(HPL2_VITA_DEVLINK)
+    if(NOT HPL2_VITA_DEBUG_DIAGNOSTICS)
+        message(FATAL_ERROR
+            "HPL2_VITA_DEVLINK is restricted to diagnostics builds")
+    endif()
+    string(LENGTH "${HPL2_VITA_DEVLINK_TOKEN}"
+        HPL2_VITA_DEVLINK_TOKEN_LENGTH)
+    if(NOT HPL2_VITA_DEVLINK_HOST MATCHES
+            "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$" OR
+       NOT HPL2_VITA_DEVLINK_PORT MATCHES "^[0-9]+$" OR
+       HPL2_VITA_DEVLINK_TOKEN_LENGTH LESS 32 OR
+       NOT HPL2_VITA_DEVLINK_TOKEN MATCHES "^[0-9a-fA-F]+$")
+        message(FATAL_ERROR
+            "Devlink requires an IPv4 host, numeric port, and at least 32 hex token characters")
+    endif()
+endif()
 set(HPL2_VITA_PACKAGE_FLAVOR "release" CACHE STRING
     "Vita package identity: release or preview")
 set_property(CACHE HPL2_VITA_PACKAGE_FLAVOR PROPERTY STRINGS release preview)

@@ -49,6 +49,11 @@ namespace hpl {
 
 		mpCallback = hplNew( cPhysicsBodyNewtonCallback, () );
 
+#if defined(HPL2_VITA)
+		mbVitaDeferredTransform = false;
+		mbVitaNewtonWorkPending = false;
+#endif
+
 		AddCallback(mpCallback);
 
 		// Setup the callbacks and set this body as user data
@@ -108,6 +113,9 @@ namespace hpl {
 		cPhysicsBodyNewton *pRigidBody = static_cast<cPhysicsBodyNewton*>(apEntity);
 		const cMatrixf mtxTransposed = apEntity->GetLocalMatrix().GetTranspose();
 		NewtonBodySetMatrix(pRigidBody->mpNewtonBody, &mtxTransposed.m[0][0]);
+#if defined(HPL2_VITA)
+		pRigidBody->Enable();
+#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -134,6 +142,9 @@ namespace hpl {
 	void cPhysicsBodyNewton::SetLinearVelocity(const cVector3f &avVel)
 	{
 		NewtonBodySetVelocity(mpNewtonBody, avVel.v);
+#if defined(HPL2_VITA)
+		Enable();
+#endif
 	}
 	cVector3f cPhysicsBodyNewton::GetLinearVelocity() const
 	{
@@ -147,6 +158,9 @@ namespace hpl {
 	void cPhysicsBodyNewton::SetAngularVelocity(const cVector3f &avVel)
 	{
 		NewtonBodySetOmega(mpNewtonBody, avVel.v);
+#if defined(HPL2_VITA)
+		Enable();
+#endif
 	}
 	cVector3f cPhysicsBodyNewton::GetAngularVelocity() const
 	{
@@ -252,6 +266,9 @@ namespace hpl {
 
 		NewtonBodySetMassMatrix(mpNewtonBody, afMass, vInertia.x, vInertia.y, vInertia.z);
 		mfMass = afMass;
+#if defined(HPL2_VITA)
+		Enable();
+#endif
 	}
 	float cPhysicsBodyNewton::GetMass() const
 	{
@@ -261,6 +278,9 @@ namespace hpl {
 	void  cPhysicsBodyNewton::SetMassCentre(const cVector3f& avCentre)
 	{
 		NewtonBodySetCentreOfMass(mpNewtonBody,avCentre.v);
+#if defined(HPL2_VITA)
+		Enable();
+#endif
 	}
 
 	cVector3f cPhysicsBodyNewton::GetMassCentre() const
@@ -325,10 +345,16 @@ namespace hpl {
 		{
 			NewtonBodyAddImpulse(mpNewtonBody, avImpulse.v, GetWorldPosition().v);
 		}
+#if defined(HPL2_VITA)
+		Enable();
+#endif
 	}
 	void cPhysicsBodyNewton::AddImpulseAtPosition(const cVector3f &avImpulse, const cVector3f &avPos)
 	{
 		NewtonBodyAddImpulse(mpNewtonBody, avImpulse.v, avPos.v);
+#if defined(HPL2_VITA)
+		Enable();
+#endif
 	}
 	
 	//-----------------------------------------------------------------------
@@ -336,6 +362,11 @@ namespace hpl {
 	void cPhysicsBodyNewton::Enable()
 	{
 		NewtonBodySetFreezeState(mpNewtonBody, 0);
+#if defined(HPL2_VITA)
+		// NewtonBodySetFreezeState does not synchronously clear Newton's internal
+		// sleeping bit. Preserve the wake request until a real solve consumes it.
+		mbVitaNewtonWorkPending = true;
+#endif
 	}
 	bool cPhysicsBodyNewton::GetEnabled() const
 	{
@@ -409,7 +440,10 @@ namespace hpl {
 
 	void cPhysicsBodyNewton::SetGravity(bool abEnabled)
 	{
-		mbGravity = abEnabled;	
+		mbGravity = abEnabled;
+#if defined(HPL2_VITA)
+		Enable();
+#endif
 	}
 	bool cPhysicsBodyNewton::GetGravity() const
 	{
@@ -434,6 +468,25 @@ namespace hpl {
 		mvTotalTorque = cVector3f(0,0,0);
 	}
 
+#if defined(HPL2_VITA)
+	//-----------------------------------------------------------------------
+
+	void cPhysicsBodyNewton::FlushVitaDeferredTransform()
+	{
+		if(mbVitaDeferredTransform==false) return;
+
+		mbVitaDeferredTransform = false;
+		// SetTransformUpdated propagates through children and may invoke client
+		// callbacks which update other, linked physics bodies. Use the original
+		// global suppression semantics so none of those callbacks recursively
+		// writes a scene-derived transform back into Newton.
+		const bool bUseCallback = mbUseCallback;
+		mbUseCallback = false;
+		SetTransformUpdated(true);
+		mbUseCallback = bUseCallback;
+	}
+#endif
+
 	//-----------------------------------------------------------------------
 
 
@@ -450,22 +503,29 @@ namespace hpl {
 
 		pRigidBody->m_mtxLocalTransform.FromTranspose(apMatrix);
 
+#if defined(HPL2_VITA)
+		// SetTransformUpdated walks HPL scene lists and invokes client callbacks;
+		// those structures are main-thread-owned. Newton has already synchronized
+		// all workers when cPhysicsWorldNewton::Simulate flushes this flag.
+		pRigidBody->mbVitaDeferredTransform = true;
+#else
 		mbUseCallback = false;
 		pRigidBody->SetTransformUpdated(true);
 		mbUseCallback = true;
+#endif
 	}
 
 	//-----------------------------------------------------------------------
 	
 	//callback for buoyancy
-	static cPlanef gSurfacePlane;
 	static int BuoyancyPlaneCallback (const int alCollisionID, void *apContext, 
 									const float* afGlobalSpaceMatrix, float* afGlobalSpacePlane)
 	{
-		afGlobalSpacePlane[0] = gSurfacePlane.a;
-		afGlobalSpacePlane[1] = gSurfacePlane.b;
-		afGlobalSpacePlane[2] = gSurfacePlane.c;
-		afGlobalSpacePlane[3] = gSurfacePlane.d;
+		const cPlanef* pSurfacePlane = static_cast<const cPlanef*>(apContext);
+		afGlobalSpacePlane[0] = pSurfacePlane->a;
+		afGlobalSpacePlane[1] = pSurfacePlane->b;
+		afGlobalSpacePlane[2] = pSurfacePlane->c;
+		afGlobalSpacePlane[3] = pSurfacePlane->d;
 		return 1;   
 	} 
 
@@ -486,10 +546,12 @@ namespace hpl {
 		if(pRigidBody->GetEnabled())
 		{
 			//If not in update list, add body.
+#if !defined(HPL2_VITA)
 			if(pRigidBody->IsInUpdateList()==false)
 			{
 				pRigidBody->GetWorld()->AddBodyToUpdateList(pRigidBody);	
 			}
+#endif
 		}
 		
 		////////////////////////////
@@ -509,20 +571,29 @@ namespace hpl {
 		{
 			cVector3f vGravity = pRigidBody->mpWorld->GetGravity();
 
-			gSurfacePlane = pRigidBody->mBuoyancy.mSurface;
+			cPlanef surfacePlane = pRigidBody->mBuoyancy.mSurface;
 			
 			NewtonBodyAddBuoyancyForce( apBody, 
 										pRigidBody->mBuoyancy.mfDensity * pRigidBody->mfBuoyancyDensityMul,
 										pRigidBody->mBuoyancy.mfLinearViscosity,
 										pRigidBody->mBuoyancy.mfAngularViscosity,
 										vGravity.v, BuoyancyPlaneCallback,
-										pRigidBody);
+										&surfacePlane);
 		}
 
 		////////////////////////////
 		// Add forces from calls to Addforce(..), etc
-		NewtonBodyAddForce(apBody, pRigidBody->mvTotalForce.v);
-		NewtonBodyAddTorque(apBody, pRigidBody->mvTotalTorque.v);
+		cVector3f vExternalForce = pRigidBody->mvTotalForce;
+		cVector3f vExternalTorque = pRigidBody->mvTotalTorque;
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const float fExternalForceScale =
+			static_cast<cPhysicsWorldNewton*>(pRigidBody->mpWorld)->
+				GetVitaNewtonExternalForceScale();
+		vExternalForce = vExternalForce * fExternalForceScale;
+		vExternalTorque = vExternalTorque * fExternalForceScale;
+#endif
+		NewtonBodyAddForce(apBody, vExternalForce.v);
+		NewtonBodyAddTorque(apBody, vExternalTorque.v);
 
 		////////////////////////////
 		// Check so that all speeds are within thresholds

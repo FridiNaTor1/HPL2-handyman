@@ -51,6 +51,44 @@ int main()
 		return 1;
 	}
 
+	if(hpl::SelectVulkanDynamicRenderingPath(VK_API_VERSION_1_3,
+		VK_API_VERSION_1_3, false, false, false, true) !=
+		hpl::eVulkanDynamicRenderingPath_Core13 ||
+	   hpl::SelectVulkanDynamicRenderingPath(VK_API_VERSION_1_2,
+		VK_API_VERSION_1_2, true, false, false, true) !=
+		hpl::eVulkanDynamicRenderingPath_KhrExtension ||
+	   hpl::SelectVulkanDynamicRenderingPath(VK_API_VERSION_1_1,
+		VK_API_VERSION_1_1, true, true, true, true) !=
+		hpl::eVulkanDynamicRenderingPath_KhrExtension ||
+	   hpl::SelectVulkanDynamicRenderingPath(VK_API_VERSION_1_1,
+		VK_API_VERSION_1_1, false, true, true, true) !=
+		hpl::eVulkanDynamicRenderingPath_Unavailable ||
+	   hpl::SelectVulkanDynamicRenderingPath(VK_API_VERSION_1_1,
+		VK_API_VERSION_1_1, true, false, true, true) !=
+		hpl::eVulkanDynamicRenderingPath_Unavailable ||
+	   hpl::SelectVulkanDynamicRenderingPath(VK_API_VERSION_1_1,
+		VK_API_VERSION_1_1, true, true, false, true) !=
+		hpl::eVulkanDynamicRenderingPath_Unavailable ||
+	   hpl::SelectVulkanDynamicRenderingPath(VK_API_VERSION_1_1,
+		VK_API_VERSION_1_1, true, true, true, false) !=
+		hpl::eVulkanDynamicRenderingPath_Unavailable ||
+	   hpl::SelectVulkanDynamicRenderingPath(VK_API_VERSION_1_0,
+		VK_API_VERSION_1_1, true, true, true, true) !=
+		hpl::eVulkanDynamicRenderingPath_Unavailable ||
+	   hpl::SelectVulkanDynamicRenderingPath(VK_API_VERSION_1_3,
+		VK_API_VERSION_1_2, true, false, false, true) !=
+		hpl::eVulkanDynamicRenderingPath_KhrExtension ||
+	   hpl::SelectVulkanDynamicRenderingPath(VK_API_VERSION_1_1,
+		VK_API_VERSION_1_2, true, false, false, true) !=
+		hpl::eVulkanDynamicRenderingPath_Unavailable ||
+	   hpl::SelectVulkanDynamicRenderingPath(VK_API_VERSION_1_2,
+		VK_API_VERSION_1_1, true, false, false, true) !=
+		hpl::eVulkanDynamicRenderingPath_Unavailable)
+	{
+		std::cerr << "Vulkan dynamic rendering path selection is incorrect\n";
+		return 1;
+	}
+
 	if(hpl::VulkanSwapchainNeedsRecreation(VK_SUCCESS, false, true) ||
 		!hpl::VulkanSwapchainNeedsRecreation(VK_SUBOPTIMAL_KHR, false, false) ||
 		hpl::VulkanSwapchainNeedsRecreation(VK_SUBOPTIMAL_KHR, false, true) ||

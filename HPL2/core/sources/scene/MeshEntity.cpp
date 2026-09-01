@@ -659,15 +659,6 @@ namespace hpl {
 		}
 				
 		/////////////////////////////////////////
-		/// Update Sub Entities
-		for(size_t i=0; i<mvSubMeshes.size(); ++i)
-		{
-			cSubMeshEntity *pSub = mvSubMeshes[i];
-
-			pSub->UpdateLogic(afTimeStep);
-		}
-		
-		/////////////////////////////////////////
 		/// Update animation events
 		if(mvAnimationStates.empty()==false)
 		{

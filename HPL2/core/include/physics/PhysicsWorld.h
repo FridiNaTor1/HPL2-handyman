@@ -30,6 +30,10 @@
 
 #include "engine/SaveGame.h"
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+#include "physics/VitaPhysicsDiagnosticsPolicy.h"
+#endif
+
 namespace hpl {
 
 	class iCollideShape;
@@ -96,7 +100,25 @@ namespace hpl {
 		//! @{
 	
 		void Update(float afTimeStep);
-		virtual void Simulate(float afTimeStep)=0;
+		virtual bool Simulate(float afTimeStep)=0;
+
+#if defined(HPL2_VITA)
+		// Runtime A/B control is implemented only by diagnostics builds. Retail
+		// implementations keep this disabled and retain the normal 60 Hz path.
+		virtual void SetVitaNewton30HzDiagnosticsEnabled(bool abEnabled)
+		{
+			(void)abEnabled;
+		}
+		virtual bool GetVitaNewton30HzDiagnosticsEnabled() const
+		{
+			return false;
+		}
+#endif
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		void ConsumeVitaUpdateDiagnostics(
+			cVitaPhysicsUpdateDiagnostics& aDiagnostics);
+#endif
 
 		virtual void  SetMaxTimeStep(float afTimeStep)=0;
 		virtual float GetMaxTimeStep()=0;
@@ -135,7 +157,8 @@ namespace hpl {
 		/**
 		 * The shape must be a mesh shape!
 		 */
-		virtual void SaveMeshShapeToBuffer(iCollideShape* apMeshShape, cBinaryBuffer *apBuffer)=0;
+		virtual bool SaveMeshShapeToBuffer(iCollideShape* apMeshShape,
+			cBinaryBuffer *apBuffer, size_t alMaxAppendBytes)=0;
 		
 		virtual iCollideShape* CreateCompundShape(tCollideShapeVec &avShapes)=0;
 		virtual iCollideShape* CreateStaticSceneShape(tCollideShapeVec &avShapes, tMatrixfVec *apMatrices)=0;
@@ -280,7 +303,18 @@ namespace hpl {
 
 		tCollidePointVec mvContactPoints;
 		bool mbSaveContactPoints;
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		void AddVitaNewtonUpdateDiagnostics(
+			unsigned long long alMicroseconds, unsigned int alSteps);
+		bool BeginVitaRaycastDiagnostics();
+		void EndVitaRaycastDiagnostics(bool abSampledOutermost,
+			unsigned long long alMicroseconds);
+
+		cVitaPhysicsUpdateDiagnostics mVitaLastUpdateDiagnostics;
+		unsigned int mlVitaRaycastDepth;
+		unsigned int mlVitaRaycastSampleCursor;
+#endif
 	};
 };
 #endif // HPL_PHYSICS_WORLD_H
-

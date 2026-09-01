@@ -47,6 +47,9 @@
 
 #include "physics/Physics.h"
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+#include <psp2/kernel/threadmgr/thread.h>
+#endif
 
 namespace hpl {
 
@@ -70,6 +73,16 @@ namespace hpl {
 		mpHaptic = apHaptic;
 
 		mpCurrentListener = NULL;
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlVitaWorldPhysicsMicrosecondsSinceRender = 0;
+		mlVitaWorldEntitiesMicrosecondsSinceRender = 0;
+		mlVitaWorldParticlesMicrosecondsSinceRender = 0;
+		mlVitaWorldLightsMicrosecondsSinceRender = 0;
+		mlVitaWorldSoundsMicrosecondsSinceRender = 0;
+		mlVitaWorldListenerMicrosecondsSinceRender = 0;
+		mVitaPhysicsDiagnosticsSinceRender.Reset();
+#endif
 	}
 
 	//-----------------------------------------------------------------------
@@ -274,7 +287,29 @@ namespace hpl {
 		for(; it != mlstWorlds.end(); ++it)
 		{
 			cWorld *pWorld = *it;
-            if(pWorld->IsActive()) pWorld->Update(afTimeStep);
+			if(pWorld->IsActive())
+			{
+				pWorld->Update(afTimeStep);
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				unsigned long long lPhysicsMicroseconds = 0;
+				unsigned long long lEntitiesMicroseconds = 0;
+				unsigned long long lParticlesMicroseconds = 0;
+				unsigned long long lLightsMicroseconds = 0;
+				unsigned long long lSoundsMicroseconds = 0;
+				cVitaPhysicsUpdateDiagnostics physicsDiagnostics;
+				pWorld->GetVitaLastUpdateDiagnostics(lPhysicsMicroseconds,
+					lEntitiesMicroseconds, lParticlesMicroseconds,
+					lLightsMicroseconds, lSoundsMicroseconds,
+					physicsDiagnostics);
+				mlVitaWorldPhysicsMicrosecondsSinceRender += lPhysicsMicroseconds;
+				mlVitaWorldEntitiesMicrosecondsSinceRender += lEntitiesMicroseconds;
+				mlVitaWorldParticlesMicrosecondsSinceRender += lParticlesMicroseconds;
+				mlVitaWorldLightsMicrosecondsSinceRender += lLightsMicroseconds;
+				mlVitaWorldSoundsMicrosecondsSinceRender += lSoundsMicroseconds;
+				mVitaPhysicsDiagnosticsSinceRender.Accumulate(
+					physicsDiagnostics);
+#endif
+			}
 		}
 
 
@@ -282,16 +317,86 @@ namespace hpl {
 		//Update listener position with current listener, if there is one.
 		if(mpCurrentListener && mpCurrentListener->GetCamera())
 		{
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			const SceUInt64 lListenerStart = sceKernelGetSystemTimeWide();
+#endif
 			cCamera* pCamera3D = mpCurrentListener->GetCamera();
 			mpSound->GetLowLevel()->SetListenerAttributes(	pCamera3D->GetPosition(), cVector3f(0,0,0),
 															pCamera3D->GetForward()*-1.0f, pCamera3D->GetUp());
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			mlVitaWorldListenerMicrosecondsSinceRender +=
+				sceKernelGetSystemTimeWide() - lListenerStart;
+#endif
 		}
 	}
 
 	//-----------------------------------------------------------------------
 
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	void cScene::ConsumeVitaWorldUpdateDiagnostics(
+		unsigned long long& alPhysicsMicroseconds,
+		unsigned long long& alEntitiesMicroseconds,
+		unsigned long long& alParticlesMicroseconds,
+		unsigned long long& alLightsMicroseconds,
+		unsigned long long& alSoundsMicroseconds,
+		unsigned long long& alListenerMicroseconds,
+		cVitaPhysicsUpdateDiagnostics& aPhysicsDiagnostics,
+		unsigned int& alActiveWorlds, unsigned int& alDynamicMeshes,
+		unsigned int& alParticleSystems, unsigned int& alLights,
+		unsigned int& alSoundEntities)
+	{
+		alPhysicsMicroseconds = mlVitaWorldPhysicsMicrosecondsSinceRender;
+		alEntitiesMicroseconds = mlVitaWorldEntitiesMicrosecondsSinceRender;
+		alParticlesMicroseconds = mlVitaWorldParticlesMicrosecondsSinceRender;
+		alLightsMicroseconds = mlVitaWorldLightsMicrosecondsSinceRender;
+		alSoundsMicroseconds = mlVitaWorldSoundsMicrosecondsSinceRender;
+		alListenerMicroseconds = mlVitaWorldListenerMicrosecondsSinceRender;
+		aPhysicsDiagnostics = mVitaPhysicsDiagnosticsSinceRender;
+		mlVitaWorldPhysicsMicrosecondsSinceRender = 0;
+		mlVitaWorldEntitiesMicrosecondsSinceRender = 0;
+		mlVitaWorldParticlesMicrosecondsSinceRender = 0;
+		mlVitaWorldLightsMicrosecondsSinceRender = 0;
+		mlVitaWorldSoundsMicrosecondsSinceRender = 0;
+		mlVitaWorldListenerMicrosecondsSinceRender = 0;
+		mVitaPhysicsDiagnosticsSinceRender.Reset();
+
+		alActiveWorlds = 0;
+		alDynamicMeshes = 0;
+		alParticleSystems = 0;
+		alLights = 0;
+		alSoundEntities = 0;
+		for(tWorldListIt it = mlstWorlds.begin(); it != mlstWorlds.end(); ++it)
+		{
+			cWorld* pWorld = *it;
+			if(!pWorld->IsActive()) continue;
+			++alActiveWorlds;
+			unsigned int lDynamicMeshes = 0;
+			unsigned int lParticleSystems = 0;
+			unsigned int lLights = 0;
+			unsigned int lSoundEntities = 0;
+			pWorld->GetVitaDiagnosticCounts(lDynamicMeshes, lParticleSystems,
+				lLights, lSoundEntities);
+			alDynamicMeshes += lDynamicMeshes;
+			alParticleSystems += lParticleSystems;
+			alLights += lLights;
+			alSoundEntities += lSoundEntities;
+		}
+	}
+
+	//-----------------------------------------------------------------------
+#endif
+
 	void cScene::Reset()
 	{
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlVitaWorldPhysicsMicrosecondsSinceRender = 0;
+		mlVitaWorldEntitiesMicrosecondsSinceRender = 0;
+		mlVitaWorldParticlesMicrosecondsSinceRender = 0;
+		mlVitaWorldLightsMicrosecondsSinceRender = 0;
+		mlVitaWorldSoundsMicrosecondsSinceRender = 0;
+		mlVitaWorldListenerMicrosecondsSinceRender = 0;
+		mVitaPhysicsDiagnosticsSinceRender.Reset();
+#endif
 	}
 
 	//-----------------------------------------------------------------------

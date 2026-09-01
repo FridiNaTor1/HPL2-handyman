@@ -258,6 +258,9 @@ public:
 	void FadeRollTo(float afX, float afSpeedMul, float afMaxSpeed);
 	void FadeLeanRollTo(float afX, float afSpeedMul, float afMaxSpeed);
 	void SetRoll(float afX);
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEVLINK)
+	void SetVitaDevLinkViewProjection(float afRoll, float afFOV);
+#endif
 
 	bool GetNoFallDamage(){ return mbNoFallDamage;}
 	void SetNoFallDamage(bool abX){ mbNoFallDamage = abX;}

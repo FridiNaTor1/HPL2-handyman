@@ -57,6 +57,11 @@ namespace hpl {
 
 		const char* const gsWaylandSurfaceExtension = "VK_KHR_wayland_surface";
 		const unsigned int glInvalidQueueFamily = std::numeric_limits<unsigned int>::max();
+#if defined(__ANDROID__)
+		const unsigned int glMinimumVulkanApiVersion = VK_API_VERSION_1_1;
+#else
+		const unsigned int glMinimumVulkanApiVersion = VK_API_VERSION_1_3;
+#endif
 
 		const char* VkResultName(VkResult aResult)
 		{
@@ -335,12 +340,14 @@ namespace hpl {
 			  mbValidationEnabled(false), mbDeviceLost(false),
 			  mbVsyncEnabled(true), mbAdaptiveVsync(false),
 			  mlFramesInFlight(0), mlCurrentFrame(0), mlCurrentImage(0),
-			  mlFrameRecordingGeneration(0),
+			  mlFrameRecordingGeneration(0), mlInstanceApiVersion(VK_API_VERSION_1_0),
+			  mDynamicRenderingPath(eVulkanDynamicRenderingPath_Unavailable),
 			  mInstance(VK_NULL_HANDLE), mDebugMessenger(VK_NULL_HANDLE),
 			  mSurface(VK_NULL_HANDLE), mPhysicalDevice(VK_NULL_HANDLE),
 			  mDevice(VK_NULL_HANDLE), mGraphicsQueue(VK_NULL_HANDLE),
 			  mPresentQueue(VK_NULL_HANDLE), mlGraphicsQueueFamily(glInvalidQueueFamily),
 			  mlPresentQueueFamily(glInvalidQueueFamily), mCommandPool(VK_NULL_HANDLE),
+			  mpCmdBeginRendering(NULL), mpCmdEndRendering(NULL),
 			  mSwapchain(VK_NULL_HANDLE), mSwapchainFormat(VK_FORMAT_UNDEFINED),
 			  mSwapchainImageUsage(0), mlSwapchainGeneration(0),
 			  mPresentMode(VK_PRESENT_MODE_FIFO_KHR),
@@ -479,15 +486,24 @@ namespace hpl {
 				reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
 					vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceVersion"));
 			unsigned int loaderVersion = VK_API_VERSION_1_0;
-			if (pEnumerateInstanceVersion == NULL ||
-				pEnumerateInstanceVersion(&loaderVersion) != VK_SUCCESS ||
-				loaderVersion < VK_API_VERSION_1_3)
+			if (pEnumerateInstanceVersion != NULL &&
+				pEnumerateInstanceVersion(&loaderVersion) != VK_SUCCESS)
 			{
-				Error("[Vulkan] Vulkan 1.3 or newer is required; the loader reports %u.%u.%u.\n",
+				Error("[Vulkan] vkEnumerateInstanceVersion failed.\n");
+				return false;
+			}
+			if (loaderVersion < glMinimumVulkanApiVersion)
+			{
+				Error("[Vulkan] Vulkan %u.%u or newer is required on this platform; "
+					"the loader reports %u.%u.%u.\n",
+					VK_VERSION_MAJOR(glMinimumVulkanApiVersion),
+					VK_VERSION_MINOR(glMinimumVulkanApiVersion),
 					VK_VERSION_MAJOR(loaderVersion), VK_VERSION_MINOR(loaderVersion),
 					VK_VERSION_PATCH(loaderVersion));
 				return false;
 			}
+			mlInstanceApiVersion = std::min(loaderVersion,
+				static_cast<unsigned int>(VK_API_VERSION_1_3));
 
 			unsigned int sdlExtensionCount = 0;
 			if (SDL_Vulkan_GetInstanceExtensions(mpWindow, &sdlExtensionCount, NULL) != SDL_TRUE)
@@ -571,7 +587,7 @@ namespace hpl {
 			appInfo.applicationVersion = aCreateInfo.mlApplicationVersion;
 			appInfo.pEngineName = "HPL2";
 			appInfo.engineVersion = VK_MAKE_VERSION(2, 0, 0);
-			appInfo.apiVersion = VK_API_VERSION_1_3;
+			appInfo.apiVersion = mlInstanceApiVersion;
 
 			VkDebugUtilsMessengerCreateInfoEXT debugInfo = MakeDebugMessengerCreateInfo();
 			VkInstanceCreateInfo createInfo;
@@ -588,7 +604,10 @@ namespace hpl {
 			result = vkCreateInstance(&createInfo, NULL, &mInstance);
 			if (!VkSucceeded(result, "vkCreateInstance")) return false;
 
-			Log("[Vulkan] Created Vulkan 1.3 instance (loader %u.%u.%u, %u SDL WSI extensions).\n",
+			Log("[Vulkan] Created Vulkan %u.%u instance (loader %u.%u.%u, "
+				"%u SDL WSI extensions).\n",
+				VK_VERSION_MAJOR(mlInstanceApiVersion),
+				VK_VERSION_MINOR(mlInstanceApiVersion),
 				VK_VERSION_MAJOR(loaderVersion), VK_VERSION_MINOR(loaderVersion),
 				VK_VERSION_PATCH(loaderVersion), sdlExtensionCount);
 
@@ -637,6 +656,8 @@ namespace hpl {
 			unsigned int bestScore = 0;
 			VkPhysicalDevice bestDevice = VK_NULL_HANDLE;
 			cQueueFamilies bestFamilies;
+			eVulkanDynamicRenderingPath bestDynamicRenderingPath =
+				eVulkanDynamicRenderingPath_Unavailable;
 
 			for (unsigned int i = 0; i < deviceCount; ++i)
 			{
@@ -644,20 +665,10 @@ namespace hpl {
 				VkPhysicalDeviceFeatures features;
 				vkGetPhysicalDeviceProperties(devices[i], &properties);
 				vkGetPhysicalDeviceFeatures(devices[i], &features);
-				VkPhysicalDeviceVulkan13Features features13;
-				std::memset(&features13, 0, sizeof(features13));
-				features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-				VkPhysicalDeviceFeatures2 features2;
-				std::memset(&features2, 0, sizeof(features2));
-				features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-				features2.pNext = &features13;
-				vkGetPhysicalDeviceFeatures2(devices[i], &features2);
 
 				std::string rejection;
-				if (properties.apiVersion < VK_API_VERSION_1_3)
-					rejection += "Vulkan 1.3 is not supported; ";
-				if (features13.dynamicRendering != VK_TRUE)
-					rejection += "dynamicRendering is unavailable; ";
+				if (properties.apiVersion < glMinimumVulkanApiVersion)
+					rejection += "the platform's minimum Vulkan API is not supported; ";
 				VkPhysicalDeviceFeatures selectedFeatures;
 				if (!SelectVulkanDeviceFeatures(features, selectedFeatures))
 				{
@@ -683,6 +694,67 @@ namespace hpl {
 				}
 				if (result != VK_SUCCESS || !HasExtension(deviceExtensions, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
 					rejection += "VK_KHR_swapchain is unavailable; ";
+
+				const bool hasDynamicRenderingExtension = result == VK_SUCCESS &&
+					HasExtension(deviceExtensions, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+				const bool hasDepthStencilResolveExtension = result == VK_SUCCESS &&
+					HasExtension(deviceExtensions,
+						VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME);
+				const bool hasCreateRenderPass2Extension = result == VK_SUCCESS &&
+					HasExtension(deviceExtensions,
+						VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME);
+				const bool dynamicDependenciesAreCore =
+					mlInstanceApiVersion >= VK_API_VERSION_1_2 &&
+					properties.apiVersion >= VK_API_VERSION_1_2;
+				if(hasDynamicRenderingExtension && !dynamicDependenciesAreCore)
+				{
+					if(!hasCreateRenderPass2Extension)
+						rejection += "VK_KHR_create_renderpass2 is required by "
+							"VK_KHR_dynamic_rendering on Vulkan 1.1; ";
+					if(!hasDepthStencilResolveExtension)
+						rejection += "VK_KHR_depth_stencil_resolve is required by "
+							"VK_KHR_dynamic_rendering on Vulkan 1.1; ";
+				}
+				const bool canUseCoreDynamicRendering =
+					mlInstanceApiVersion >= VK_API_VERSION_1_3 &&
+					properties.apiVersion >= VK_API_VERSION_1_3;
+				VkBool32 dynamicRenderingFeature = VK_FALSE;
+				if(canUseCoreDynamicRendering)
+				{
+					VkPhysicalDeviceVulkan13Features features13;
+					std::memset(&features13, 0, sizeof(features13));
+					features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+					VkPhysicalDeviceFeatures2 features2;
+					std::memset(&features2, 0, sizeof(features2));
+					features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+					features2.pNext = &features13;
+					vkGetPhysicalDeviceFeatures2(devices[i], &features2);
+					dynamicRenderingFeature = features13.dynamicRendering;
+				}
+				else if(properties.apiVersion >= VK_API_VERSION_1_1 &&
+					mlInstanceApiVersion >= VK_API_VERSION_1_1 &&
+					hasDynamicRenderingExtension)
+				{
+					VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamicFeatures;
+					std::memset(&dynamicFeatures, 0, sizeof(dynamicFeatures));
+					dynamicFeatures.sType =
+						VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR;
+					VkPhysicalDeviceFeatures2 features2;
+					std::memset(&features2, 0, sizeof(features2));
+					features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+					features2.pNext = &dynamicFeatures;
+					vkGetPhysicalDeviceFeatures2(devices[i], &features2);
+					dynamicRenderingFeature = dynamicFeatures.dynamicRendering;
+				}
+				const eVulkanDynamicRenderingPath dynamicRenderingPath =
+					SelectVulkanDynamicRenderingPath(mlInstanceApiVersion,
+						properties.apiVersion, hasDynamicRenderingExtension,
+						hasDepthStencilResolveExtension,
+						hasCreateRenderPass2Extension,
+						dynamicRenderingFeature == VK_TRUE);
+				if(dynamicRenderingPath == eVulkanDynamicRenderingPath_Unavailable)
+					rejection += "dynamic rendering is unavailable in core or "
+						"VK_KHR_dynamic_rendering; ";
 
 				cSwapchainSupport support;
 				if (rejection.empty() && !QuerySwapchainSupport(devices[i], support))
@@ -715,16 +787,18 @@ namespace hpl {
 					bestDevice = devices[i];
 					bestScore = score;
 					bestFamilies = families;
+					bestDynamicRenderingPath = dynamicRenderingPath;
 				}
 			}
 
 			if (bestDevice == VK_NULL_HANDLE)
 			{
-				Error("[Vulkan] No device satisfies HPL2's Vulkan 1.3 renderer requirements.\n");
+				Error("[Vulkan] No device satisfies HPL2's Vulkan renderer requirements.\n");
 				return false;
 			}
 
 			mPhysicalDevice = bestDevice;
+			mDynamicRenderingPath = bestDynamicRenderingPath;
 			mlGraphicsQueueFamily = bestFamilies.mlGraphics;
 			mlPresentQueueFamily = bestFamilies.mlPresent;
 
@@ -766,20 +840,63 @@ namespace hpl {
 			std::memset(&features13, 0, sizeof(features13));
 			features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
 			features13.dynamicRendering = VK_TRUE;
+			VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamicFeatures;
+			std::memset(&dynamicFeatures, 0, sizeof(dynamicFeatures));
+			dynamicFeatures.sType =
+				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR;
+			dynamicFeatures.dynamicRendering = VK_TRUE;
 
-			const char* extensions[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+			std::vector<const char*> extensions;
+			extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+			const void* pDynamicFeatures = &features13;
+			if(mDynamicRenderingPath == eVulkanDynamicRenderingPath_KhrExtension)
+			{
+				extensions.push_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+				VkPhysicalDeviceProperties properties;
+				vkGetPhysicalDeviceProperties(mPhysicalDevice, &properties);
+				if(mlInstanceApiVersion < VK_API_VERSION_1_2 ||
+					properties.apiVersion < VK_API_VERSION_1_2)
+				{
+					extensions.push_back(
+						VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME);
+					extensions.push_back(
+						VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME);
+				}
+				pDynamicFeatures = &dynamicFeatures;
+			}
+			else if(mDynamicRenderingPath != eVulkanDynamicRenderingPath_Core13)
+			{
+				Error("[Vulkan] Selected device has no dynamic-rendering path.\n");
+				return false;
+			}
 			VkDeviceCreateInfo createInfo;
 			std::memset(&createInfo, 0, sizeof(createInfo));
 			createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
 			createInfo.queueCreateInfoCount = static_cast<unsigned int>(queueInfos.size());
 			createInfo.pQueueCreateInfos = &queueInfos[0];
-			createInfo.enabledExtensionCount = 1;
-			createInfo.ppEnabledExtensionNames = extensions;
+			createInfo.enabledExtensionCount =
+				static_cast<unsigned int>(extensions.size());
+			createInfo.ppEnabledExtensionNames = &extensions[0];
 			createInfo.pEnabledFeatures = &features;
-			createInfo.pNext = &features13;
+			createInfo.pNext = pDynamicFeatures;
 
 			VkResult result = vkCreateDevice(mPhysicalDevice, &createInfo, NULL, &mDevice);
 			if (!VkSucceeded(result, "vkCreateDevice")) return false;
+
+			const bool useKhrDynamicRendering =
+				mDynamicRenderingPath == eVulkanDynamicRenderingPath_KhrExtension;
+			mpCmdBeginRendering = reinterpret_cast<PFN_vkCmdBeginRenderingKHR>(
+				vkGetDeviceProcAddr(mDevice, useKhrDynamicRendering
+					? "vkCmdBeginRenderingKHR" : "vkCmdBeginRendering"));
+			mpCmdEndRendering = reinterpret_cast<PFN_vkCmdEndRenderingKHR>(
+				vkGetDeviceProcAddr(mDevice, useKhrDynamicRendering
+					? "vkCmdEndRenderingKHR" : "vkCmdEndRendering"));
+			if(mpCmdBeginRendering == NULL || mpCmdEndRendering == NULL)
+			{
+				Error("[Vulkan] The selected %s dynamic-rendering entry points are unavailable.\n",
+					useKhrDynamicRendering ? "KHR" : "core 1.3");
+				return false;
+			}
 
 			vkGetDeviceQueue(mDevice, mlGraphicsQueueFamily, 0, &mGraphicsQueue);
 			vkGetDeviceQueue(mDevice, mlPresentQueueFamily, 0, &mPresentQueue);
@@ -789,7 +906,9 @@ namespace hpl {
 				Log("[Vulkan] Precise occlusion queries are unavailable; conservative query results will be used.\n");
 			if (features.samplerAnisotropy != VK_TRUE)
 				Log("[Vulkan] Sampler anisotropy is unavailable; texture filtering will use 1x.\n");
-			Log("[Vulkan] Logical device and presentation queues are ready.\n");
+			Log("[Vulkan] Logical device and presentation queues are ready "
+				"(%s dynamic rendering).\n",
+				useKhrDynamicRendering ? "VK_KHR" : "core 1.3");
 			return true;
 		}
 
@@ -1378,6 +1497,8 @@ namespace hpl {
 			mlCurrentFrame = 0;
 			mlCurrentImage = 0;
 			mlFrameRecordingGeneration = 0;
+			mlInstanceApiVersion = VK_API_VERSION_1_0;
+			mDynamicRenderingPath = eVulkanDynamicRenderingPath_Unavailable;
 			mlSwapchainGeneration = 0;
 			mAndroidLockedExtent.width = 0;
 			mAndroidLockedExtent.height = 0;
@@ -1391,6 +1512,8 @@ namespace hpl {
 			mlGraphicsQueueFamily = glInvalidQueueFamily;
 			mlPresentQueueFamily = glInvalidQueueFamily;
 			mCommandPool = VK_NULL_HANDLE;
+			mpCmdBeginRendering = NULL;
+			mpCmdEndRendering = NULL;
 			mPresentMode = VK_PRESENT_MODE_FIFO_KHR;
 			mvFrames.clear();
 			msApplicationName.clear();
@@ -1415,6 +1538,8 @@ namespace hpl {
 		unsigned int mlCurrentFrame;
 		unsigned int mlCurrentImage;
 		uint64_t mlFrameRecordingGeneration;
+		unsigned int mlInstanceApiVersion;
+		eVulkanDynamicRenderingPath mDynamicRenderingPath;
 
 		VkInstance mInstance;
 		VkDebugUtilsMessengerEXT mDebugMessenger;
@@ -1426,6 +1551,8 @@ namespace hpl {
 		unsigned int mlGraphicsQueueFamily;
 		unsigned int mlPresentQueueFamily;
 		VkCommandPool mCommandPool;
+		PFN_vkCmdBeginRenderingKHR mpCmdBeginRendering;
+		PFN_vkCmdEndRenderingKHR mpCmdEndRendering;
 
 		VkSwapchainKHR mSwapchain;
 		VkFormat mSwapchainFormat;
@@ -1937,6 +2064,27 @@ namespace hpl {
 	{
 		return mpImpl->mbFrameActive && mpImpl->mlCurrentFrame < mpImpl->mvFrames.size()
 			? mpImpl->mvFrames[mpImpl->mlCurrentFrame].mCommandBuffer : VK_NULL_HANDLE;
+	}
+
+	void cVulkanContext::CmdBeginRendering(VkCommandBuffer aCommandBuffer,
+		const VkRenderingInfo* apRenderingInfo) const
+	{
+		if(mpImpl->mpCmdBeginRendering == NULL)
+		{
+			Error("[Vulkan] Dynamic rendering was requested without an entry point.\n");
+			return;
+		}
+		mpImpl->mpCmdBeginRendering(aCommandBuffer, apRenderingInfo);
+	}
+
+	void cVulkanContext::CmdEndRendering(VkCommandBuffer aCommandBuffer) const
+	{
+		if(mpImpl->mpCmdEndRendering == NULL)
+		{
+			Error("[Vulkan] Dynamic rendering was ended without an entry point.\n");
+			return;
+		}
+		mpImpl->mpCmdEndRendering(aCommandBuffer);
 	}
 
 }

@@ -900,15 +900,29 @@ namespace hpl {
 	
 	//-----------------------------------------------------------------------
 
-	void iRenderer::CheckNodesAndAddToListIterative(iRenderableContainerNode *apNode, tRenderableFlag alNeededFlags)
+	void iRenderer::CheckNodesAndAddToListIterative(
+		iRenderableContainerNode *apNode, tRenderableFlag alNeededFlags,
+		bool abParentInside)
 	{
 		///////////////////////////////////////
 		//Make sure node is updated
 		apNode->UpdateBeforeUse();
 
+		// The hierarchical/CHC traversal already rejects child nodes whose
+		// aggregate state proves that they contain no visible object with the
+		// requested flags. Apply the same exact pruning to the simple traversal
+		// before paying for a frustum test. Keep the root behavior unchanged.
+		if(apNode->GetParent() && apNode->UsesFlagsAndVisibility() &&
+			(apNode->HasVisibleObjects()==false ||
+			 (apNode->GetRenderFlags() & alNeededFlags) != alNeededFlags))
+		{
+			return;
+		}
+
 		///////////////////////////////////////
 		//Get frustum collision, if previous was inside, then this is too!
-		eCollision frustumCollision = mpCurrentFrustum->CollideNode(apNode);
+		const eCollision frustumCollision = abParentInside
+			? eCollision_Inside : mpCurrentFrustum->CollideNode(apNode);
 		
 		////////////////////////////////
 		//Do a visible check but always iterate the root node!	
@@ -926,7 +940,8 @@ namespace hpl {
 			for(; childIt != apNode->GetChildNodeList()->end(); ++childIt)
 			{
 				iRenderableContainerNode *pChildNode = *childIt;
-				CheckNodesAndAddToListIterative(pChildNode, alNeededFlags);
+				CheckNodesAndAddToListIterative(pChildNode, alNeededFlags,
+					frustumCollision == eCollision_Inside);
 			}
 		}
 
@@ -955,7 +970,8 @@ namespace hpl {
 	{
 		apContainer->UpdateBeforeRendering();
 
-		CheckNodesAndAddToListIterative(apContainer->GetRoot(), alNeededFlags);
+		CheckNodesAndAddToListIterative(apContainer->GetRoot(), alNeededFlags,
+			false);
 	}
 
 	//-----------------------------------------------------------------------

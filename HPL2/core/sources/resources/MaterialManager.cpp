@@ -33,6 +33,9 @@
 #include "resources/Resources.h"
 #include "resources/LowLevelResources.h"
 #include "resources/XmlDocument.h"
+#ifdef HPL2_VITA
+#include "resources/VitaMaterialTexturePolicy.h"
+#endif
 
 #include "impl/tinyXML/tinyxml.h"
 
@@ -370,6 +373,12 @@ namespace hpl {
 		{
 			cMaterialUsedTexture* pUsedTexture = pMatType->GetUsedTexture(i);
 			iTexture *pTex = NULL;
+
+#ifdef HPL2_VITA
+			// The fixed forward renderer cannot sample these authored material
+			// semantics. Skip them before resolving a path or touching texture data.
+			if(!VitaMaterialTextureShouldLoad(pUsedTexture->mType)) continue;
+#endif
 
 			tString sTextureType = GetTextureString(pUsedTexture->mType);
 			//Log("Trying to load type: %s\n",sTextureType.c_str());

@@ -172,7 +172,15 @@ bool cLuxHelpFuncs::PlayGuiSoundData(const tString& asName,eSoundEntryType aDest
 	if(pSoundData == NULL) return false;
 	
 	tString sSoundName = pSoundData->GetRandomSoundName(aSoundType, abSkipPreviousRandom);
-	cSoundEntry *pSound = pSoundHandler->PlayGui(sSoundName, false, pSoundData->GetVolume()*afVolMul,cVector3f(0,0,1),aDestType);
+	cSoundEntry *pSound = NULL;
+#if defined(HPL2_VITA)
+	if(pSoundData->ShouldStreamSound(aSoundType, sSoundName, false))
+		pSound = pSoundHandler->PlayGuiStream(sSoundName, false,
+			pSoundData->GetVolume()*afVolMul, cVector3f(0,0,1), aDestType);
+	else
+#endif
+		pSound = pSoundHandler->PlayGui(sSoundName, false,
+			pSoundData->GetVolume()*afVolMul, cVector3f(0,0,1), aDestType);
 
 	if(apOutputData)
 	{

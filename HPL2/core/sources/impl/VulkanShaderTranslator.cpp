@@ -743,7 +743,15 @@ namespace hpl {
 		shaderc::Compiler compiler;
 		shaderc::CompileOptions options;
 		options.SetSourceLanguage(shaderc_source_language_glsl);
+#if defined(__ANDROID__)
+		// Match the Android instance contract. SPIR-V 1.3 is part of Vulkan 1.1,
+		// but compiling against a Vulkan 1.3 environment may admit capabilities
+		// which a 1.1 mobile driver is not required to support.
+		options.SetTargetEnvironment(shaderc_target_env_vulkan,
+			shaderc_env_version_vulkan_1_1);
+#else
 		options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
+#endif
 		options.SetTargetSpirv(shaderc_spirv_version_1_3);
 		options.SetOptimizationLevel(shaderc_optimization_level_performance);
 

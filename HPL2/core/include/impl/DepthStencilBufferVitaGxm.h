@@ -16,6 +16,7 @@
 #if defined(HPL2_VITA)
 
 #include "graphics/FrameBuffer.h"
+#include "impl/VitaGxmMemoryDomainPolicy.h"
 
 #include <psp2/gxm.h>
 #include <psp2/types.h>
@@ -36,7 +37,9 @@ namespace hpl {
 	{
 	public:
 		cDepthStencilBufferVitaGxm(const cVector2l& avSize,
-			int alDepthBits, int alStencilBits, cVitaGxmContext* apContext);
+			int alDepthBits, int alStencilBits, cVitaGxmContext* apContext,
+			eVitaGxmMemoryDomain aRequestedMemoryDomain =
+				eVitaGxmMemoryDomain_MainArena);
 		~cDepthStencilBufferVitaGxm() override;
 
 		bool IsValid() const;
@@ -46,6 +49,15 @@ namespace hpl {
 		const cVitaGxmContext* GetOwnerContext() const { return mpContext; }
 		SceGxmDepthStencilFormat GetNativeFormat() const { return mFormat; }
 		unsigned int GetStrideInSamples() const { return mlStrideInSamples; }
+		eVitaGxmMemoryDomain GetRequestedMemoryDomain() const
+		{
+			return mRequestedMemoryDomain;
+		}
+		eVitaGxmMemoryDomain GetActualMemoryDomain() const
+		{
+			return mActualMemoryDomain;
+		}
+		bool UsedMemoryDomainFallback() const { return mbMemoryDomainFallback; }
 		const char* GetLastError() const { return msLastError; }
 		int GetLastErrorCode() const { return mlLastErrorCode; }
 
@@ -65,8 +77,9 @@ namespace hpl {
 		};
 
 		bool Initialize();
-		bool AllocateMappedMemory(const char* apName,
-			unsigned int alByteSize, cMappedMemory& aMemory);
+		bool TryAllocateMappedMemory(const char* apName,
+			unsigned int alByteSize, eVitaGxmMemoryDomain aMemoryDomain,
+			cMappedMemory& aMemory, int& alFailureCode);
 		bool ReleaseMappedMemory(cMappedMemory& aMemory,
 			const char* apName);
 		bool Fail(const char* apOperation, int alResult);
@@ -78,6 +91,9 @@ namespace hpl {
 		SceGxmDepthStencilFormat mFormat;
 		unsigned int mlStrideInSamples;
 		bool mbRegisteredWithContext;
+		eVitaGxmMemoryDomain mRequestedMemoryDomain;
+		eVitaGxmMemoryDomain mActualMemoryDomain;
+		bool mbMemoryDomainFallback;
 		int mlLastErrorCode;
 		char msLastError[192];
 

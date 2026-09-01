@@ -25,6 +25,9 @@
 #include "sound/LowLevelSound.h"
 #include "sound/Sound.h"
 #include "sound/SoundData.h"
+#if defined(HPL2_VITA)
+#include "sound/VitaSoundStartPolicy.h"
+#endif
 #include "resources/SoundEntityManager.h"
 #include "math/Math.h"
 
@@ -89,6 +92,9 @@ namespace hpl {
 		mbLog = false;
 		
 		mfSleepCount = 0;
+#if defined(HPL2_VITA)
+		mlVitaSoundStartRetryCount = 0;
+#endif
 
 		mbForcePlayAsGUISound = false;
 
@@ -252,6 +258,9 @@ namespace hpl {
 	{
 		if(mpSoundHandler->GetSilent())	return;
 
+#if defined(HPL2_VITA)
+		mlVitaSoundStartRetryCount = 0;
+#endif
 		if(mbLog)Log("Playing %d\n", this);
 		mbStopped =false;
 		mbOutOfRange = false;
@@ -434,6 +443,9 @@ namespace hpl {
 						{
 							mbStarted = false;
 							mfSleepCount = 0.3f;
+#if defined(HPL2_VITA)
+							mlVitaSoundStartRetryCount = 0;
+#endif
 						}
 					}
 					//If the sound has already started, stop it.
@@ -595,6 +607,8 @@ namespace hpl {
 	{
 		tString sSoundName = mpData->GetRandomSoundName(aType,true); //TODO: Add a var instead of null!
 		if(sSoundName == "") return false;
+		const bool bStream =
+			mpData->ShouldStreamSound(aType, sSoundName, abLoop);
 
 		bool bNotEnoughChannels = false;
 
@@ -605,7 +619,7 @@ namespace hpl {
 										mfVolume, cVector3f(0,0,1),
 										100.0f, 200.0f,	//Just set something so that sound is always inside min.
 										eSoundEntryType_Gui,true, mpData->GetPriority(),
-										mpData->GetStream(), &bNotEnoughChannels);
+										bStream, &bNotEnoughChannels);
 		}
 		else
 		{
@@ -616,7 +630,7 @@ namespace hpl {
 										mfVolume, GetWorldPosition(),
 										mfMinDistance, mfMaxDistance,
 										eSoundEntryType_World,false, mpData->GetPriority(),
-										mpData->GetStream(), &bNotEnoughChannels);
+										bStream, &bNotEnoughChannels);
 			}
 			else
 			{
@@ -625,7 +639,7 @@ namespace hpl {
 										mfVolume, cVector3f(0,0,1),
 										100.0f, 200.0f,	//Just set something so that sound is always inside min.
 										eSoundEntryType_World,true, mpData->GetPriority(),
-										mpData->GetStream(), &bNotEnoughChannels);
+										bStream, &bNotEnoughChannels);
 			}
 		}
 
@@ -633,6 +647,20 @@ namespace hpl {
 		// Sound entry Not created!
 		if(mvSoundEntries[aType]==NULL)
 		{
+	#if defined(HPL2_VITA)
+			// The Vita allocator deliberately refuses to wait behind the Ogg worker.
+			// Retry non-looping main sounds briefly, then preserve the original drop
+			// behavior if this was sustained voice exhaustion rather than contention.
+			if(VitaSoundStartShouldRetry(
+				   aType == eSoundEntityType_Main, abLoop,
+				   bNotEnoughChannels, mlVitaSoundStartRetryCount))
+			{
+				++mlVitaSoundStartRetryCount;
+				mfSleepCount = VitaSoundStartRetryDelaySeconds();
+				return false;
+			}
+	#endif
+
 			// Sound entry could not be loaded
 			if(bNotEnoughChannels==false)
 				Error("Couldn't play sound '%s' for sound entity %s\n",sSoundName.c_str(),msName.c_str());
@@ -656,6 +684,10 @@ namespace hpl {
 		{
 			//if(mbLog) Log("	-Setting up sound\n");
 
+#if defined(HPL2_VITA)
+			if(aType == eSoundEntityType_Main)
+				mlVitaSoundStartRetryCount = 0;
+#endif
 			mvSoundEntryID[aType] = mvSoundEntries[aType]->GetId();
 
 			iSoundChannel *pChannel = mvSoundEntries[aType]->GetChannel();

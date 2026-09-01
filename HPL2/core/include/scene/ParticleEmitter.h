@@ -202,10 +202,28 @@ namespace hpl {
 
 		cMaterial *GetMaterial();
 		iVertexBuffer* GetVertexBuffer();
+		bool HasAuthoredDistanceFade() const;
 
 		cBoundingVolume* GetBoundingVolume();
 
 		cMatrixf* GetModelMatrix(cFrustum *apFrustum);
+		bool UsesAxisDrawMode() const
+		{
+			return mDrawType == eParticleEmitterType_Axis;
+		}
+		bool UsesDynamicPointDrawMode() const
+		{
+			return mDrawType == eParticleEmitterType_DynamicPoint;
+		}
+		unsigned int GetMaximumParticleCount() const
+		{
+			return mlMaxParticles;
+		}
+		float GetMaximumDrawHalfExtent() const
+		{
+			return mvMaxDrawSize.x > mvMaxDrawSize.y
+				? mvMaxDrawSize.x : mvMaxDrawSize.y;
+		}
 
 		int GetMatrixUpdateCount(){return GetTransformUpdateCount();}
 		eRenderableType GetRenderType(){ return eRenderableType_ParticleEmitter;}
@@ -232,6 +250,9 @@ namespace hpl {
 		tMaterialVec* mvMaterials;
 
 		int mlSleepCount;
+	#if defined(HPL2_VITA)
+		int mlLastViewportAcceptedFrame;
+	#endif
 
 		//Vars for easier updating.
 		bool mbDying;
@@ -330,4 +351,3 @@ namespace hpl {
 };
 
 #endif // HPL_PARTICLE_EMITTER_H
-

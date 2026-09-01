@@ -6,6 +6,7 @@
 #include "impl/VitaGxmUniformBufferPolicy.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -50,6 +51,20 @@ namespace
 			position += asNeedle.size();
 		}
 		return count;
+	}
+
+	float FloatFromBits(uint32_t alBits)
+	{
+		float value = 0.0f;
+		std::memcpy(&value, &alBits, sizeof(value));
+		return value;
+	}
+
+	uint32_t FloatBits(float afValue)
+	{
+		uint32_t bits = 0;
+		std::memcpy(&bits, &afValue, sizeof(bits));
+		return bits;
 	}
 
 	void TestTightlyPackedShapes()
@@ -118,6 +133,133 @@ namespace
 		Check(buffer[5] == -3.0f && buffer[9] == -3.0f &&
 			buffer[13] == -3.0f,
 			"float3x3 writes leave every alignment lane untouched");
+	}
+
+	void TestEveryValidShapeAndArraySizeBitwise()
+	{
+		using namespace hpl;
+		const uint32_t sentinelBits = 0x7FC0A55Au;
+		const uint32_t valueBits[] = {
+			0x00000000u, 0x80000000u, 0x3F800000u, 0xBF800000u,
+			0x7F800000u, 0xFF800000u, 0x00000001u, 0x007FFFFFu,
+			0x7FC01234u, 0xFFC05678u, 0x41200000u, 0xC2480000u,
+			0x3EAAAAABu, 0x00800000u, 0x7F7FFFFFu, 0xFF7FFFFFu
+		};
+		const unsigned int valuePatternCount =
+			static_cast<unsigned int>(sizeof(valueBits) / sizeof(valueBits[0]));
+
+		for(uint32_t components = 1; components <= 4; ++components)
+		{
+			for(uint32_t arraySize = 1; arraySize <= 8; ++arraySize)
+			{
+				const uint32_t stride = arraySize > 1 && components > 1
+					? (components + 1u) & ~1u : components;
+				const uint32_t extent =
+					(arraySize - 1u) * stride + components;
+				const uint32_t resourceIndex = 3;
+				const uint32_t bufferCount = resourceIndex + extent + 2;
+				const uint32_t valueCount = components * arraySize;
+				std::vector<float> buffer(bufferCount,
+					FloatFromBits(sentinelBits));
+				std::vector<float> values(valueCount, 0.0f);
+				for(uint32_t i = 0; i < valueCount; ++i)
+					values[i] = FloatFromBits(valueBits[
+						(i + components + arraySize) % valuePatternCount]);
+
+				cVitaGxmPackedUniformLayout layout;
+				Check(VitaGxmBuildPackedF32UniformLayout(resourceIndex,
+					components, arraySize, bufferCount, layout),
+					"every supported F32 shape and array size builds");
+				Check(VitaGxmWritePackedF32Uniform(&buffer[0], bufferCount,
+					layout, &values[0], valueCount),
+					"every supported F32 shape and array size writes");
+
+				for(uint32_t offset = 0; offset < bufferCount; ++offset)
+				{
+					bool written = false;
+					uint32_t expectedBits = sentinelBits;
+					for(uint32_t element = 0; element < arraySize; ++element)
+					{
+						const uint32_t elementOffset =
+							resourceIndex + element * stride;
+						if(offset < elementOffset ||
+							offset >= elementOffset + components)
+							continue;
+						written = true;
+						expectedBits = FloatBits(values[
+							element * components + offset - elementOffset]);
+						break;
+					}
+					Check(FloatBits(buffer[offset]) == expectedBits,
+						written ? "packed values retain their exact bits" :
+							"padding and surrounding lanes retain sentinel bits");
+				}
+			}
+		}
+	}
+
+	void CheckMalformedWriteRejected(
+		const hpl::cVitaGxmPackedUniformLayout& aLayout,
+		const std::string& asMessage)
+	{
+		const uint32_t sentinelBits = 0x7FC0A55Au;
+		float buffer[32];
+		float before[32];
+		float values[16];
+		for(unsigned int i = 0; i < 32; ++i)
+			buffer[i] = FloatFromBits(sentinelBits + i);
+		for(unsigned int i = 0; i < 16; ++i)
+			values[i] = FloatFromBits(0x3F000000u + i);
+		std::memcpy(before, buffer, sizeof(buffer));
+		Check(!hpl::VitaGxmWritePackedF32Uniform(buffer, 32, aLayout,
+			values, aLayout.mlValueCount) &&
+			std::memcmp(buffer, before, sizeof(buffer)) == 0, asMessage);
+	}
+
+	void TestMalformedWriteLayoutsFailAtomically()
+	{
+		using namespace hpl;
+		cVitaGxmPackedUniformLayout valid;
+		Check(VitaGxmBuildPackedF32UniformLayout(2, 3, 3, 32, valid),
+			"malformed write fixtures start from a valid padded layout");
+
+		cVitaGxmPackedUniformLayout malformed = valid;
+		malformed.mlComponentCount = 0;
+		CheckMalformedWriteRejected(malformed,
+			"zero-component writes fail without mutating the buffer");
+		malformed = valid;
+		malformed.mlComponentCount = 5;
+		CheckMalformedWriteRejected(malformed,
+			"oversized-component writes fail without mutating the buffer");
+		malformed = valid;
+		malformed.mlArraySize = 0;
+		CheckMalformedWriteRejected(malformed,
+			"zero-sized array writes fail without mutating the buffer");
+		malformed = valid;
+		malformed.mlElementStrideFloats = 2;
+		CheckMalformedWriteRejected(malformed,
+			"undersized array strides fail without mutating the buffer");
+		malformed = valid;
+		malformed.mlValueCount = 8;
+		CheckMalformedWriteRejected(malformed,
+			"inconsistent value counts fail without mutating the buffer");
+		malformed = valid;
+		malformed.mlStorageExtentFloats = valid.mlStorageExtentFloats - 1u;
+		CheckMalformedWriteRejected(malformed,
+			"undersized storage extents fail without mutating the buffer");
+		malformed = valid;
+		malformed.mlStorageExtentFloats = valid.mlStorageExtentFloats + 1u;
+		CheckMalformedWriteRejected(malformed,
+			"oversized storage extents fail without mutating the buffer");
+		malformed = valid;
+		malformed.mlResourceIndex = 32;
+		CheckMalformedWriteRejected(malformed,
+			"out-of-buffer resource indices fail without mutating the buffer");
+		malformed = valid;
+		malformed.mlArraySize = UINT32_MAX;
+		malformed.mlValueCount = UINT32_MAX;
+		CheckMalformedWriteRejected(malformed,
+			"overflowing array layouts fail without mutating the buffer");
 	}
 
 	void TestValidationAndOverlapRejection()
@@ -194,6 +336,8 @@ int main()
 {
 	TestTightlyPackedShapes();
 	TestFloat3ArrayPadding();
+	TestEveryValidShapeAndArraySizeBitwise();
+	TestMalformedWriteLayoutsFailAtomically();
 	TestValidationAndOverlapRejection();
 	TestNativeAdapterBatchingContract();
 	if(gFailures != 0)

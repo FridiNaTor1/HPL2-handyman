@@ -83,6 +83,10 @@ namespace hpl {
 		cCharacterBodyRay();
 
 		void Clear();
+		#if defined(HPL2_VITA)
+		bool BeforeIntersect(iPhysicsBody *pBody);
+		bool AllowsClosestHitRayClipping() const {return true;}
+		#endif
 		bool OnIntersect(iPhysicsBody *pBody,cPhysicsRayParams *apParams);
 
 		float mfMinDist;

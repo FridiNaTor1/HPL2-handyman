@@ -19,7 +19,9 @@
 #include "impl/GpuShaderVitaGxm.h"
 #include "impl/TextureVitaGxm.h"
 #include "impl/VertexBufferVitaGxm.h"
+#include "impl/VitaGxmNormalMatrixPolicy.h"
 #include "impl/VitaGxmResourcePolicy.h"
+#include "graphics/Bitmap.h"
 #if !defined(HPL2_VITA_GXM_MINIMAL_TEST_RUNTIME)
 #include "impl/SDLCompat.h"
 #include "impl/SDLFontData.h"
@@ -239,7 +241,8 @@ namespace hpl {
 		"cLowLevelGraphicsVitaGxm must implement the complete iLowLevelGraphics API");
 
 	cLowLevelGraphicsVitaGxm::cLowLevelGraphicsVitaGxm()
-		: mpSDLInputWindow(NULL), mbShaderCacheEnabled(true),
+		: mbForwardMatrixUploadValid(false), mpForwardMatrixProgram(NULL),
+		  mpSDLInputWindow(NULL), mbShaderCacheEnabled(true),
 		  mbInitialized(false), mbVsync(true),
 		  mbWindowGrabbed(false), mbRelativeMouse(false), mbFullscreen(true),
 		  mlMultisampling(0), mfGammaCorrection(1.0f),
@@ -261,6 +264,17 @@ namespace hpl {
 		  mbPolygonOffsetActive(false), mfPolygonOffsetBias(0.0f),
 		  mfPolygonOffsetSlopeScaleBias(0.0f),
 		  mbGuiProjectionBoundsKnown(false), mlActiveTextureUnit(0),
+		  mlCurrentForwardDrawCount(0), mlCurrentForwardTriangleCount(0),
+		  mlCurrentGuiDrawCount(0), mlCurrentGuiQuadCount(0),
+		  mlLastForwardDrawCount(0), mlLastForwardTriangleCount(0),
+		  mlLastGuiDrawCount(0), mlLastGuiQuadCount(0),
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		  mbGuiRenderingEnabledForDiagnostics(true),
+		  mlCurrentSuppressedGuiDrawCount(0),
+		  mlCurrentSuppressedGuiQuadCount(0),
+		  mlLastSuppressedGuiDrawCount(0),
+		  mlLastSuppressedGuiQuadCount(0),
+#endif
 		  mlReportedFailureCount(0)
 	{
 		ResetCachedState();
@@ -304,6 +318,8 @@ namespace hpl {
 	void cLowLevelGraphicsVitaGxm::InvalidateNativeForwardState()
 	{
 		mNativeForwardStateCache.Invalidate();
+		mbForwardMatrixUploadValid = false;
+		mpForwardMatrixProgram = NULL;
 	}
 
 	void cLowLevelGraphicsVitaGxm::ResetCachedState()
@@ -345,6 +361,7 @@ namespace hpl {
 		for(int unit = 0; unit < kMaxTextureUnits; ++unit)
 		{
 			mvTextures[unit] = NULL;
+			mvNativeTextures[unit] = NULL;
 			mvBatchTextureUnitActive[unit] = false;
 			for(int param = 0; param < eTextureParam_LastEnum; ++param)
 				mvTextureEnv[unit][param] = 0;
@@ -513,9 +530,12 @@ namespace hpl {
 	{
 		(void)aVideoMode;
 		(void)abFullscreen;
-		mvScreenSize = cVector2l(
+		const cVector2l screenSize(
 			static_cast<int>(cVitaGxmContext::kScreenWidth),
 			static_cast<int>(cVitaGxmContext::kScreenHeight));
+		if(mvFrameBufferPos != cVector2l(0) || mvFrameBufferSize != screenSize)
+			mNativeForwardStateCache.MarkRasterStateChanged();
+		mvScreenSize = screenSize;
 		mvFrameBufferPos = cVector2l(0);
 		mvFrameBufferSize = mvScreenSize;
 		mbFullscreen = true;
@@ -673,6 +693,32 @@ namespace hpl {
 		return NULL;
 	}
 
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+	iDepthStencilBuffer*
+	cLowLevelGraphicsVitaGxm::
+		CreateDepthStencilBufferInMemoryDomainForDiagnostics(
+			const cVector2l& avSize, int alDepthBits, int alStencilBits,
+			eVitaGxmMemoryDomain aRequestedMemoryDomain)
+	{
+		if(!mbInitialized || !mGxmContext.IsInitialized() ||
+			!VitaGxmMemoryDomainIsValid(aRequestedMemoryDomain) ||
+			(aRequestedMemoryDomain ==
+				eVitaGxmMemoryDomain_DedicatedCdram &&
+				(alDepthBits != 16 || alStencilBits != 0)))
+		{
+			ReportUnsupported(
+				"diagnostics depth/stencil memory-domain request");
+			return NULL;
+		}
+		cDepthStencilBufferVitaGxm* pBuffer =
+			new cDepthStencilBufferVitaGxm(avSize, alDepthBits,
+				alStencilBits, &mGxmContext, aRequestedMemoryDomain);
+		if(pBuffer->IsValid()) return pBuffer;
+		delete pBuffer;
+		return NULL;
+	}
+#endif
+
 	iOcclusionQuery* cLowLevelGraphicsVitaGxm::CreateOcclusionQuery()
 	{
 		ReportUnsupported("CreateOcclusionQuery");
@@ -699,6 +745,7 @@ namespace hpl {
 		}
 		// sceGxmBeginScene establishes a fresh native state domain.
 		InvalidateNativeForwardState();
+		ResetFrameCounters();
 		if(mGxmContext.BeginFrame()) return true;
 		ReportContextFailure("BeginFrame");
 		return false;
@@ -813,7 +860,8 @@ namespace hpl {
 			return;
 		}
 		const bool ended = mGxmContext.EndFrame();
-		if(!ended) ReportContextFailure("EndFrame");
+		if(ended) PublishFrameCounters();
+		else ReportContextFailure("EndFrame");
 		if(!mGxmContext.IsFrameActive() && mpCurrentFrameBuffer != NULL)
 		{
 			mpCurrentFrameBuffer->PostBindUpdate();
@@ -821,6 +869,20 @@ namespace hpl {
 			mvFrameBufferPos = cVector2l(0);
 			mvFrameBufferSize = mvScreenSize;
 		}
+	}
+
+	bool cLowLevelGraphicsVitaGxm::BeginResourceRetirementBatch()
+	{
+		if(!mGxmContext.IsInitialized()) return false;
+		if(mGxmContext.BeginRetirementBatch()) return true;
+		ReportContextFailure("BeginRetirementBatch");
+		return false;
+	}
+
+	void cLowLevelGraphicsVitaGxm::EndResourceRetirementBatch()
+	{
+		if(!mGxmContext.EndRetirementBatch())
+			ReportContextFailure("EndRetirementBatch");
 	}
 
 	void cLowLevelGraphicsVitaGxm::CopyFrameBufferToTexure(
@@ -926,10 +988,47 @@ namespace hpl {
 	cBitmap* cLowLevelGraphicsVitaGxm::CopyFrameBufferToBitmap(
 		const cVector2l& avScreenPos, const cVector2l& avScreenSize)
 	{
-		(void)avScreenPos;
-		(void)avScreenSize;
-		ReportUnsupported("CopyFrameBufferToBitmap");
-		return NULL;
+		const cVector2l size = avScreenSize.x < 0 || avScreenSize.y < 0
+			? cVector2l(mvScreenSize.x - avScreenPos.x,
+				mvScreenSize.y - avScreenPos.y) : avScreenSize;
+		if(avScreenPos.x < 0 || avScreenPos.y < 0 || size.x <= 0 ||
+			size.y <= 0 || avScreenPos.x > mvScreenSize.x - size.x ||
+			avScreenPos.y > mvScreenSize.y - size.y)
+		{
+			ReportUnsupported("CopyFrameBufferToBitmap rectangle");
+			return NULL;
+		}
+
+		cBitmap* pBitmap = hplNew(cBitmap, ());
+		pBitmap->CreateData(cVector3l(size.x, size.y, 1),
+			ePixelFormat_RGBA, 0, 0);
+		cBitmapData* pData = pBitmap->GetData(0, 0);
+		if(pData == NULL || pData->mpData == NULL ||
+			!mGxmContext.CopyPresentedColorSurfaceToRgba8(pData->mpData,
+				static_cast<unsigned int>(size.x) * 4u,
+				static_cast<unsigned int>(avScreenPos.x),
+				static_cast<unsigned int>(avScreenPos.y),
+				static_cast<unsigned int>(size.x),
+				static_cast<unsigned int>(size.y)))
+		{
+			ReportContextFailure("CopyPresentedColorSurfaceToRgba8");
+			hplDelete(pBitmap);
+			return NULL;
+		}
+		return pBitmap;
+	}
+
+	bool cLowLevelGraphicsVitaGxm::CopyPresentedFrameBufferToHalfRgb8(
+		unsigned char* apDestination, unsigned int alDestinationPitch)
+	{
+		InvalidateNativeForwardState();
+		if(!mGxmContext.CopyPresentedColorSurfaceToHalfRgb8(
+			apDestination, alDestinationPitch))
+		{
+			ReportContextFailure("CopyPresentedColorSurfaceToHalfRgb8");
+			return false;
+		}
+		return true;
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetCurrentFrameBuffer(
@@ -974,6 +1073,8 @@ namespace hpl {
 		}
 		if(mpCurrentFrameBuffer == apFrameBuffer)
 		{
+			if(mvFrameBufferPos != avPos || mvFrameBufferSize != viewSize)
+				mNativeForwardStateCache.MarkRasterStateChanged();
 			mvFrameBufferPos = avPos;
 			mvFrameBufferSize = viewSize;
 			return;
@@ -983,6 +1084,30 @@ namespace hpl {
 		// a frame. Every real target transition, however, is a GXM scene boundary.
 		if(mpCurrentFrameBuffer == NULL && apFrameBuffer == NULL)
 		{
+			if(mvFrameBufferPos != avPos || mvFrameBufferSize != viewSize)
+				mNativeForwardStateCache.MarkRasterStateChanged();
+			mvFrameBufferPos = avPos;
+			mvFrameBufferSize = viewSize;
+			return;
+		}
+		if(!mGxmContext.IsFrameActive() && pNativeFrameBuffer != NULL)
+		{
+			// The forward renderer's first useful pass is its smaller scene-color
+			// target. Beginning there avoids an empty 960x544 GXM scene and its
+			// otherwise redundant depth load/store before the final composite.
+			InvalidateNativeForwardState();
+			ResetFrameCounters();
+			if(!mGxmContext.BeginFrameOffscreen(
+				pNativeFrameBuffer->GetNativeRenderTarget(),
+				pNativeFrameBuffer->GetNativeColorSurface(),
+				pNativeFrameBuffer->GetNativeDepthStencilSurface(),
+				static_cast<unsigned int>(targetSize.x),
+				static_cast<unsigned int>(targetSize.y)))
+			{
+				ReportContextFailure("BeginFrameOffscreen");
+				return;
+			}
+			mpCurrentFrameBuffer = apFrameBuffer;
 			mvFrameBufferPos = avPos;
 			mvFrameBufferSize = viewSize;
 			return;
@@ -1044,35 +1169,52 @@ namespace hpl {
 	void cLowLevelGraphicsVitaGxm::SetColorWriteActive(bool abR, bool abG,
 		bool abB, bool abA)
 	{
+		if(mvColorWriteActive[0] == abR && mvColorWriteActive[1] == abG &&
+			mvColorWriteActive[2] == abB && mvColorWriteActive[3] == abA)
+			return;
 		mvColorWriteActive[0] = abR;
 		mvColorWriteActive[1] = abG;
 		mvColorWriteActive[2] = abB;
 		mvColorWriteActive[3] = abA;
+		mNativeForwardStateCache.MarkFragmentStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetDepthWriteActive(bool abX)
 	{
+		if(mbDepthWriteActive == abX) return;
 		mbDepthWriteActive = abX;
+		if(mbDepthTestActive)
+			mNativeForwardStateCache.MarkRasterStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetCullActive(bool abX)
 	{
+		if(mbCullActive == abX) return;
 		mbCullActive = abX;
+		mNativeForwardStateCache.MarkRasterStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetCullMode(eCullMode aMode)
 	{
+		if(mCullMode == aMode) return;
 		mCullMode = aMode;
+		if(mbCullActive)
+			mNativeForwardStateCache.MarkRasterStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetDepthTestActive(bool abX)
 	{
+		if(mbDepthTestActive == abX) return;
 		mbDepthTestActive = abX;
+		mNativeForwardStateCache.MarkRasterStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetDepthTestFunc(eDepthTestFunc aFunc)
 	{
+		if(mDepthTestFunc == aFunc) return;
 		mDepthTestFunc = aFunc;
+		if(mbDepthTestActive)
+			mNativeForwardStateCache.MarkRasterStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetAlphaTestActive(bool abX)
@@ -1089,18 +1231,34 @@ namespace hpl {
 
 	void cLowLevelGraphicsVitaGxm::SetStencilActive(bool abX)
 	{
+		if(mbStencilActive == abX) return;
 		mbStencilActive = abX;
+		mNativeForwardStateCache.MarkRasterStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetStencilWriteMask(unsigned int alMask)
 	{
+		if(mlStencilWriteMask == alMask) return;
 		mlStencilWriteMask = alMask;
+		if(mbStencilActive)
+			mNativeForwardStateCache.MarkRasterStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetStencil(eStencilFunc aFunc, int alRef,
 		unsigned int aMask, eStencilOp aFailOp, eStencilOp aZFailOp,
 		eStencilOp aZPassOp)
 	{
+		const bool stateChanged =
+			mFrontStencil.mFunc != aFunc || mFrontStencil.mlRef != alRef ||
+			mFrontStencil.mlReadMask != aMask ||
+			mFrontStencil.mFailOp != aFailOp ||
+			mFrontStencil.mDepthFailOp != aZFailOp ||
+			mFrontStencil.mDepthPassOp != aZPassOp ||
+			mBackStencil.mFunc != aFunc || mBackStencil.mlRef != alRef ||
+			mBackStencil.mlReadMask != aMask ||
+			mBackStencil.mFailOp != aFailOp ||
+			mBackStencil.mDepthFailOp != aZFailOp ||
+			mBackStencil.mDepthPassOp != aZPassOp;
 		mFrontStencil.mFunc = aFunc;
 		mFrontStencil.mlRef = alRef;
 		mFrontStencil.mlReadMask = aMask;
@@ -1109,6 +1267,8 @@ namespace hpl {
 		mFrontStencil.mDepthPassOp = aZPassOp;
 		mBackStencil = mFrontStencil;
 		mbStencilTwoSided = false;
+		if(mbStencilActive && stateChanged)
+			mNativeForwardStateCache.MarkRasterStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetStencilTwoSide(
@@ -1118,6 +1278,19 @@ namespace hpl {
 		eStencilOp aBackFailOp, eStencilOp aBackZFailOp,
 		eStencilOp aBackZPassOp)
 	{
+		const bool stateChanged =
+			mFrontStencil.mFunc != aFrontFunc ||
+			mFrontStencil.mlRef != alRef ||
+			mFrontStencil.mlReadMask != aMask ||
+			mFrontStencil.mFailOp != aFrontFailOp ||
+			mFrontStencil.mDepthFailOp != aFrontZFailOp ||
+			mFrontStencil.mDepthPassOp != aFrontZPassOp ||
+			mBackStencil.mFunc != aBackFunc ||
+			mBackStencil.mlRef != alRef ||
+			mBackStencil.mlReadMask != aMask ||
+			mBackStencil.mFailOp != aBackFailOp ||
+			mBackStencil.mDepthFailOp != aBackZFailOp ||
+			mBackStencil.mDepthPassOp != aBackZPassOp;
 		mFrontStencil.mFunc = aFrontFunc;
 		mFrontStencil.mlRef = alRef;
 		mFrontStencil.mlReadMask = aMask;
@@ -1131,18 +1304,25 @@ namespace hpl {
 		mBackStencil.mDepthFailOp = aBackZFailOp;
 		mBackStencil.mDepthPassOp = aBackZPassOp;
 		mbStencilTwoSided = true;
+		if(mbStencilActive && stateChanged)
+			mNativeForwardStateCache.MarkRasterStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetScissorActive(bool abX)
 	{
+		if(mbScissorActive == abX) return;
 		mbScissorActive = abX;
+		mNativeForwardStateCache.MarkRasterStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetScissorRect(
 		const cVector2l& avPos, const cVector2l& avSize)
 	{
+		if(mvScissorPos == avPos && mvScissorSize == avSize) return;
 		mvScissorPos = avPos;
 		mvScissorSize = avSize;
+		if(mbScissorActive)
+			mNativeForwardStateCache.MarkRasterStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetClipPlane(
@@ -1186,38 +1366,60 @@ namespace hpl {
 
 	void cLowLevelGraphicsVitaGxm::SetBlendActive(bool abX)
 	{
+		if(mbBlendActive == abX) return;
 		mbBlendActive = abX;
+		mNativeForwardStateCache.MarkFragmentStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetBlendFunc(
 		eBlendFunc aSrcFactor, eBlendFunc aDestFactor)
 	{
+		const bool stateChanged =
+			mBlendSrcColor != aSrcFactor ||
+			mBlendDestColor != aDestFactor ||
+			mBlendSrcAlpha != aSrcFactor ||
+			mBlendDestAlpha != aDestFactor;
 		mBlendSrcColor = aSrcFactor;
 		mBlendDestColor = aDestFactor;
 		mBlendSrcAlpha = aSrcFactor;
 		mBlendDestAlpha = aDestFactor;
+		if(mbBlendActive && stateChanged)
+			mNativeForwardStateCache.MarkFragmentStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetBlendFuncSeparate(
 		eBlendFunc aSrcFactorColor, eBlendFunc aDestFactorColor,
 		eBlendFunc aSrcFactorAlpha, eBlendFunc aDestFactorAlpha)
 	{
+		const bool stateChanged =
+			mBlendSrcColor != aSrcFactorColor ||
+			mBlendDestColor != aDestFactorColor ||
+			mBlendSrcAlpha != aSrcFactorAlpha ||
+			mBlendDestAlpha != aDestFactorAlpha;
 		mBlendSrcColor = aSrcFactorColor;
 		mBlendDestColor = aDestFactorColor;
 		mBlendSrcAlpha = aSrcFactorAlpha;
 		mBlendDestAlpha = aDestFactorAlpha;
+		if(mbBlendActive && stateChanged)
+			mNativeForwardStateCache.MarkFragmentStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetPolygonOffsetActive(bool abX)
 	{
+		if(mbPolygonOffsetActive == abX) return;
 		mbPolygonOffsetActive = abX;
+		mNativeForwardStateCache.MarkRasterStateChanged();
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetPolygonOffset(
 		float afBias, float afSlopeScaleBias)
 	{
+		const bool stateChanged = mfPolygonOffsetBias != afBias ||
+			mfPolygonOffsetSlopeScaleBias != afSlopeScaleBias;
 		mfPolygonOffsetBias = afBias;
 		mfPolygonOffsetSlopeScaleBias = afSlopeScaleBias;
+		if(mbPolygonOffsetActive && stateChanged)
+			mNativeForwardStateCache.MarkRasterStateChanged();
 	}
 
 	bool cLowLevelGraphicsVitaGxm::IsValidMatrixType(eMatrix aMtxType) const
@@ -1345,6 +1547,8 @@ namespace hpl {
 			return;
 		}
 		mvTextures[alUnit] = apTex;
+		mvNativeTextures[alUnit] = apTex != NULL
+			? dynamic_cast<cTextureVitaGxm *>(apTex) : NULL;
 	}
 
 	void cLowLevelGraphicsVitaGxm::SetActiveTextureUnit(unsigned int alUnit)
@@ -1384,6 +1588,8 @@ namespace hpl {
 		if(pContext == NULL || mvFrameBufferSize.x <= 0 ||
 			mvFrameBufferSize.y <= 0)
 			return false;
+		if(mNativeForwardStateCache.CanReuseRasterStateWithoutKey())
+			return true;
 
 		cVitaGxmForwardRasterStateKey rasterState;
 		rasterState.mbDepthTestActive = mbDepthTestActive;
@@ -1437,7 +1643,12 @@ namespace hpl {
 			rasterState.mlScissorHeight = mvScissorSize.y;
 		}
 		if(!mNativeForwardStateCache.NeedsRasterStateApply(rasterState))
+		{
+			// A setter may have changed state which is currently disabled and thus
+			// canonicalizes to the same native key. Commit the new revision only.
+			mNativeForwardStateCache.CommitRasterState(rasterState);
 			return true;
+		}
 		// A rejected conversion can occur after earlier native setters. Do not let
 		// that partial attempt masquerade as the last successfully applied state.
 		mNativeForwardStateCache.InvalidateRasterState();
@@ -1569,35 +1780,32 @@ namespace hpl {
 	bool cLowLevelGraphicsVitaGxm::UploadForwardMatrices(
 		cGpuProgramVitaGxm& aProgram)
 	{
-		const eVitaGxmForwardProgram program = aProgram.GetForwardProgram();
-		const cVitaGxmForwardUniformContract* pUniform = NULL;
+		const cMatrixf& projection = mvMatrices[eMatrix_Projection];
 		const cMatrixf& modelView = mvMatrices[eMatrix_ModelView];
+		if(mbForwardMatrixUploadValid &&
+			mpForwardMatrixProgram == &aProgram &&
+			mLastForwardProjectionMatrix == projection &&
+			mLastForwardModelViewMatrix == modelView)
+		{
+			return true;
+		}
+
 		const cMatrixf modelViewProjection = MultiplyMatrices(
-			mvMatrices[eMatrix_Projection], modelView);
-		if(!VitaGxmFindForwardUniform(program,
-			eVitaGxmForwardStage_Vertex,
-			"gl_ModelViewProjectionMatrix", pUniform) || pUniform == NULL ||
-			!aProgram.SetBuiltInMatrix("gl_ModelViewProjectionMatrix",
-				modelViewProjection))
+			projection, modelView);
+		cMatrixf normalMatrix = cMatrixf::Identity;
+		const cMatrixf* pNormalMatrix = NULL;
+		if(aProgram.UsesBuiltInNormalMatrix())
+		{
+			(void)VitaGxmBuildAffineNormalMatrix(modelView, normalMatrix);
+			pNormalMatrix = &normalMatrix;
+		}
+		if(!aProgram.SetBuiltInMatrices(modelViewProjection, modelView,
+			pNormalMatrix))
 			return false;
-
-		if(VitaGxmFindForwardUniform(program,
-			eVitaGxmForwardStage_Vertex, "gl_ModelViewMatrix", pUniform))
-		{
-			if(pUniform == NULL ||
-				!aProgram.SetBuiltInMatrix("gl_ModelViewMatrix", modelView))
-				return false;
-		}
-
-		if(VitaGxmFindForwardUniform(program,
-			eVitaGxmForwardStage_Vertex, "gl_NormalMatrix", pUniform))
-		{
-			const cMatrixf normalMatrix = cMath::MatrixInverse(
-				modelView.GetRotation()).GetTranspose();
-			if(pUniform == NULL ||
-				!aProgram.SetBuiltInMatrix("gl_NormalMatrix", normalMatrix))
-				return false;
-		}
+		mLastForwardProjectionMatrix = projection;
+		mLastForwardModelViewMatrix = modelView;
+		mpForwardMatrixProgram = &aProgram;
+		mbForwardMatrixUploadValid = true;
 		return true;
 	}
 
@@ -1622,8 +1830,7 @@ namespace hpl {
 			const cVitaGxmTexture2D *pNativeTexture = NULL;
 			if(mvTextures[textureUnit] != NULL)
 			{
-				cTextureVitaGxm *pTexture =
-					dynamic_cast<cTextureVitaGxm *>(mvTextures[textureUnit]);
+				cTextureVitaGxm *pTexture = mvNativeTextures[textureUnit];
 				if(pTexture == NULL ||
 					(cube && pTexture->GetType() != eTextureType_CubeMap) ||
 					(!cube && pTexture->GetType() == eTextureType_CubeMap))
@@ -1649,13 +1856,20 @@ namespace hpl {
 				ReportUnsupported("forward draw with an invalid native texture");
 				return false;
 			}
+			const SceGxmTexture* pTexture =
+				pNativeTexture->GetNativeTexture();
+			if(!mNativeForwardStateCache.NeedsFragmentTextureBind(
+				resourceIndex, pTexture))
+				continue;
 			const int result = sceGxmSetFragmentTexture(pContext,
-				resourceIndex, pNativeTexture->GetNativeTexture());
+				resourceIndex, pTexture);
 			if(result < 0)
 			{
 				ReportNativeFailure("sceGxmSetFragmentTexture", result);
 				return false;
 			}
+			(void)mNativeForwardStateCache.CommitFragmentTexture(
+				resourceIndex, pTexture);
 		}
 		return true;
 	}
@@ -1712,41 +1926,60 @@ namespace hpl {
 		if(pProgram == NULL || !pProgram->IsLinked() ||
 			pProgram->GetVertexProgram() == NULL)
 		{
+			mNativeForwardStateCache.InvalidateResolvedFragmentProgram();
 			ReportUnsupported("DrawForwardMesh without a linked native program");
 			return false;
 		}
 
-		cVitaGxmFragmentProgramState fragmentState;
-		fragmentState.mlColorMask = SCE_GXM_COLOR_MASK_NONE;
-		if(mvColorWriteActive[0])
-			fragmentState.mlColorMask |= SCE_GXM_COLOR_MASK_R;
-		if(mvColorWriteActive[1])
-			fragmentState.mlColorMask |= SCE_GXM_COLOR_MASK_G;
-		if(mvColorWriteActive[2])
-			fragmentState.mlColorMask |= SCE_GXM_COLOR_MASK_B;
-		if(mvColorWriteActive[3])
-			fragmentState.mlColorMask |= SCE_GXM_COLOR_MASK_A;
-		fragmentState.mbBlendEnabled = mbBlendActive;
-		if(mbBlendActive &&
-			(!ToGxmBlendFactor(mBlendSrcColor,
-				fragmentState.mColorSourceFactor) ||
-			 !ToGxmBlendFactor(mBlendDestColor,
-				fragmentState.mColorDestinationFactor) ||
-			 !ToGxmBlendFactor(mBlendSrcAlpha,
-				fragmentState.mAlphaSourceFactor) ||
-			 !ToGxmBlendFactor(mBlendDestAlpha,
-				fragmentState.mAlphaDestinationFactor)))
+		SceGxmFragmentProgram *pFragmentProgram = NULL;
+		const void* pResolvedFragmentProgram = NULL;
+		const uint64_t programGeneration = pProgram->GetNativeGeneration();
+		if(mNativeForwardStateCache.TryGetResolvedFragmentProgram(pProgram,
+			programGeneration, pResolvedFragmentProgram))
 		{
-			ReportUnsupported("DrawForwardMesh with invalid blend state");
-			return false;
+			pFragmentProgram = const_cast<SceGxmFragmentProgram *>(
+				static_cast<const SceGxmFragmentProgram *>(
+					pResolvedFragmentProgram));
 		}
-
-		SceGxmFragmentProgram *pFragmentProgram =
-			pProgram->GetOrCreateFragmentProgram(fragmentState);
-		if(pFragmentProgram == NULL)
+		else
 		{
-			ReportUnsupported("DrawForwardMesh fragment program patching");
-			return false;
+			// A program switch, relink or baked fragment-state change ends the
+			// previous resolved identity before any conversion/patching can fail.
+			mNativeForwardStateCache.InvalidateResolvedFragmentProgram();
+			cVitaGxmFragmentProgramState fragmentState;
+			fragmentState.mlColorMask = SCE_GXM_COLOR_MASK_NONE;
+			if(mvColorWriteActive[0])
+				fragmentState.mlColorMask |= SCE_GXM_COLOR_MASK_R;
+			if(mvColorWriteActive[1])
+				fragmentState.mlColorMask |= SCE_GXM_COLOR_MASK_G;
+			if(mvColorWriteActive[2])
+				fragmentState.mlColorMask |= SCE_GXM_COLOR_MASK_B;
+			if(mvColorWriteActive[3])
+				fragmentState.mlColorMask |= SCE_GXM_COLOR_MASK_A;
+			fragmentState.mbBlendEnabled = mbBlendActive;
+			if(mbBlendActive &&
+				(!ToGxmBlendFactor(mBlendSrcColor,
+					fragmentState.mColorSourceFactor) ||
+				 !ToGxmBlendFactor(mBlendDestColor,
+					fragmentState.mColorDestinationFactor) ||
+				 !ToGxmBlendFactor(mBlendSrcAlpha,
+					fragmentState.mAlphaSourceFactor) ||
+				 !ToGxmBlendFactor(mBlendDestAlpha,
+					fragmentState.mAlphaDestinationFactor)))
+			{
+				ReportUnsupported("DrawForwardMesh with invalid blend state");
+				return false;
+			}
+
+			pFragmentProgram =
+				pProgram->GetOrCreateFragmentProgram(fragmentState);
+			if(pFragmentProgram == NULL)
+			{
+				ReportUnsupported("DrawForwardMesh fragment program patching");
+				return false;
+			}
+			(void)mNativeForwardStateCache.CommitResolvedFragmentProgram(
+				pProgram, programGeneration, pFragmentProgram);
 		}
 
 		SceGxmContext *pContext = mGxmContext.GetNativeContext();
@@ -1778,6 +2011,13 @@ namespace hpl {
 			ReportNativeFailure("forward mesh submission", result);
 			return false;
 		}
+		if(mlCurrentForwardDrawCount != UINT32_MAX)
+			++mlCurrentForwardDrawCount;
+		const unsigned int triangles = alIndexCount / 3u;
+		if(mlCurrentForwardTriangleCount <= UINT32_MAX - triangles)
+			mlCurrentForwardTriangleCount += triangles;
+		else
+			mlCurrentForwardTriangleCount = UINT32_MAX;
 		return true;
 	}
 
@@ -2004,6 +2244,18 @@ namespace hpl {
 			return false;
 		}
 		if(!EnsureFrameActive()) return false;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		if(!mbGuiRenderingEnabledForDiagnostics)
+		{
+			if(mlCurrentSuppressedGuiDrawCount != UINT32_MAX)
+				++mlCurrentSuppressedGuiDrawCount;
+			if(mlCurrentSuppressedGuiQuadCount <= UINT32_MAX - alQuadCount)
+				mlCurrentSuppressedGuiQuadCount += alQuadCount;
+			else
+				mlCurrentSuppressedGuiQuadCount = UINT32_MAX;
+			return true;
+		}
+#endif
 		SceGxmContext* pContext = mGxmContext.GetNativeContext();
 		if(pContext == NULL || mvFrameBufferSize.x <= 0 ||
 			mvFrameBufferSize.y <= 0)
@@ -2032,11 +2284,15 @@ namespace hpl {
 				ReportContextFailure("DrawColorQuads");
 				return false;
 			}
+			if(mlCurrentGuiDrawCount != UINT32_MAX) ++mlCurrentGuiDrawCount;
+			if(mlCurrentGuiQuadCount <= UINT32_MAX - alQuadCount)
+				mlCurrentGuiQuadCount += alQuadCount;
+			else
+				mlCurrentGuiQuadCount = UINT32_MAX;
 			return true;
 		}
 
-		cTextureVitaGxm* pTexture =
-			dynamic_cast<cTextureVitaGxm*>(mvTextures[0]);
+		cTextureVitaGxm* pTexture = mvNativeTextures[0];
 		if(pTexture == NULL)
 		{
 			ReportUnsupported("GUI draw with a texture from another backend");
@@ -2077,7 +2333,36 @@ namespace hpl {
 			ReportContextFailure("DrawGuiQuads");
 			return false;
 		}
+		if(mlCurrentGuiDrawCount != UINT32_MAX) ++mlCurrentGuiDrawCount;
+		if(mlCurrentGuiQuadCount <= UINT32_MAX - alQuadCount)
+			mlCurrentGuiQuadCount += alQuadCount;
+		else
+			mlCurrentGuiQuadCount = UINT32_MAX;
 		return true;
+	}
+
+	void cLowLevelGraphicsVitaGxm::ResetFrameCounters()
+	{
+		mlCurrentForwardDrawCount = 0;
+		mlCurrentForwardTriangleCount = 0;
+		mlCurrentGuiDrawCount = 0;
+		mlCurrentGuiQuadCount = 0;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlCurrentSuppressedGuiDrawCount = 0;
+		mlCurrentSuppressedGuiQuadCount = 0;
+#endif
+	}
+
+	void cLowLevelGraphicsVitaGxm::PublishFrameCounters()
+	{
+		mlLastForwardDrawCount = mlCurrentForwardDrawCount;
+		mlLastForwardTriangleCount = mlCurrentForwardTriangleCount;
+		mlLastGuiDrawCount = mlCurrentGuiDrawCount;
+		mlLastGuiQuadCount = mlCurrentGuiQuadCount;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mlLastSuppressedGuiDrawCount = mlCurrentSuppressedGuiDrawCount;
+		mlLastSuppressedGuiQuadCount = mlCurrentSuppressedGuiQuadCount;
+#endif
 	}
 
 	void cLowLevelGraphicsVitaGxm::DrawTriangle(tVertexVec& avVtx)

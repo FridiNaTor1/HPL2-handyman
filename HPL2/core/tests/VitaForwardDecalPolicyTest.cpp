@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 
@@ -121,44 +122,124 @@ namespace
 			"world reflections and decal material types independently block static batching");
 	}
 
-	void TestReusedShaderContract()
+	void TestSpatialLightingBatchPolicy()
 	{
 		using namespace hpl;
-		const eVitaGxmForwardProgram litPrograms[] = {
+		cVitaForwardDecalBatchCell origin;
+		cVitaForwardDecalBatchCell positive;
+		cVitaForwardDecalBatchCell negative;
+		Check(VitaForwardDecalBuildBatchCell(0.0f, 0.49f, 0.5f,
+			origin) && origin.mlX == 0 && origin.mlY == 0 && origin.mlZ == 1,
+			"positive coordinates use half-open 0.5 metre cells");
+		Check(VitaForwardDecalBuildBatchCell(0.5f, 1.0f, 1.5f,
+			positive) && positive.mlX == 1 && positive.mlY == 2 &&
+			positive.mlZ == 3,
+			"positive cell boundaries quantize exactly");
+		Check(VitaForwardDecalBuildBatchCell(-0.01f, -0.5f, -0.51f,
+			negative) && negative.mlX == -1 && negative.mlY == -1 &&
+			negative.mlZ == -2,
+			"negative coordinates use floor rather than truncation");
+		Check(!VitaForwardDecalBuildBatchCell(
+			std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f, origin) &&
+			!VitaForwardDecalBuildBatchCell(
+				std::numeric_limits<float>::infinity(), 0.0f, 0.0f, origin),
+			"non-finite coordinates fail closed instead of producing a batch key");
+		Check(VitaForwardDecalBatchCellsMatch(
+				cVitaForwardDecalBatchCell(1, 2, 3),
+				cVitaForwardDecalBatchCell(1, 2, 3)) &&
+			!VitaForwardDecalBatchCellsMatch(
+				cVitaForwardDecalBatchCell(1, 2, 3),
+				cVitaForwardDecalBatchCell(1, 2, 4)),
+			"spatial batch keys match only in all three dimensions");
+		Check(VitaForwardDecalBatchCellLess(
+				cVitaForwardDecalBatchCell(-1, 9, 9),
+				cVitaForwardDecalBatchCell(0, 0, 0)) &&
+			VitaForwardDecalBatchCellLess(
+				cVitaForwardDecalBatchCell(0, 1, 9),
+				cVitaForwardDecalBatchCell(0, 2, 0)) &&
+			!VitaForwardDecalBatchCellLess(
+				cVitaForwardDecalBatchCell(0, 2, 0),
+				cVitaForwardDecalBatchCell(0, 2, 0)),
+			"batch keys provide a strict lexicographic ordering");
+		Check(VitaForwardDecalCanShareSpatialLightingBatch(
+				eVitaForwardDecalBlendBehavior_Alpha) &&
+			!VitaForwardDecalCanShareSpatialLightingBatch(
+				eVitaForwardDecalBlendBehavior_Add) &&
+			!VitaForwardDecalCanShareSpatialLightingBatch(
+				eVitaForwardDecalBlendBehavior_Replace) &&
+			!VitaForwardDecalCanShareSpatialLightingBatch(
+				eVitaForwardDecalBlendBehavior_PremultipliedAlpha) &&
+			!VitaForwardDecalCanShareSpatialLightingBatch(
+				eVitaForwardDecalBlendBehavior_Multiply) &&
+			!VitaForwardDecalCanShareSpatialLightingBatch(
+				eVitaForwardDecalBlendBehavior_Invalid),
+			"only authored alpha decals use the first bounded spatial lighting batch policy");
+	}
+
+	void TestDedicatedShaderContract()
+	{
+		using namespace hpl;
+		const eVitaGxmForwardProgram ordinaryPrograms[] = {
 			eVitaGxmForwardProgram_Solid,
 			eVitaGxmForwardProgram_SolidShadow,
 			eVitaGxmForwardProgram_SolidShadowGobo
 		};
-		std::string source;
 		for(size_t i = 0;
-			i < sizeof(litPrograms) / sizeof(litPrograms[0]); ++i)
+			i < sizeof(ordinaryPrograms) / sizeof(ordinaryPrograms[0]); ++i)
 		{
 			cVitaGxmForwardShaderSourceView view;
-			Check(VitaGxmGetForwardShaderSource(litPrograms[i],
+			Check(VitaGxmGetForwardShaderSource(ordinaryPrograms[i],
 				eVitaGxmForwardStage_Fragment, view),
-				"every lit decal permutation exposes its fragment shader");
+				"every ordinary solid permutation exposes its fragment shader");
 			if(view.mpSource == NULL) continue;
-			const std::string litSource(view.mpSource, view.mlSourceSize);
-			Check(litSource.find("uniform float uAlphaLimit;") ==
+			const std::string source(view.mpSource, view.mlSourceSize);
+			Check(source.find("uniform float uAlphaLimit;") ==
 					std::string::npos &&
-				litSource.find(
-					"if(diffuseSample.a<uAlphaLimit)discard;") ==
+				source.find("if(diffuseSample.a<0.01)discard;") ==
 						std::string::npos,
-				"lit decals cannot add the regressing dynamic cutoff to ordinary geometry programs");
-			if(litPrograms[i] == eVitaGxmForwardProgram_Solid)
-				source = litSource;
+				"decal alpha policy leaves ordinary solid sources byte-for-byte independent");
 		}
-		Check(!source.empty(),
-			"the lit decal path reuses the pinned solid fragment shader");
-		if(source.empty()) return;
-		Check(source.find("vec3 litColor= vglMul(surfaceDiffuse,uBoxAmbient);") !=
-			std::string::npos &&
-			source.find("light0+light1+light2+light3") != std::string::npos,
-			"reused shader combines box ambient and four local lights");
-		Check(source.find(
-			"gl_FragColor=vec4(litColor,diffuseSample.a);") !=
-				std::string::npos,
-			"lit decal RGB retains diffuse alpha for hardware composition");
+
+		const eVitaGxmForwardProgram decalPrograms[] = {
+			eVitaGxmForwardProgram_LitDecal,
+			eVitaGxmForwardProgram_LitDecalShadow,
+			eVitaGxmForwardProgram_LitDecalShadowGobo
+		};
+		for(size_t i = 0;
+			i < sizeof(decalPrograms) / sizeof(decalPrograms[0]); ++i)
+		{
+			cVitaGxmForwardShaderSourceView view;
+			Check(VitaGxmGetForwardShaderSource(decalPrograms[i],
+				eVitaGxmForwardStage_Fragment, view),
+				"every dedicated lit-decal permutation exposes its fragment shader");
+			if(view.mpSource == NULL) continue;
+			const std::string source(view.mpSource, view.mlSourceSize);
+			const std::string::size_type cutoff =
+				source.find("if(diffuseSample.a<0.01)discard;");
+			const std::string::size_type fog =
+				source.find("float fog=FogAmount();", cutoff);
+			const bool fixedBase = decalPrograms[i] ==
+				eVitaGxmForwardProgram_LitDecal;
+			const std::string::size_type lighting = source.find(fixedBase
+				? "vec3 surfaceDiffuse=diffuseSample.rgb;"
+				: "vec3 normal=normalize(vViewNormal);", cutoff);
+			Check(cutoff != std::string::npos &&
+				fog != std::string::npos && cutoff < fog &&
+				lighting != std::string::npos && cutoff < lighting &&
+				source.find("uAlphaLimit") == std::string::npos,
+				"fixed decal cutoff runs before fog and lighting without a dynamic uniform");
+			Check(source.find(
+					"vec3 litColor= vglMul(surfaceDiffuse,uBoxAmbient);") !=
+						std::string::npos &&
+				(fixedBase
+					? source.find("litColor+=light0;") != std::string::npos
+					: source.find("light0+light1+light2+light3") !=
+						std::string::npos) &&
+				source.find(
+					"gl_FragColor=vec4(litColor,diffuseSample.a);") !=
+						std::string::npos,
+				"dedicated decal shaders retain ambient, compiled lights and authored alpha");
+		}
 
 		cVitaGxmForwardShaderSourceView transView;
 		Check(VitaGxmGetForwardShaderSource(
@@ -191,25 +272,42 @@ namespace
 			source.find(
 				"VitaForwardDecalBlendBehaviorFromMaterialBlendMode(") !=
 				std::string::npos &&
-			source.find("RenderLitDecal(pObject, pMaterial)") !=
+			source.find("RenderLitDecal(pObject, pMaterial,") !=
 				std::string::npos,
 			"decal iteration selects the explicit-lighting policy");
 		const std::string::size_type begin =
 			source.find("void cRendererVitaForward::RenderLitDecal");
 		const std::string::size_type end =
 			source.find("void cRendererVitaForward::RenderDecals", begin);
+		const std::string litBody =
+			begin != std::string::npos && end != std::string::npos
+				? source.substr(begin, end - begin) : std::string();
 		Check(begin != std::string::npos && end != std::string::npos &&
-			source.substr(begin, end - begin).find("SelectLightsForObject") !=
+			litBody.find("SelectLightsForObject") !=
 				std::string::npos &&
-			source.substr(begin, end - begin).find("UploadObjectLights") !=
+			litBody.find("UploadObjectLights") !=
 				std::string::npos &&
-			source.substr(begin, end - begin).find("SetupForwardFog") !=
+			litBody.find("SetupForwardFog") !=
 				std::string::npos &&
-			source.substr(begin, end - begin).find(
+			litBody.find(
 				"eVitaForwardDecalBlendBehavior_Add") != std::string::npos &&
-			source.substr(begin, end - begin).find("mlAlphaLimit") ==
+			litBody.find("mlAlphaLimit") ==
 				std::string::npos,
-			"lit decals share bounded lights and blend-correct fog without mutating ordinary shader cutoff state");
+			"lit decals retain bounded lights and blend-correct fog without dynamic cutoff state");
+		Check(litBody.find("pProgram = mpLitDecalProgram") !=
+				std::string::npos &&
+			litBody.find("pProgram = mpLitDecalShadowProgram") !=
+				std::string::npos &&
+			litBody.find("pProgram = mpLitDecalShadowGoboProgram") !=
+				std::string::npos &&
+			litBody.find("pProgram = mpForwardProgram") == std::string::npos &&
+			source.find("CreateInlineProgram(\"VitaForwardLitDecal\"") !=
+				std::string::npos &&
+			source.find("\"VitaForwardLitDecalShadow\"") !=
+				std::string::npos &&
+			source.find("\"VitaForwardLitDecalShadowGobo\"") !=
+				std::string::npos,
+			"lit decal rendering selects only its dedicated base, shadow and gobo programs");
 
 		const std::string::size_type decalsBegin = end;
 		const std::string::size_type decalsEnd =
@@ -219,7 +317,7 @@ namespace
 				? source.substr(decalsBegin, decalsEnd - decalsBegin)
 				: std::string();
 		const std::string::size_type litDraw =
-			decalLoop.find("RenderLitDecal(pObject, pMaterial)");
+			decalLoop.find("RenderLitDecal(pObject, pMaterial,");
 		const std::string::size_type legacyProgram =
 			decalLoop.find("SetProgram(mpTransProgram)", litDraw);
 		const std::string::size_type legacyDraw =
@@ -228,8 +326,11 @@ namespace
 			legacyProgram != std::string::npos &&
 			legacyDraw != std::string::npos && legacyProgram < legacyDraw,
 			"a lit decal cannot leak its program into a following multiply decal");
-		Check(decalLoop.find("mlAlphaLimit") == std::string::npos &&
-			decalLoop.find("SetupTransFog();") != std::string::npos &&
+		Check(decalLoop.find("mpLitDecalProgram != NULL") !=
+				std::string::npos &&
+			decalLoop.find("mlAlphaLimit") == std::string::npos &&
+			decalLoop.find("SetupTransFog(mpTransProgram, mTransVars);") !=
+				std::string::npos &&
 			decalLoop.find("SetFloat(mTransVars.mlFogEnabled, 0.0f)") ==
 				std::string::npos,
 			"multiplicative decals retain blend-aware fog without reintroducing the dynamic cutoff");
@@ -251,14 +352,26 @@ namespace
 				? worldLoader.substr(createDecal, nextFunction - createDecal)
 				: std::string();
 		Check(createDecalBody.find(
-				"pUserData->mbCombine = VitaForwardDecalCanShareLightingBatch(") !=
+				"VitaForwardDecalCanShareLightingBatch(blendBehavior)") !=
 				std::string::npos &&
 			createDecalBody.find(
 				"VitaForwardDecalBlendBehaviorFromMaterialBlendMode(") !=
 					std::string::npos &&
+			createDecalBody.find(
+				"VitaForwardDecalCanShareSpatialLightingBatch(blendBehavior)") !=
+					std::string::npos &&
+			createDecalBody.find("VitaForwardDecalBuildBatchCell(") !=
+				std::string::npos &&
 			createDecalBody.find("pUserData->mbCombine = true") !=
 				std::string::npos,
-			"map loading batches only policy-approved Vita decals while deferred renderers retain their original batching");
+			"map loading spatially bounds source-lit Vita decals while deferred renderers retain their original batching");
+		Check(worldLoader.find("VitaStaticLightingBatchExtentFits(") !=
+				std::string::npos &&
+			worldLoader.find("VitaStaticLightingBatchCellsMatch(") !=
+				std::string::npos &&
+			worldLoader.find("pCurrentObjectUserData->mbCombine == false") !=
+				std::string::npos,
+			"the combination pass caps actual batch extent and isolates both sides of non-combinable runs");
 
 		const std::string staticObjectBody =
 			createStaticObject != std::string::npos &&
@@ -287,7 +400,8 @@ namespace
 int main()
 {
 	TestBlendClassification();
-	TestReusedShaderContract();
+	TestSpatialLightingBatchPolicy();
+	TestDedicatedShaderContract();
 	TestRendererIntegration();
 	if(gFailures != 0)
 	{

@@ -72,8 +72,9 @@ namespace
 				}
 			}
 		}
-		Check(admittedStages == 26,
-			"the compiler gate admits exactly thirteen two-stage catalog programs");
+		Check(admittedStages ==
+			static_cast<unsigned int>(eVitaGxmForwardProgram_Count) * 2u,
+			"the compiler gate admits every two-stage catalog program");
 	}
 
 	void TestFailClosedInputs()

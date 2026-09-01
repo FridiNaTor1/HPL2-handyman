@@ -1,4 +1,4 @@
-Amnesia: The Dark Descent - PS Vita 01.00
+Amnesia: The Dark Descent - PS Vita 01.50
 Corresponding Source and relinking information
 
 This VPK is free software. The engine/game code is licensed under the GNU
@@ -7,7 +7,7 @@ later version. See licenses/GPL-3.0.txt and THIRD_PARTY_NOTICES.txt.
 
 The exact Corresponding Source is distributed beside this VPK as:
 
-  Amnesia-Vita-01.00-source.tar.xz
+  Amnesia-Vita-01.50-source.tar.xz
 
 Keep that archive and SHA256SUMS with the VPK. The archive contains the exact
 source snapshot used for the release, pinned dependency sources and
@@ -31,7 +31,7 @@ preserved in THIRD_PARTY_NOTICES.txt and in the Corresponding Source archive.
 
 The source and VPK deliberately exclude copyrighted Amnesia retail assets and
 all proprietary shader-compiler modules. The Release VPK and Corresponding
-Source instead carry the exact manifest-validated 26-stage GXP cache generated
+Source instead carry the exact manifest-validated 38-stage GXP cache generated
 for the pinned native catalog, so normal users supply only their legally owned
 game data. Production compiles out the runtime compiler and its module-discovery
 path; it needs no compiler module, and a failure of both writable and bundled

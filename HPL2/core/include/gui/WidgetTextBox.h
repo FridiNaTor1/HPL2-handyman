@@ -56,6 +56,19 @@ namespace hpl {
 		void SetCanEdit(bool abX);
 		bool GetCanEdit(){return mbCanEdit;}
 
+		/**
+		 * Use the platform's native screen keyboard when UI-primary activates
+		 * this text box. The setting is opt-in so controller text entry on
+		 * desktop and the existing HPL keyboard remain unchanged.
+		 */
+		void SetUseNativeScreenKeyboard(bool abX);
+		bool GetUseNativeScreenKeyboard() const
+		{
+			return mbUseNativeScreenKeyboard;
+		}
+		bool OpenNativeScreenKeyboard();
+		void CloseNativeScreenKeyboard();
+
 		void SetShowButtons(bool abX) { mbShowButtons = abX; }
 
 		void SetNumericAdd(float afX) { mfNumericAdd = afX; }
@@ -110,6 +123,8 @@ namespace hpl {
 		bool WidgetConsiderSomeCharsIllegal();
 		bool IsIllegalChar(wchar_t alChar);
 		void SetTextUpdated();
+		void UpdateNativeScreenKeyboard();
+		void ApplyNativeScreenKeyboardText(const tWString& asText);
 
 		/////////////////////////
 		// Implemented functions
@@ -133,6 +148,7 @@ namespace hpl {
 
 		bool OnKeyPress(const cGuiMessageData& aData);
 
+		bool OnUIArrowPress(const cGuiMessageData& aData);
 		bool OnUIButtonPress(const cGuiMessageData& aData);
 
 		bool OnEnter(const cGuiMessageData& aData);
@@ -158,6 +174,8 @@ namespace hpl {
 		float mfMaxTextSizeNeg;
 
 		bool mbCanEdit;
+		bool mbUseNativeScreenKeyboard;
+		bool mbNativeScreenKeyboardOpen;
 
 		eWidgetTextBoxInputType mInputType;
 		bool mbShowButtons;

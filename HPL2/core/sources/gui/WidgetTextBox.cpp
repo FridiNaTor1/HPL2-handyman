@@ -35,7 +35,151 @@
 
 #include "gui/WidgetButton.h"
 
+#if defined(HPL2_VITA)
+#include "impl/SDLCompat.h"
+
+#include <psp2/libime.h>
+#include <psp2/sysmodule.h>
+
+#include <string.h>
+#endif
+
 namespace hpl {
+
+#if defined(HPL2_VITA)
+	namespace
+	{
+		struct cVitaNativeTextInputState
+		{
+			cVitaNativeTextInputState()
+				: mpTarget(NULL), mbOpen(false), mbTextDirty(false),
+				  mbFinished(false), mbSubmit(false), mbModuleReady(false),
+				  mbModuleLoadAttempted(false)
+			{
+				memset(mInputText, 0, sizeof(mInputText));
+				memset(mInitialText, 0, sizeof(mInitialText));
+				memset(mWork, 0, sizeof(mWork));
+			}
+
+			cWidgetTextBox* mpTarget;
+			bool mbOpen;
+			bool mbTextDirty;
+			bool mbFinished;
+			bool mbSubmit;
+			bool mbModuleReady;
+			bool mbModuleLoadAttempted;
+			tWString msOriginalText;
+			// libime may use the input buffer for both committed text and its
+			// current pre-edit sequence. Match VitaSDK/SDL's full buffer contract
+			// even though the profile-name caller currently caps input at 20.
+			SceWChar16 mInputText[SCE_IME_MAX_PREEDIT_LENGTH +
+				SCE_IME_MAX_TEXT_LENGTH + 1];
+			SceWChar16 mInitialText[SCE_IME_MAX_TEXT_LENGTH + 1];
+			SceUInt32 mWork[SCE_IME_WORK_BUFFER_SIZE / sizeof(SceUInt32)];
+		};
+
+		cVitaNativeTextInputState gVitaNativeTextInput;
+
+		void VitaImeEventHandler(void* apArg, const SceImeEventData* apEvent)
+		{
+			cVitaNativeTextInputState* pState =
+				static_cast<cVitaNativeTextInputState*>(apArg);
+			if(pState == NULL || apEvent == NULL || !pState->mbOpen)
+				return;
+
+			switch(apEvent->id)
+			{
+			case SCE_IME_EVENT_UPDATE_TEXT:
+				pState->mbTextDirty = true;
+				break;
+			case SCE_IME_EVENT_PRESS_ENTER:
+				pState->mbTextDirty = true;
+				pState->mbFinished = true;
+				pState->mbSubmit = true;
+				break;
+			case SCE_IME_EVENT_PRESS_CLOSE:
+				pState->mbFinished = true;
+				pState->mbSubmit = false;
+				break;
+			default:
+				break;
+			}
+		}
+
+		size_t WideToUtf16(const tWString& asText, SceWChar16* apOutput,
+			size_t alMaxUnits)
+		{
+			if(apOutput == NULL || alMaxUnits == 0) return 0;
+			size_t lOutput = 0;
+			for(size_t i = 0; i < asText.size() && lOutput < alMaxUnits; ++i)
+			{
+				unsigned int lCodepoint =
+					static_cast<unsigned int>(asText[i]);
+				if(lCodepoint >= 0xD800u && lCodepoint <= 0xDFFFu)
+					continue;
+				if(lCodepoint <= 0xFFFFu)
+				{
+					apOutput[lOutput++] = static_cast<SceWChar16>(lCodepoint);
+				}
+				else if(lCodepoint <= 0x10FFFFu && lOutput + 1 < alMaxUnits)
+				{
+					lCodepoint -= 0x10000u;
+					apOutput[lOutput++] = static_cast<SceWChar16>(
+						0xD800u + (lCodepoint >> 10));
+					apOutput[lOutput++] = static_cast<SceWChar16>(
+						0xDC00u + (lCodepoint & 0x3FFu));
+				}
+			}
+			apOutput[lOutput] = 0;
+			return lOutput;
+		}
+
+		tWString Utf16ToWide(const SceWChar16* apText)
+		{
+			tWString sOutput;
+			if(apText == NULL) return sOutput;
+			for(size_t i = 0; apText[i] != 0 &&
+				i < SCE_IME_MAX_TEXT_LENGTH; ++i)
+			{
+				unsigned int lCodepoint = apText[i];
+				if(lCodepoint >= 0xD800u && lCodepoint <= 0xDBFFu &&
+					i + 1 < SCE_IME_MAX_TEXT_LENGTH)
+				{
+					const unsigned int lLow = apText[i + 1];
+					if(lLow >= 0xDC00u && lLow <= 0xDFFFu)
+					{
+						lCodepoint = 0x10000u +
+							((lCodepoint - 0xD800u) << 10) +
+							(lLow - 0xDC00u);
+						++i;
+					}
+					else
+						continue;
+				}
+				else if(lCodepoint >= 0xDC00u && lCodepoint <= 0xDFFFu)
+					continue;
+				sOutput += static_cast<wchar_t>(lCodepoint);
+			}
+			return sOutput;
+		}
+
+		bool PushNativeKeyboardReturn()
+		{
+			SDL_Event event;
+			memset(&event, 0, sizeof(event));
+			event.type = SDL_KEYDOWN;
+			event.key.state = SDL_PRESSED;
+			event.key.repeat = 0;
+			event.key.keysym.scancode = SDL_SCANCODE_RETURN;
+			event.key.keysym.sym = SDLK_RETURN;
+			if(SDL_PushEvent(&event) < 0) return false;
+
+			event.type = SDL_KEYUP;
+			event.key.state = SDL_RELEASED;
+			return SDL_PushEvent(&event) >= 0;
+		}
+	}
+#endif
 
 	int cWidgetTextBox::mlDefaultDecimals = 3;
 
@@ -73,6 +217,8 @@ namespace hpl {
 		mbPressed = false;
 
 		mbCanEdit = true;
+		mbUseNativeScreenKeyboard = false;
+		mbNativeScreenKeyboardOpen = false;
 
 		msIllegalChars = _W("");
 		
@@ -102,6 +248,7 @@ namespace hpl {
 
 	cWidgetTextBox::~cWidgetTextBox()
 	{
+		CloseNativeScreenKeyboard();
 		if(mpSet->IsDestroyingSet()==false)
 		{
 			for(int i=0;i<2;++i)
@@ -195,6 +342,134 @@ namespace hpl {
 				pButton->SetEnabled(mbCanEdit);
 		}
 
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cWidgetTextBox::SetUseNativeScreenKeyboard(bool abX)
+	{
+		if(mbUseNativeScreenKeyboard == abX) return;
+		if(!abX) CloseNativeScreenKeyboard();
+		mbUseNativeScreenKeyboard = abX;
+	}
+
+	//-----------------------------------------------------------------------
+
+	bool cWidgetTextBox::OpenNativeScreenKeyboard()
+	{
+		if(!mbUseNativeScreenKeyboard || !mbCanEdit) return false;
+		if(mlMaxCharacters == 0) return false;
+
+#if defined(HPL2_VITA)
+		cVitaNativeTextInputState& state = gVitaNativeTextInput;
+		if(mbNativeScreenKeyboardOpen && state.mpTarget == this &&
+			state.mbOpen)
+			return true;
+		if(state.mpTarget && state.mpTarget != this)
+			state.mpTarget->CloseNativeScreenKeyboard();
+		else if(state.mpTarget == this)
+			CloseNativeScreenKeyboard();
+
+		if(!state.mbModuleLoadAttempted)
+		{
+			state.mbModuleLoadAttempted = true;
+			const int lModuleResult =
+				sceSysmoduleLoadModule(SCE_SYSMODULE_IME);
+			state.mbModuleReady = lModuleResult >= 0;
+			if(!state.mbModuleReady)
+				Warning("Could not load the Vita system keyboard module "
+					"(0x%08X). Falling back to the HPL keyboard.\n",
+					static_cast<unsigned int>(lModuleResult));
+		}
+		if(!state.mbModuleReady) return false;
+
+		memset(state.mInputText, 0, sizeof(state.mInputText));
+		memset(state.mInitialText, 0, sizeof(state.mInitialText));
+		memset(state.mWork, 0, sizeof(state.mWork));
+		state.msOriginalText = msText;
+		const unsigned int lMaxCharacters = mlMaxCharacters > 0 ?
+			static_cast<unsigned int>(mlMaxCharacters) :
+			static_cast<unsigned int>(SCE_IME_MAX_TEXT_LENGTH);
+		const unsigned int lImeMaxCharacters =
+			lMaxCharacters > SCE_IME_MAX_TEXT_LENGTH ?
+			SCE_IME_MAX_TEXT_LENGTH : lMaxCharacters;
+		WideToUtf16(msText, state.mInitialText, lImeMaxCharacters);
+
+		SceImeParam params;
+		sceImeParamInit(&params);
+		params.supportedLanguages =
+			SCE_IME_LANGUAGE_DANISH |
+			SCE_IME_LANGUAGE_GERMAN |
+			SCE_IME_LANGUAGE_ENGLISH |
+			SCE_IME_LANGUAGE_SPANISH |
+			SCE_IME_LANGUAGE_FRENCH |
+			SCE_IME_LANGUAGE_ITALIAN |
+			SCE_IME_LANGUAGE_DUTCH |
+			SCE_IME_LANGUAGE_NORWEGIAN |
+			SCE_IME_LANGUAGE_POLISH |
+			SCE_IME_LANGUAGE_PORTUGUESE |
+			SCE_IME_LANGUAGE_RUSSIAN |
+			SCE_IME_LANGUAGE_FINNISH |
+			SCE_IME_LANGUAGE_SWEDISH |
+			SCE_IME_LANGUAGE_JAPANESE |
+			SCE_IME_LANGUAGE_KOREAN |
+			SCE_IME_LANGUAGE_SIMPLIFIED_CHINESE |
+			SCE_IME_LANGUAGE_TRADITIONAL_CHINESE |
+			SCE_IME_LANGUAGE_PORTUGUESE_BR |
+			SCE_IME_LANGUAGE_ENGLISH_GB |
+			SCE_IME_LANGUAGE_TURKISH;
+		params.languagesForced = SCE_FALSE;
+		params.type = SCE_IME_TYPE_DEFAULT;
+		params.option = SCE_IME_OPTION_NO_ASSISTANCE;
+		params.work = state.mWork;
+		params.arg = &state;
+		params.handler = VitaImeEventHandler;
+		params.initialText = state.mInitialText;
+		params.maxTextLength = lImeMaxCharacters;
+		params.inputTextBuffer = state.mInputText;
+		params.enterLabel = SCE_IME_ENTER_LABEL_DEFAULT;
+
+		state.mpTarget = this;
+		state.mbTextDirty = false;
+		state.mbFinished = false;
+		state.mbSubmit = false;
+		state.mbOpen = true;
+		const int lOpenResult = sceImeOpen(&params);
+		if(lOpenResult < 0)
+		{
+			state.mpTarget = NULL;
+			state.mbOpen = false;
+			Warning("Could not open the Vita system keyboard (0x%08X). "
+				"Falling back to the HPL keyboard.\n",
+				static_cast<unsigned int>(lOpenResult));
+			return false;
+		}
+
+		mbNativeScreenKeyboardOpen = true;
+		return true;
+#else
+		return false;
+#endif
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cWidgetTextBox::CloseNativeScreenKeyboard()
+	{
+#if defined(HPL2_VITA)
+		cVitaNativeTextInputState& state = gVitaNativeTextInput;
+		if(state.mpTarget == this)
+		{
+			if(state.mbOpen) sceImeClose();
+			state.mpTarget = NULL;
+			state.mbOpen = false;
+			state.mbTextDirty = false;
+			state.mbFinished = false;
+			state.mbSubmit = false;
+			state.msOriginalText.clear();
+		}
+#endif
+		mbNativeScreenKeyboardOpen = false;
 	}
 
 	//-----------------------------------------------------------------------
@@ -419,6 +694,67 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
+	void cWidgetTextBox::ApplyNativeScreenKeyboardText(
+		const tWString& asText)
+	{
+		tWString sFiltered;
+		for(size_t i = 0; i < asText.size(); ++i)
+		{
+			if(mlMaxCharacters >= 0 &&
+				static_cast<int>(sFiltered.size()) >= mlMaxCharacters)
+				break;
+			if(IsIllegalChar(asText[i])) continue;
+			sFiltered += asText[i];
+		}
+
+		if(sFiltered != msText)
+		{
+			SetText(sFiltered);
+			SetTextUpdated();
+		}
+		mlSelectedTextEnd = -1;
+		SetMarkerPos(static_cast<int>(msText.size()));
+	}
+
+	//-----------------------------------------------------------------------
+
+	void cWidgetTextBox::UpdateNativeScreenKeyboard()
+	{
+#if defined(HPL2_VITA)
+		cVitaNativeTextInputState& state = gVitaNativeTextInput;
+		if(!mbNativeScreenKeyboardOpen || state.mpTarget != this ||
+			!state.mbOpen)
+			return;
+
+		const int lUpdateResult = sceImeUpdate();
+		if(lUpdateResult < 0)
+		{
+			Warning("The Vita system keyboard stopped unexpectedly "
+				"(0x%08X).\n", static_cast<unsigned int>(lUpdateResult));
+			ApplyNativeScreenKeyboardText(state.msOriginalText);
+			CloseNativeScreenKeyboard();
+			return;
+		}
+
+		if(state.mbTextDirty)
+		{
+			ApplyNativeScreenKeyboardText(Utf16ToWide(state.mInputText));
+			state.mbTextDirty = false;
+		}
+		if(!state.mbFinished) return;
+
+		const bool bSubmit = state.mbSubmit;
+		if(!bSubmit)
+			ApplyNativeScreenKeyboardText(state.msOriginalText);
+		CloseNativeScreenKeyboard();
+		if(bSubmit && !PushNativeKeyboardReturn())
+			Warning("Could not queue the Vita system keyboard's Enter "
+				"event; use the Create button to accept the name.\n");
+#endif
+	}
+
+	//-----------------------------------------------------------------------
+
 	void cWidgetTextBox::SetTextUpdated()
 	{
 		mbChangedSinceLastEnter = true;
@@ -582,6 +918,8 @@ namespace hpl {
 
 	void cWidgetTextBox::OnDraw(float afTimeStep, cGuiClipRegion *apClipRegion)
 	{
+		UpdateNativeScreenKeyboard();
+
 		////////////////////////////////
 		// Text
 		cColor col = IsEnabled()? mDefaultFontColor : mpSkin->GetFont(eGuiSkinFont_Disabled)->mColor;
@@ -657,6 +995,7 @@ namespace hpl {
 
 	bool cWidgetTextBox::OnMouseDown(const cGuiMessageData& aData)
 	{
+		if(mbNativeScreenKeyboardOpen) return true;
 		if((aData.mlVal & eGuiMouseButton_Left) == 0) return false;
 		if(mbCanEdit==false) return false;
 
@@ -674,6 +1013,7 @@ namespace hpl {
 
 	bool cWidgetTextBox::OnMouseUp(const cGuiMessageData& aData)
 	{
+		if(mbNativeScreenKeyboardOpen) return true;
 		if((aData.mlVal &  eGuiMouseButton_Left) == 0) return true;
 		if(mbCanEdit==false) return true;
 
@@ -701,6 +1041,13 @@ namespace hpl {
 
 		SetMarkerPos(lMarker);
 		mlSelectedTextEnd = lSelectEnd;
+		if(mbUseNativeScreenKeyboard && !mbNativeScreenKeyboardOpen &&
+			!OpenNativeScreenKeyboard())
+		{
+			// Match controller activation: if native IME is unavailable, retain
+			// the established HPL keyboard instead of leaving touch users stuck.
+			mpSet->CreatePopUpUIKeyboard(this);
+		}
 
 		return true;
 	}
@@ -783,6 +1130,8 @@ namespace hpl {
 
 	bool cWidgetTextBox::OnLostFocus(const cGuiMessageData& aData)
 	{
+		CloseNativeScreenKeyboard();
+
 		// TODO : better change this to call some OnLostFocus callback
 		if(mbCallbackOnLostFocus)
 			OnEnter(aData);
@@ -1146,15 +1495,25 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 	
+	bool cWidgetTextBox::OnUIArrowPress(const cGuiMessageData& aData)
+	{
+		(void)aData;
+		return mbNativeScreenKeyboardOpen;
+	}
+
+	//-----------------------------------------------------------------------
+
 	bool cWidgetTextBox::OnUIButtonPress(const cGuiMessageData& aData)
 	{
 		// XXX = maybe does not have sense to capture keypresses if edit is disabled?
 		if(mbCanEdit==false) return false;
+		if(HasFocus() && mbNativeScreenKeyboardOpen) return true;
 		
 		if(HasFocus() && aData.mlVal==eUIButton_Primary)
 		{
 			mlSelectedTextEnd = 0;
 			SetMarkerPos(msText.length());
+			if(OpenNativeScreenKeyboard()) return true;
 			mpSet->CreatePopUpUIKeyboard(this);
 
 			return true;

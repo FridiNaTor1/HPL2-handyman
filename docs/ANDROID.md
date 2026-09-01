@@ -1,9 +1,13 @@
 # Android
 
-The Android port targets Android 13 / API 33 or newer and requires a Vulkan
-1.3-capable device. Release phone builds target ARM64 (`arm64-v8a`); an x86-64
-variant is available for emulator testing. Touch, motion, and standard game
-controllers are supported.
+The Android port targets Android 13 / API 33 or newer and advertises Vulkan
+1.1. Vulkan 1.1 and 1.2 devices must also provide `VK_KHR_dynamic_rendering`,
+`independentBlend`, and `shaderClipDistance`; Vulkan 1.1 additionally needs
+`VK_KHR_create_renderpass2` and `VK_KHR_depth_stencil_resolve`, which Vulkan
+1.2 promotes to core. Vulkan 1.3 devices use the core dynamic-rendering path.
+Release phone builds target ARM64 (`arm64-v8a`); an x86-64 variant is available
+for emulator testing. Touch, motion, and standard game controllers are
+supported.
 
 This is a new port. Device and driver behavior varies, and the full campaign
 has not yet been thoroughly tested.
@@ -13,6 +17,18 @@ has not yet been thoroughly tested.
 Install the Android APK from the project's GitHub release. Android may ask you
 to allow installation from the app that opened the APK. A self-built Release
 APK is unsigned and must be signed before Android will install it.
+
+With validated internet access, version 1.5 checks the project's latest public
+GitHub release in the background at startup. A newer stable version produces a
+prompt to open its compatible Android release APK (or release page) or skip
+that version.
+The check never blocks offline play, and the game never installs an APK
+silently; Android keeps download and installation approval under your control.
+
+For direct update detection, published APKs must use the exact ABI-specific
+names `Amnesia-Android-arm64-v8a-release.apk` and
+`Amnesia-Android-x86_64-release.apk`. If no compatible, correctly named APK is
+attached, the prompt opens the release page instead.
 
 The APK contains no retail assets. You need a legal *Amnesia: The Dark
 Descent* installation; only Steam data has been tested.
@@ -68,9 +84,9 @@ ID must be signed by the same key.
 
 ```sh
 apksigner sign --ks /path/to/release-key.jks \
-  --out Amnesia-release-arm64-v8a.apk \
+  --out Amnesia-Android-arm64-v8a-release.apk \
   build/android/Amnesia-release-unsigned-arm64-v8a.apk
-apksigner verify --verbose Amnesia-release-arm64-v8a.apk
+apksigner verify --verbose Amnesia-Android-arm64-v8a-release.apk
 ```
 
 To build the emulator ABI instead:

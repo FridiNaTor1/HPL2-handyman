@@ -10,6 +10,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <string>
 
 namespace
@@ -19,6 +20,49 @@ namespace
 		if(abCondition) return true;
 		std::cerr << asMessage << '\n';
 		return false;
+	}
+
+	bool CheckSanityProjectionEnvelope(float afTimeStep)
+	{
+		float aspect = 1.0f;
+		float fov = 1.0f;
+		float alpha = 0.0f;
+		bool zoomingIn = true;
+		for(int i = 0; i < 480; ++i)
+		{
+			if(zoomingIn)
+			{
+				alpha += afTimeStep * 3.5f;
+				if(alpha >= 1.0f)
+				{
+					alpha = 1.0f;
+					zoomingIn = false;
+				}
+			}
+			else
+			{
+				alpha -= afTimeStep * 0.6f;
+				if(alpha < 0.0f) alpha = 0.0f;
+			}
+			const float aspectGoal = 1.0f - alpha * 0.15f;
+			const float fovGoal = 1.0f - alpha * 0.06f;
+			const float nextAspect = LuxVitaAdvanceProjectionMultiplier(
+				aspect, aspectGoal, 100.0f, afTimeStep);
+			const float nextFov = LuxVitaAdvanceProjectionMultiplier(
+				fov, fovGoal, 100.0f, afTimeStep);
+			if(!std::isfinite(nextAspect) || nextAspect <= 0.0f ||
+				!std::isfinite(nextFov) || nextFov <= 0.0f ||
+				nextAspect < std::fmin(aspect, aspectGoal) ||
+				nextAspect > std::fmax(aspect, aspectGoal) ||
+				nextFov < std::fmin(fov, fovGoal) ||
+				nextFov > std::fmax(fov, fovGoal))
+			{
+				return false;
+			}
+			aspect = nextAspect;
+			fov = nextFov;
+		}
+		return alpha == 0.0f && aspect == 1.0f && fov == 1.0f;
 	}
 }
 
@@ -55,13 +99,54 @@ int main()
 	{
 		return 1;
 	}
+	const cLuxVitaClockSettings clockSettings =
+		LuxVitaFixedClockSettings();
+	if(!Expect(clockSettings.mlArmMHz == 444 &&
+		clockSettings.mlBusMHz == 222 && clockSettings.mlGpuMHz == 222 &&
+		clockSettings.mlGpuXbarMHz == 166,
+		"Vita must request the fixed standard maximum performance clocks"))
+	{
+		return 1;
+	}
+	if(!Expect(LuxVitaLogicUpdatesPerSecond() == 60 &&
+		LuxVitaMaximumCatchUpUpdates() == 3,
+		"Vita must retain 60 Hz gameplay with a bounded three-tick catch-up"))
+	{
+		return 1;
+	}
+	const float regularProjectionFade = LuxVitaAdvanceProjectionMultiplier(
+		1.0f, 0.5f, 1.0f, 1.0f / 30.0f);
+	if(!Expect(std::fabs(regularProjectionFade -
+		(1.0f + (0.5f - 1.0f) / 30.0f)) < 0.000001f,
+		"ordinary Vita projection fades must retain their authored Euler step"))
+	{
+		return 1;
+	}
+	if(!Expect(LuxVitaAdvanceProjectionMultiplier(
+			1.0f, 0.85f, 100.0f, 1.0f / 30.0f) == 0.85f &&
+		LuxVitaAdvanceProjectionMultiplier(
+			std::numeric_limits<float>::infinity(), 0.9f, 1.0f,
+			1.0f / 60.0f) == 0.9f &&
+		LuxVitaAdvanceProjectionMultiplier(
+			std::numeric_limits<float>::quiet_NaN(), 1.1f, 1.0f,
+			1.0f / 60.0f) == 1.1f,
+		"high-speed and corrupt Vita projection fades must recover monotonically"))
+	{
+		return 1;
+	}
+	if(!Expect(CheckSanityProjectionEnvelope(1.0f / 30.0f) &&
+		CheckSanityProjectionEnvelope(1.0f / 60.0f),
+		"the complete 30/60 Hz sanity-hit projection envelopes must stay finite and recover"))
+	{
+		return 1;
+	}
 
 	if(!Expect(LuxVitaTextureQualityOverride() == 2,
 		"the production Vita texture-quality policy must use quarter-resolution textures"))
 	{
 		return 1;
 	}
-	if(!Expect(LuxVitaVisualDefaultsVersion() == 6 &&
+	if(!Expect(LuxVitaVisualDefaultsVersion() == 7 &&
 		LuxVitaShouldApplyVisualDefaults(0) &&
 		LuxVitaShouldApplyVisualDefaults(-1) &&
 		LuxVitaShouldApplyVisualDefaults(1) &&
@@ -69,7 +154,8 @@ int main()
 		LuxVitaShouldApplyVisualDefaults(3) &&
 		LuxVitaShouldApplyVisualDefaults(4) &&
 		LuxVitaShouldApplyVisualDefaults(5) &&
-		!LuxVitaShouldApplyVisualDefaults(6),
+		LuxVitaShouldApplyVisualDefaults(6) &&
+		!LuxVitaShouldApplyVisualDefaults(7),
 		"the fixed Vita hardware policy must carry the current visual version")) return 1;
 	if(!Expect(std::string(LuxVitaGraphicsPolicyName()) ==
 			"Fixed hardware policy",
@@ -87,8 +173,8 @@ int main()
 		settings.mlScreenHeight == 544 && settings.mlDisplay == 0 &&
 		settings.mbFullscreen && settings.mbVSync &&
 		!settings.mbAdaptiveVSync && settings.mbLimitFPS &&
-		settings.mlMaxRenderFPS == 60,
-		"Vita must use native fullscreen presentation and fixed 60 FPS pacing"))
+		settings.mlMaxRenderFPS == 30,
+		"Vita must use native fullscreen presentation and fixed 30 FPS pacing"))
 	{
 		return 1;
 	}
@@ -126,7 +212,7 @@ int main()
 		settings.mfRenderScale == 1.0f &&
 		settings.mfDynamicResolutionMinimumScale == 1.0f &&
 		settings.mfDynamicResolutionMaximumScale == 1.0f &&
-		settings.mfDynamicResolutionTargetFPS == 60.0f,
+		settings.mfDynamicResolutionTargetFPS == 30.0f,
 		"the game config must leave scaling to the fixed GXM policy"))
 	{
 		return 1;
@@ -135,8 +221,8 @@ int main()
 	const hpl::cVitaForwardPerformanceSettings performanceRenderer =
 		hpl::VitaForwardPerformanceSettings();
 	if(!Expect(
-		performanceRenderer.mlSceneWidth == 360 &&
-		performanceRenderer.mlSceneHeight == 204 &&
+		performanceRenderer.mlSceneWidth == 480 &&
+		performanceRenderer.mlSceneHeight == 272 &&
 		performanceRenderer.mlMaximumLights == 1 &&
 		!performanceRenderer.mbNormalMaps &&
 		!performanceRenderer.mbSpecularMaps &&

@@ -23,6 +23,9 @@
 #include "LuxPlayer.h"
 #include "LuxPlayerState.h"
 #include "LuxEnemy.h"
+#if defined(HPL2_VITA)
+#include "LuxVitaPhysicsWakePolicy.h"
+#endif
 
 
 //////////////////////////////////////////////////////////////////////////
@@ -227,11 +230,32 @@ void cLuxArea_Liquid::DoBuoyancyOnBody(iPhysicsBody *apBody, float afSurfaceY, b
 		apBody->SetBuoyancyActive(true);
 	}
 
+#if defined(HPL2_VITA)
+	// Entry state, material parameters and splash effects above remain intact.
+	// Newton does not calculate buoyancy at this multiplier, so changing its
+	// wave plane and enabling the body would only create a false wake.
+	if(LuxVitaShouldSkipBuoyancyWaveWake(
+		apBody->GetBuoyancyDensityMul()))
+	{
+		return;
+	}
+#endif
+
 	////////////////////////
 	// Add waves
 	cVector3f vCamPos = gpBase->mpPlayer->GetCamera()->GetPosition();
 	float fDistSqr = cMath::Vector3DistSqr(vCamPos, apBody->GetLocalPosition());
-	if(mbHasWaves && fDistSqr < mfMaxWaveDistanceSqr)
+	bool bApplyWavePresentation =
+		fDistSqr < mfMaxWaveDistanceSqr;
+#if defined(HPL2_VITA)
+	// Only the tiny procedural wave presentation is distance-limited. The
+	// original entry, splash and base-buoyancy work above remains untouched,
+	// and any force/interaction can still wake a sleeping body normally.
+	bApplyWavePresentation =
+		LuxVitaShouldApplyBuoyancyWavePresentation(
+			fDistSqr, mfMaxWaveDistanceSqr);
+#endif
+	if(mbHasWaves && bApplyWavePresentation)
 	{
 		cVector3f vPos = cMath::MatrixMul(apBody->GetLocalMatrix(),apBody->GetMassCentre());
 
@@ -244,6 +268,15 @@ void cLuxArea_Liquid::DoBuoyancyOnBody(iPhysicsBody *apBody, float afSurfaceY, b
 		apBody->SetBuoyancySurface(tempPlane);
 		apBody->Enable();
 	}
+#if defined(HPL2_VITA)
+	else if(mbHasWaves)
+	{
+		// A body crossing the presentation boundary must not retain the last
+		// procedural offset. Restoring the authored plane is only a data write;
+		// deliberately do not wake an otherwise sleeping body here.
+		apBody->SetBuoyancySurface(mSurfacePlane);
+	}
+#endif
 }
 
 //-----------------------------------------------------------------------
@@ -435,4 +468,3 @@ void cLuxArea_Liquid::SetupSaveData(iLuxEntity_SaveData *apSaveData)
 }
 
 //-----------------------------------------------------------------------
-

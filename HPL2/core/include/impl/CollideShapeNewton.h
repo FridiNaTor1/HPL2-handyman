@@ -55,7 +55,8 @@ namespace hpl {
 		void CreateFromVertices(const unsigned int* apIndexArray, int alIndexNum,
 								const float *apVertexArray, int alVtxStride, int alVtxNum);
 
-		void SaveToSerializedData(cBinaryBuffer* apBinBuffer);
+		bool SaveToSerializedData(cBinaryBuffer* apBinBuffer,
+			size_t alMaxAppendBytes);
 		void CreateFromSerializedData(cBinaryBuffer* apBinBuffer);
 
 		NewtonCollision* GetNewtonCollision(){ return mpNewtonCollision;}

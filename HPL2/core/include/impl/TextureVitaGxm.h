@@ -75,6 +75,19 @@ namespace hpl {
 		bool IsValidForPreview() const;
 		const cVitaGxmTexture2D* GetNativeTextureForPreview() const;
 		cVitaGxmTexture2D* GetNativeTextureForTransfer();
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		/** One-shot diagnostics request. It is accepted only for an uncreated 2D
+		 * render target; ordinary textures cannot opt into dedicated CDRAM. */
+		bool RequestDedicatedCdramForDiagnostics();
+		eVitaGxmMemoryDomain GetActualMemoryDomainForDiagnostics() const
+		{
+			return mNativeTexture.GetActualMemoryDomain();
+		}
+		bool UsedMemoryDomainFallbackForDiagnostics() const
+		{
+			return mNativeTexture.UsedMemoryDomainFallback();
+		}
+#endif
 
 	private:
 		unsigned int GetAnimationFrameCount() const;
@@ -109,6 +122,7 @@ namespace hpl {
 		cVitaGxmTexture2D mNativeTexture;
 		std::vector<cTextureVitaGxm*> mvAnimationFrames;
 		cVitaGxmTextureAnimationState mAnimationState;
+		eVitaGxmMemoryDomain mRequestedMemoryDomain;
 		bool mbCreated;
 		bool mbWarnedTrilinearNoMipMaps;
 		bool mbWarnedLegacyHandle;

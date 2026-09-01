@@ -40,6 +40,16 @@
 #include "math/Math.h"
 #include "resources/BinaryBuffer.h"
 
+#if defined(HPL2_VITA)
+#include "physics/VitaNewtonIdleStepPolicy.h"
+#include "physics/VitaNewtonThreadPolicy.h"
+#include "physics/VitaPhysicsRayClipPolicy.h"
+#endif
+
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+#include <psp2/kernel/threadmgr/thread.h>
+#endif
+
 namespace hpl {
 
 	//////////////////////////////////////////////////////////////////////////
@@ -60,6 +70,24 @@ namespace hpl {
 		if(mpNewtonWorld==NULL){
 			Warning("Couldn't create newton world!\n");
 		}
+
+#if defined(HPL2_VITA)
+		if(mpNewtonWorld)
+		{
+			const int lRequestedThreads = ResolveVitaNewtonWorkerThreads(
+				kVitaNewtonApplicationCpuCores);
+			NewtonSetThreadsCount(mpNewtonWorld, lRequestedThreads);
+			const int lActiveThreads = NewtonGetThreadsCount(mpNewtonWorld);
+			Log("[vita-physics] Newton workers requested=%d active=%d "
+				"app_cores=%d idle_wait=semaphore.\n", lRequestedThreads,
+				lActiveThreads, kVitaNewtonApplicationCpuCores);
+			if(lActiveThreads != lRequestedThreads)
+			{
+				Warning("[vita-physics] Newton could not activate the requested "
+					"worker count; continuing with %d.\n", lActiveThreads);
+			}
+		}
+#endif
 		
 		/////////////////////////////////
         //Set default values to properties
@@ -68,6 +96,12 @@ namespace hpl {
 
 		mvGravity = cVector3f(0,-9.81f,0);
 		mfMaxTimeStep = 1.0f/60.0f;
+#if defined(HPL2_VITA)
+		mlVitaTicksUntilIdleMaintenance = 0;
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mfVitaNewtonExternalForceScale = 1.0f;
+#endif
+#endif
 		
 		/////////////////////////////////
 		//Create default material.
@@ -102,30 +136,173 @@ namespace hpl {
 
 	//-----------------------------------------------------------------------
 
-	void cPhysicsWorldNewton::Simulate(float afTimeStep)
+	bool cPhysicsWorldNewton::Simulate(float afTimeStep)
 	{
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const SceUInt64 lNewtonStart = sceKernelGetSystemTimeWide();
+		unsigned int lNewtonSteps = 0;
+		const cVitaNewton30HzStepDecision stepDecision =
+			mVitaNewton30HzCadence.BeginTick(afTimeStep);
+		if(!stepDecision.mbSolveDue)
+		{
+			AddVitaNewtonUpdateDiagnostics(
+				sceKernelGetSystemTimeWide() - lNewtonStart, 0u);
+			return false;
+		}
+		const float fNewtonTimeStep = stepDecision.mfTimeStep;
+#else
+		const float fNewtonTimeStep = afTimeStep;
+#endif
+		bool bRunNewton = true;
+		bool bHasAwakeDynamicBody = true;
+#if defined(HPL2_VITA)
+		bHasAwakeDynamicBody = false;
+		for(tPhysicsBodyListIt bodyIt = mlstBodies.begin();
+			bodyIt != mlstBodies.end(); ++bodyIt)
+		{
+			cPhysicsBodyNewton *pBody =
+				static_cast<cPhysicsBodyNewton*>(*bodyIt);
+			if(pBody->IsActive() && pBody->GetMass() > 0.0f &&
+				VitaNewtonBodyRequiresStep(pBody->GetEnabled(),
+					pBody->HasVitaNewtonWorkPending()))
+			{
+				bHasAwakeDynamicBody = true;
+				break;
+			}
+		}
+		bRunNewton = VitaNewtonIdleStepDue(bHasAwakeDynamicBody,
+			mlVitaTicksUntilIdleMaintenance);
+		mlVitaTicksUntilIdleMaintenance =
+			VitaNewtonNextIdleMaintenanceCountdown(bRunNewton,
+				mlVitaTicksUntilIdleMaintenance);
+#endif
 		//cPhysicsBodyNewton::SetUseCallback(false);
 		//static lUpdate =0;
         //if(lUpdate % 30==0)
+		if(bRunNewton)
 		{
-
-			while(afTimeStep>mfMaxTimeStep)
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			mfVitaNewtonExternalForceScale =
+				cVitaNewton30HzCadence::ExternalForceScale(
+					stepDecision.mlForceSampleCount);
+#endif
+#if defined(HPL2_VITA)
+			// Clear requests before the solve. Any request created from a callback
+			// during NewtonUpdate remains set for the following 60 Hz tick.
+			for(tPhysicsBodyListIt bodyIt = mlstBodies.begin();
+				bodyIt != mlstBodies.end(); ++bodyIt)
 			{
-				NewtonUpdate(mpNewtonWorld, mfMaxTimeStep);
-				afTimeStep -= mfMaxTimeStep;
+				static_cast<cPhysicsBodyNewton*>(*bodyIt)->
+					ClearVitaNewtonWorkPending();
 			}
-			NewtonUpdate(mpNewtonWorld, afTimeStep);
+#endif
+
+			const float fMaximumStep =
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				mVitaNewton30HzCadence.IsEnabled()
+					? fNewtonTimeStep : mfMaxTimeStep;
+#else
+				mfMaxTimeStep;
+#endif
+			float fRemainingTime = fNewtonTimeStep;
+			while(fRemainingTime>fMaximumStep)
+			{
+				NewtonUpdate(mpNewtonWorld, fMaximumStep);
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+				++lNewtonSteps;
+#endif
+				fRemainingTime -= fMaximumStep;
+			}
+			NewtonUpdate(mpNewtonWorld, fRemainingTime);
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+			++lNewtonSteps;
+#endif
 		}
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		mVitaNewton30HzCadence.CompleteTick(stepDecision, bRunNewton,
+			bHasAwakeDynamicBody);
+		AddVitaNewtonUpdateDiagnostics(
+			sceKernelGetSystemTimeWide() - lNewtonStart, lNewtonSteps);
+#endif
 		//lUpdate++;
 		//cPhysicsBodyNewton::SetUseCallback(true);
         			
-		tPhysicsBodyListIt it = mlstBodies.begin();
-		for(;it != mlstBodies.end(); ++it)
+		if(bRunNewton)
 		{
-			cPhysicsBodyNewton* pBody = static_cast<cPhysicsBodyNewton*>(*it);
-			pBody->ClearForces();
+			tPhysicsBodyListIt it = mlstBodies.begin();
+			for(;it != mlstBodies.end(); ++it)
+			{
+				cPhysicsBodyNewton* pBody = static_cast<cPhysicsBodyNewton*>(*it);
+#if defined(HPL2_VITA)
+				pBody->FlushVitaDeferredTransform();
+				if(pBody->IsActive() && pBody->GetMass()>0 && pBody->GetEnabled() &&
+					pBody->IsInUpdateList()==false)
+				{
+					AddBodyToUpdateList(pBody);
+				}
+#endif
+				pBody->ClearForces();
+			}
 		}
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		else if(!mVitaNewton30HzCadence.IsEnabled())
+		{
+			// Preserve the established default/debug-60 behavior: the sleeping
+			// maintenance policy historically discarded empty accumulators even
+			// when its Newton solve was not due. Only Newton-30 retains work.
+			for(tPhysicsBodyListIt it = mlstBodies.begin();
+				it != mlstBodies.end(); ++it)
+			{
+				static_cast<cPhysicsBodyNewton*>(*it)->ClearForces();
+			}
+		}
+#elif defined(HPL2_VITA)
+		else
+		{
+			for(tPhysicsBodyListIt it = mlstBodies.begin();
+				it != mlstBodies.end(); ++it)
+			{
+				static_cast<cPhysicsBodyNewton*>(*it)->ClearForces();
+			}
+		}
+#endif
+		return bRunNewton;
 	}
+
+#if defined(HPL2_VITA)
+	//-----------------------------------------------------------------------
+
+	void cPhysicsWorldNewton::SetVitaNewton30HzDiagnosticsEnabled(bool abEnabled)
+	{
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		if(mVitaNewton30HzCadence.IsEnabled() == abEnabled) return;
+		mVitaNewton30HzCadence.SetEnabled(abEnabled);
+		mfVitaNewtonExternalForceScale = 1.0f;
+		Log("[vita-physics] diagnostics Newton cadence=%s; gameplay remains 60 Hz.\n",
+			abEnabled ? "30 Hz" : "60 Hz");
+#else
+		(void)abEnabled;
+#endif
+	}
+
+	bool cPhysicsWorldNewton::GetVitaNewton30HzDiagnosticsEnabled() const
+	{
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		return mVitaNewton30HzCadence.IsEnabled();
+#else
+		return false;
+#endif
+	}
+
+	float cPhysicsWorldNewton::GetVitaNewtonExternalForceScale() const
+	{
+#if defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		return mfVitaNewtonExternalForceScale;
+#else
+		return 1.0f;
+#endif
+	}
+#endif
 	
 	//-----------------------------------------------------------------------
 
@@ -306,10 +483,14 @@ namespace hpl {
 	//-----------------------------------------------------------------------
 
 	
-	void cPhysicsWorldNewton::SaveMeshShapeToBuffer(iCollideShape* apMeshShape, cBinaryBuffer *apBuffer)
+	bool cPhysicsWorldNewton::SaveMeshShapeToBuffer(
+		iCollideShape* apMeshShape, cBinaryBuffer *apBuffer,
+		size_t alMaxAppendBytes)
 	{
+		if(apMeshShape == NULL || apBuffer == NULL) return false;
 		cCollideShapeNewton *pNewtonMeshShape = static_cast<cCollideShapeNewton*>(apMeshShape);
-		pNewtonMeshShape->SaveToSerializedData(apBuffer);
+		return pNewtonMeshShape->SaveToSerializedData(apBuffer,
+			alMaxAppendBytes);
 	}
 	
 	//-----------------------------------------------------------------------
@@ -520,9 +701,15 @@ namespace hpl {
 		//Call the call back
 		bool bRet = gpRayCallback->OnIntersect(pRigidBody,&gRayParams);
 		
-		//return correct value.
-		if(bRet) return 1;//afIntersetParam;
+		// Return the accepted fraction only for callbacks which prove that they
+		// retain the nearest hit. Newton then excludes farther filter callbacks.
+		#if defined(HPL2_VITA)
+		return ResolveVitaPhysicsRayFilterResult(bRet,
+			gpRayCallback->AllowsClosestHitRayClipping(), afIntersetParam);
+		#else
+		if(bRet) return 1;
 		else return 0;
+		#endif
 	}
 
 	//////////////////////////////////////
@@ -532,6 +719,11 @@ namespace hpl {
 								bool abCalcDist, bool abCalcNormal,bool abCalcPoint,
 								bool abUsePrefilter)
 	{
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		const bool bSampleRaycast = BeginVitaRaycastDiagnostics();
+		const SceUInt64 lRaycastStart = bSampleRaycast ?
+			sceKernelGetSystemTimeWide() : 0;
+#endif
 		gbRayCalcPoint = abCalcPoint;
 		gbRayCalcNormal = abCalcNormal;
 		gbRayCalcDist = abCalcDist;
@@ -563,6 +755,10 @@ namespace hpl {
 			NewtonWorldRayCast(mpNewtonWorld, avOrigin.v, avEnd.v,RayCastFilterFunc, NULL, RayCastPrefilterFunc);
 		else
 			NewtonWorldRayCast(mpNewtonWorld, avOrigin.v, avEnd.v,RayCastFilterFunc, NULL, NULL);
+#if defined(HPL2_VITA) && defined(HPL2_VITA_DEBUG_DIAGNOSTICS)
+		EndVitaRaycastDiagnostics(bSampleRaycast,
+			bSampleRaycast ? sceKernelGetSystemTimeWide() - lRaycastStart : 0);
+#endif
 	}
 	
 	//-----------------------------------------------------------------------

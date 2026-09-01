@@ -198,7 +198,7 @@ public:
 	bool StartGame(const tString& asFile, const tString& asFolder, const tString& asStartPos);
 	bool StartCustomStory();
 
-	void SaveConfig();
+	bool SaveConfig();
 
 	bool InitUserConfig();
 
@@ -240,7 +240,7 @@ public:
 	void LowerCrashFlag();
 	bool CheckCrashFlag();
 
-	void RaiseFirstStartFlag();
+	bool RaiseFirstStartFlag();
 	void LowerFirstStartFlag();
 	bool CheckFirstStartFlag();
 
