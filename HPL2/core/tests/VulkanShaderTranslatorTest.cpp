@@ -152,6 +152,38 @@ namespace {
 		CompilePair(translated, "representative");
 	}
 
+	void TestFragmentClipFallback()
+	{
+		std::string body;
+		for(int i = 0; i < 8; ++i)
+		{
+			const std::string n(1, (char)('0' + i));
+			body += "gl_TexCoord[" + n + "] = gl_MultiTexCoord0; ";
+		}
+		const std::string fragment =
+			"#version 120\nvarying vec3 v;\n"
+			"void main() { gl_FragColor = vec4(v, 1.0) + gl_TexCoord[0]; }\n";
+		for(int full = 0; full < 2; ++full)
+		{
+			const std::string vertex = "#version 120\nvarying vec3 v;\nvoid main() { "
+				"gl_Position = ftransform(); v = vec3(1.0); " +
+				(full ? body : std::string("gl_TexCoord[0] = gl_MultiTexCoord0; ")) + "}\n";
+			hpl::cVulkanShaderTranslation t;
+			Check(hpl::cVulkanShaderTranslator::TranslatePair(vertex, fragment,
+				std::map<std::string, int>(), t, false),
+				"fragment clip fallback translates: " + t.msDiagnostics);
+			const std::string location = full ? "9" : "1";
+			Check(t.msVertexSource.find("gl_ClipDistance") == std::string::npos &&
+				t.msVertexSource.find("layout(location = " + location +
+					") out vec4 hplClipDistances;") != std::string::npos,
+				"clip fallback uses a free varying and no ClipDistance built-in");
+			Check(CountSubstring(t.msFragmentSource, "lessThan(hplClipDistances") == 1 &&
+				CountSubstring(t.msNoColorFragmentSource, "lessThan(hplClipDistances") == 1,
+				"both fragment variants reject clipped fragments");
+			CompilePair(t, "fragment clip fallback");
+		}
+	}
+
 	void TestSelectiveVertexInputs()
 	{
 		const std::string vertex =
@@ -968,6 +1000,7 @@ namespace {
 int main()
 {
 	TestRepresentativePair();
+	TestFragmentClipFallback();
 	TestSelectiveVertexInputs();
 	TestFixedFunctionInputMask();
 	TestUnionInterfacesAndMrtOnly();

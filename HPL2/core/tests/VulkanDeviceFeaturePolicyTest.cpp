@@ -45,9 +45,10 @@ int main()
 	}
 	available.independentBlend = VK_TRUE;
 	available.shaderClipDistance = VK_FALSE;
-	if(hpl::SelectVulkanDeviceFeatures(available, enabled))
+	if(!hpl::SelectVulkanDeviceFeatures(available, enabled) ||
+		enabled.shaderClipDistance != VK_FALSE)
 	{
-		std::cerr << "Missing shaderClipDistance was accepted\n";
+		std::cerr << "Missing shaderClipDistance was rejected or force-enabled\n";
 		return 1;
 	}
 

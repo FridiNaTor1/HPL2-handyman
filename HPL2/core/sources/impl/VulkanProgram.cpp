@@ -123,8 +123,15 @@ namespace hpl {
 			if(pSampler != NULL) samplerUnits[pSampler->msName] = pSampler->mlUnit;
 		}
 
+		bool bClipDistance = false;
+		if(mpOwner != NULL)
+		{
+			VkPhysicalDeviceFeatures features;
+			vkGetPhysicalDeviceFeatures(mpOwner->GetVulkanPhysicalDevice(), &features);
+			bClipDistance = features.shaderClipDistance == VK_TRUE;
+		}
 		if(!cVulkanShaderTranslator::TranslatePair(pVertex->GetSource(), pFragment->GetSource(),
-											samplerUnits, mTranslation))
+											samplerUnits, mTranslation, bClipDistance))
 		{
 			Error("Failed to translate Vulkan program '%s': %s\n", msName.c_str(),
 				mTranslation.msDiagnostics.c_str());
