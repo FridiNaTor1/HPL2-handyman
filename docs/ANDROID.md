@@ -1,8 +1,9 @@
 # Android
 
 The Android port targets Android 13 / API 33 or newer and advertises Vulkan
-1.1. Vulkan 1.1 and 1.2 devices must also provide `VK_KHR_dynamic_rendering`,
-`independentBlend`, and `shaderClipDistance`; Vulkan 1.1 additionally needs
+1.1. All devices need `independentBlend`. `shaderClipDistance` is optional: GPUs
+without it, such as Arm Mali, clip per fragment instead. Vulkan 1.1 and 1.2
+devices must also provide `VK_KHR_dynamic_rendering`; Vulkan 1.1 additionally needs
 `VK_KHR_create_renderpass2` and `VK_KHR_depth_stencil_resolve`, which Vulkan
 1.2 promotes to core. Vulkan 1.3 devices use the core dynamic-rendering path.
 Release phone builds target ARM64 (`arm64-v8a`); an x86-64 variant is available

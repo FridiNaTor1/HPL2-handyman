@@ -61,10 +61,16 @@ namespace hpl {
 	class cVulkanShaderTranslator
 	{
 	public:
+		/**
+		 * abClipDistance selects how user clip planes are applied. When false,
+		 * plane distances are interpolated and rejected in the fragment stage,
+		 * for devices without the shaderClipDistance feature.
+		 */
 		static bool TranslatePair(const tString& asVertexSource,
 							  const tString& asFragmentSource,
 							  const std::map<tString, int>& aSamplerUnits,
-							  cVulkanShaderTranslation& aOutput);
+							  cVulkanShaderTranslation& aOutput,
+							  bool abClipDistance = true);
 
 		static bool CompileToSpirV(const tString& asSource, bool abVertex,
 								const tString& asDebugName,

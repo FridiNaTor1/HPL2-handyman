@@ -674,8 +674,6 @@ namespace hpl {
 				{
 					if (features.independentBlend != VK_TRUE)
 						rejection += "independentBlend is unavailable; ";
-					if (features.shaderClipDistance != VK_TRUE)
-						rejection += "shaderClipDistance is unavailable; ";
 				}
 
 				cQueueFamilies families;
@@ -900,6 +898,8 @@ namespace hpl {
 
 			vkGetDeviceQueue(mDevice, mlGraphicsQueueFamily, 0, &mGraphicsQueue);
 			vkGetDeviceQueue(mDevice, mlPresentQueueFamily, 0, &mPresentQueue);
+			if (features.shaderClipDistance != VK_TRUE)
+				Log("[Vulkan] Shader clip distances are unavailable; clip planes will be evaluated per fragment.\n");
 			if (features.textureCompressionBC != VK_TRUE)
 				Log("[Vulkan] BC texture compression is unavailable; DXT textures will be decoded to RGBA8 during upload.\n");
 			if (features.occlusionQueryPrecise != VK_TRUE)

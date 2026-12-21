@@ -18,9 +18,10 @@ namespace hpl {
 	};
 
 	/**
-	 * Select core Vulkan device features used by HPL2. Independent blending and
-	 * shader clip distances are renderer requirements. BC compression, precise
-	 * queries and anisotropy are optional and are enabled only when advertised.
+	 * Select core Vulkan device features used by HPL2. Independent blending is a
+	 * renderer requirement. Shader clip distances, BC compression, precise queries
+	 * and anisotropy are optional and are enabled only when advertised. Without
+	 * clip distances (Arm Mali), clip planes are evaluated in the fragment stage.
 	 */
 	bool SelectVulkanDeviceFeatures(const VkPhysicalDeviceFeatures& aAvailable,
 		VkPhysicalDeviceFeatures& aEnabled);

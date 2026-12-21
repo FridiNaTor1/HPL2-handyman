@@ -13,12 +13,11 @@ namespace hpl {
 		VkPhysicalDeviceFeatures& aEnabled)
 	{
 		std::memset(&aEnabled, 0, sizeof(aEnabled));
-		if(aAvailable.independentBlend != VK_TRUE ||
-			aAvailable.shaderClipDistance != VK_TRUE)
+		if(aAvailable.independentBlend != VK_TRUE)
 			return false;
 
 		aEnabled.independentBlend = VK_TRUE;
-		aEnabled.shaderClipDistance = VK_TRUE;
+		aEnabled.shaderClipDistance = aAvailable.shaderClipDistance;
 		aEnabled.samplerAnisotropy = aAvailable.samplerAnisotropy;
 		aEnabled.textureCompressionBC = aAvailable.textureCompressionBC;
 		aEnabled.occlusionQueryPrecise = aAvailable.occlusionQueryPrecise;

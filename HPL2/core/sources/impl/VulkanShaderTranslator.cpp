@@ -401,6 +401,7 @@ namespace hpl {
 			const std::map<tString, int>& aVaryingLocations,
 			const std::map<tString, int>& aSamplerUnits,
 			const std::vector<cVulkanUniformInfo>& avUniforms,
+			int alClipVaryingLocation,
 			tString& asOutput, tString& asDiagnostics)
 		{
 			std::ostringstream out;
@@ -442,6 +443,9 @@ namespace hpl {
 					<< (abVertex ? "out" : "in") << " " << it->second
 					<< " " << it->first << ";\n";
 			}
+			if(alClipVaryingLocation >= 0)
+				out << "layout(location = " << alClipVaryingLocation << ") "
+					<< (abVertex ? "out" : "in") << " vec4 hplClipDistances;\n";
 
 			if(!abVertex)
 			{
@@ -478,12 +482,13 @@ namespace hpl {
 					<< "    hpl_user_main();\n"
 					<< "    gl_Position.y = -gl_Position.y;\n"
 					<< "    gl_Position.z = 0.5 * (gl_Position.z + gl_Position.w);\n"
-					<< "    vec4 hplClipPosition = hplModelViewMatrix * hpl_Vertex;\n"
-					<< "    gl_ClipDistance[0] = dot(hplClipPosition, hplClipPlane0);\n"
-					<< "    gl_ClipDistance[1] = dot(hplClipPosition, hplClipPlane1);\n"
-					<< "    gl_ClipDistance[2] = dot(hplClipPosition, hplClipPlane2);\n"
-					<< "    gl_ClipDistance[3] = dot(hplClipPosition, hplClipPlane3);\n"
-					<< "}\n";
+					<< "    vec4 hplClipPosition = hplModelViewMatrix * hpl_Vertex;\n";
+				const char* pClipTarget = alClipVaryingLocation >= 0
+					? "hplClipDistances" : "gl_ClipDistance";
+				for(int i = 0; i < 4; ++i)
+					out << "    " << pClipTarget << "[" << i
+						<< "] = dot(hplClipPosition, hplClipPlane" << i << ");\n";
+				out << "}\n";
 			}
 			else
 			{
@@ -498,6 +503,9 @@ namespace hpl {
 					<< "    hpl_user_main();\n";
 				if(aStage.mFragmentOutputs.find(0) != aStage.mFragmentOutputs.end())
 					out << "    if(!hplAlphaTest(hpl_FragData0.a)) discard;\n";
+				// Reject after the shader body so its implicit derivatives stay valid.
+				if(alClipVaryingLocation >= 0)
+					out << "    if(any(lessThan(hplClipDistances, vec4(0.0)))) discard;\n";
 				out << "}\n";
 			}
 
@@ -574,7 +582,7 @@ namespace hpl {
 	bool cVulkanShaderTranslator::TranslatePair(const tString& asVertexSource,
 		const tString& asFragmentSource,
 		const std::map<tString, int>& aRequestedSamplerUnits,
-		cVulkanShaderTranslation& aOutput)
+		cVulkanShaderTranslation& aOutput, bool abClipDistance)
 	{
 		aOutput = cVulkanShaderTranslation();
 		if(!ValidateShadercInput(asVertexSource, aOutput.msDiagnostics) ||
@@ -625,6 +633,20 @@ namespace hpl {
 		for(std::map<tString, tString>::const_iterator it = varyings.begin();
 			it != varyings.end(); ++it)
 			varyingLocations[it->first] = lVaryingLocation++;
+
+		// Prefer an unused texcoord slot so the interface stays within the 16
+		// locations every Vulkan device guarantees.
+		int lClipVaryingLocation = -1;
+		if(!abClipDistance)
+		{
+			for(int i = kTexCoordLocationBase; i < kCustomVaryingLocationBase; ++i)
+			{
+				if(texCoords.find(i - kTexCoordLocationBase) != texCoords.end()) continue;
+				lClipVaryingLocation = i;
+				break;
+			}
+			if(lClipVaryingLocation < 0) lClipVaryingLocation = lVaryingLocation;
+		}
 
 		std::map<tString, tString> samplers = vertex.mSamplers;
 		for(std::map<tString, tString>::const_iterator it = fragment.mSamplers.begin();
@@ -726,12 +748,15 @@ namespace hpl {
 
 		if(!MakeStageSource(asVertexSource, true, false, vertex, texCoords, varyings,
 			varyingLocations, aOutput.mSamplerUnits, aOutput.mvUniforms,
+			lClipVaryingLocation,
 			aOutput.msVertexSource, aOutput.msDiagnostics)) return false;
 		if(!MakeStageSource(asFragmentSource, false, false, fragment, texCoords, varyings,
 			varyingLocations, aOutput.mSamplerUnits, aOutput.mvUniforms,
+			lClipVaryingLocation,
 			aOutput.msFragmentSource, aOutput.msDiagnostics)) return false;
 		if(!MakeStageSource(asFragmentSource, false, true, fragment, texCoords, varyings,
 			varyingLocations, aOutput.mSamplerUnits, aOutput.mvUniforms,
+			lClipVaryingLocation,
 			aOutput.msNoColorFragmentSource, aOutput.msDiagnostics)) return false;
 		return true;
 	}
